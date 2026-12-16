@@ -1254,7 +1254,7 @@ namespace
 		double FlatZ = 0;
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
 		bool DryRun = false;
-		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun);
+		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
 		// grid: snap x,y to world-grid cell centers (cell size g, centers at k*g + g/2,
 		// which is exactly how the game's 8m foundation grid sits around world origin).
 		double Grid = 0;
@@ -1541,7 +1541,7 @@ namespace
 			}
 			// Interface C++ thunks (CanDismantle/Dismantle) crash due to header/game layout drift;
 			// dispatch the BlueprintCallable events via reflection instead (resolved by the game itself).
-			UFunction* DismantleFn = Target->FindFunctionChecked(FName(TEXT("Dismantle")));
+			UFunction* DismantleFn = Target->FindFunction(FName(TEXT("Dismantle")));
 			if (!DismantleFn)
 			{
 				Result = FString::Printf(TEXT("{\"error\":\"dismantle function not found\",\"class\":\"%s\"}"), *Cls);
@@ -1604,7 +1604,7 @@ namespace
 		Args->TryGetNumberField(TEXT("max_steps"), MaxSteps);
 		MaxSteps = FMath::Clamp(MaxSteps, 1, 40);
 		bool DryRun = false;
-		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun);
+		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
 		TArray<FVector> ViaPts;
 		if (const TArray<TSharedPtr<FJsonValue>>* ViaArr = nullptr; Args->TryGetArrayField(TEXT("via"), ViaArr))
 		{
@@ -1654,6 +1654,13 @@ namespace
 
 			APlayerController* PC = World->GetFirstPlayerController();
 			AFGCharacterPlayer* Char = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
+			if (!Char)
+			{
+				for (TActorIterator<AFGCharacterPlayer> PIt(World); PIt; ++PIt)
+				{
+					if (*PIt && IsValid(*PIt)) { Char = *PIt; break; }
+				}
+			}
 
 			const FVector P0 = OutConn->GetComponentLocation();
 			AFGHologram* H = AFGHologram::SpawnHologramFromRecipe(Recipe, Char ? (AActor*)Char : (AActor*)World->GetWorldSettings(), P0, Char);
@@ -1661,6 +1668,10 @@ namespace
 			{
 				Result = FString::Printf(TEXT("{\"error\":\"belt hologram spawn failed for recipe %s\"}"), *Recipe->GetName());
 				return;
+			}
+			if (!H->HasActorBegunPlay())
+			{
+				H->DispatchBeginPlay();
 			}
 
 			const FHitResult HitFrom = MakePointHit(P0, OutConn->GetOuterBuildable(), OutConn->GetForwardVector());
@@ -1814,7 +1825,7 @@ namespace
 			auto CircuitOf = [](UFGPowerConnectionComponent* C) -> UObject*
 			{
 				UObject* Circ = nullptr;
-				if (UFunction* F = C->FindFunctionChecked(FName(TEXT("GetPowerCircuit")))) C->ProcessEvent(F, &Circ);
+				if (UFunction* F = C->FindFunction(FName(TEXT("GetPowerCircuit")))) C->ProcessEvent(F, &Circ);
 				return Circ;
 			};
 
@@ -1925,13 +1936,20 @@ namespace
 				const double DX = L.X - NX * 100.0, DY = L.Y - NY * 100.0;
 				if (DX * DX + DY * DY > R2 * R2) continue;
 				bool bCan = false; float Cap = -1.f; bool bHasFuel = false; float FuelAmt = -1.f;
-				if (UFunction* F = G->FindFunctionChecked(FName(TEXT("CanStartPowerProduction")))) G->ProcessEvent(F, &bCan);
-				if (UFunction* F2 = G->FindFunctionChecked(FName(TEXT("GetPowerProductionCapacity")))) G->ProcessEvent(F2, &Cap);
-				if (UFunction* F3 = G->FindFunctionChecked(FName(TEXT("HasFuel")))) G->ProcessEvent(F3, &bHasFuel);
-				if (UFunction* F4 = G->FindFunctionChecked(FName(TEXT("GetFuelAmount")))) G->ProcessEvent(F4, &FuelAmt);
+				if (UFunction* F = G->FindFunction(FName(TEXT("CanStartPowerProduction")))) G->ProcessEvent(F, &bCan);
+				if (UFunction* F2 = G->FindFunction(FName(TEXT("GetPowerProductionCapacity")))) G->ProcessEvent(F2, &Cap);
+				if (UFunction* F3 = G->FindFunction(FName(TEXT("HasFuel"))))
+				{
+					G->ProcessEvent(F3, &bHasFuel);
+				}
+				else
+				{
+					bHasFuel = bCan;
+				}
+				if (UFunction* F4 = G->FindFunction(FName(TEXT("GetFuelAmount")))) G->ProcessEvent(F4, &FuelAmt);
 				if (bStartArg)
 				{
-					if (UFunction* F5 = G->FindFunctionChecked(FName(TEXT("Factory_StartPowerProduction")))) G->ProcessEvent(F5, nullptr);
+					if (UFunction* F5 = G->FindFunction(FName(TEXT("Factory_StartPowerProduction")))) G->ProcessEvent(F5, nullptr);
 				}
 				FString CanStr = bCan ? FString(TEXT("true")) : FString(TEXT("false"));
 				FString FuelStr = bHasFuel ? FString(TEXT("true")) : FString(TEXT("false"));
@@ -1946,15 +1964,15 @@ namespace
 				if (!C || !IsValid(C) || C->IsValidLowLevelFast(true) == false) continue;
 				if (!C || !IsValid(C)) continue;
 				AActor* Ow = C->GetOwner();
-				if (!Ow || !IsValid(Ow)) continue;
+				if (!Ow || !IsValid(Ow) || Ow->GetWorld() != World) continue;
 				const FVector L = Ow->GetActorLocation();
 				const double DX = L.X - NX * 100.0, DY = L.Y - NY * 100.0;
 				if (DX * DX + DY * DY > R2 * R2) continue;
 				float Actual = -1.f, Target = -1.f;
-				if (UFunction* F = C->FindFunctionChecked(FName(TEXT("GetActualConsumption")))) C->ProcessEvent(F, &Actual);
-				if (UFunction* F2 = C->FindFunctionChecked(FName(TEXT("GetTargetConsumption")))) C->ProcessEvent(F2, &Target);
+				if (UFunction* F = C->FindFunction(FName(TEXT("GetActualConsumption")))) C->ProcessEvent(F, &Actual);
+				if (UFunction* F2 = C->FindFunction(FName(TEXT("GetTargetConsumption")))) C->ProcessEvent(F2, &Target);
 				UObject* Circ = nullptr;
-				if (UFunction* F3 = C->FindFunctionChecked(FName(TEXT("GetPowerCircuit")))) C->ProcessEvent(F3, &Circ);
+				if (UFunction* F3 = C->FindFunction(FName(TEXT("GetPowerCircuit")))) C->ProcessEvent(F3, &Circ);
 				if (!Comps.IsEmpty()) Comps += TEXT(",");
 				Comps += FString::Printf(TEXT("{\"owner\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"actual\":%.2f,\"target\":%.2f,\"net\":%s,\"sockets\":[%s]}"),
 					*Ow->GetClass()->GetName(), L.X / 100.0, L.Y / 100.0, Actual, Target, Circ ? TEXT("true") : TEXT("false"), *SocketStr(Ow));
