@@ -855,6 +855,8 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 {
 	bool bFromInv = true;
 	Args->TryGetBoolField(TEXT("from_player_inventory"), bFromInv);
+	bool bPayRemaining = true;
+	Args->TryGetBoolField(TEXT("pay_remaining"), bPayRemaining);
 	bool bLaunch = true;
 	Args->TryGetBoolField(TEXT("launch"), bLaunch);
 	bool bCompleteFinal = false;
@@ -880,7 +882,7 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 
 		int32 PaidTotal = 0;
 		TArray<FRemainingPhaseCost> Rem;
-		PM->GetRemainingPhaseCosts(Rem);
+		if (bPayRemaining) PM->GetRemainingPhaseCosts(Rem);
 		for (const FRemainingPhaseCost& RC : Rem)
 		{
 			if (!RC.ItemClass || RC.RemainingCost <= 0) continue;

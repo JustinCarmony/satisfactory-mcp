@@ -3409,7 +3409,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"submit_milestone","description":"Pay off and optionally launch the HUB freighter for a milestone (defaults to the active schematic). Args: schematic (optional), from_player_inventory (bool, default true; false cheats the cost directly), launch (bool, default true).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"}}}},
 	{"name":"unlock_schematic","description":"Cheat/fast-forward unlock a schematic or all HUB schematics up to a tier. Args: schematic (class/display/substring) and/or tier (int, inclusive).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tier":{"type":"integer"}}}},
 	{"name":"get_space_elevator","description":"Read Space Elevator actor state, input ports, input inventory, readiness, upgrade timer, and target phase remaining costs.","inputSchema":{"type":"object","properties":{}}},
-	{"name":"submit_space_elevator","description":"Pay off remaining Space Elevator phase costs and optionally launch the next phase (or complete the final project). Items belted into the elevator are consumed automatically by the game. Args: from_player_inventory (bool, default true), launch (bool, default true), complete_final (bool, default false).","inputSchema":{"type":"object","properties":{"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"complete_final":{"type":"boolean"}}}},
+	{"name":"submit_space_elevator","description":"Pay remaining phase costs and optionally launch. Set pay_remaining=false to launch using only previously delivered parts. With pay_remaining=true (default), from_player_inventory chooses inventory payment (default) or free payment. launch defaults to true and complete_final defaults to false.","inputSchema":{"type":"object","properties":{"pay_remaining":{"type":"boolean"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"complete_final":{"type":"boolean"}}}},
 	{"name":"get_mam_status","description":"Read MAM activation, all research trees and their nodes (costs, state, afford/initiate flags), completed research, and unclaimed hard drives. Args: tree (optional substring), include_nodes (bool, default true).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"include_nodes":{"type":"boolean"}}}},
 	{"name":"start_mam_research","description":"Start a MAM research node (or hard drive research) using items from player inventory. Args: schematic (required: class/display/substring), tree (optional tree filter).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tree":{"type":"string"}},"required":["schematic"]}},
 	{"name":"claim_mam_research","description":"Claim completed MAM research (optionally finishing ongoing research timer immediately). Args: schematic (optional; defaults to first completed or ongoing), finish_now (bool, default false).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"finish_now":{"type":"boolean"}}}},
@@ -3435,13 +3435,20 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 				Result = World
 					? [World]()
 					{
+						static TWeakObjectPtr<UWorld> LastWorld;
+						static uint32 WorldId = 0;
+						if (LastWorld.Get() != World)
+						{
+							LastWorld = World;
+							++WorldId;
+						}
 						const AGameModeBase* GM = World->GetAuthGameMode();
 						const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
 						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
-							*World->GetMapName(), World->GetUniqueID(), World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
+							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
 							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
