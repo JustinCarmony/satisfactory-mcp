@@ -75,8 +75,18 @@ namespace
 		return nullptr;
 	}
 
+	// Runs Fn on the game thread and blocks until it has finished.
+	// Callers' lambdas capture locals by reference, so returning before Fn has run
+	// (the old timeout behaviour) let the game thread write into a dead stack frame
+	// later and crash the game. We now always wait; TimeoutSec only controls when
+	// a slow call gets logged.
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec = 15.f)
 	{
+		if (IsInGameThread())
+		{
+			Fn();
+			return true;
+		}
 		auto Done = MakeShared<std::atomic<bool>>(false);
 		AsyncTask(ENamedThreads::GameThread, [Fn, Done]()
 		{
@@ -84,11 +94,41 @@ namespace
 			Done->store(true);
 		});
 		const double Start = FPlatformTime::Seconds();
-		while (!Done->load() && FPlatformTime::Seconds() - Start < TimeoutSec)
+		bool bWarned = false;
+		while (!Done->load())
 		{
+			if (!bWarned && FPlatformTime::Seconds() - Start > TimeoutSec)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("SatisfactoryMCP: game-thread task still running after %.0fs, waiting"), TimeoutSec);
+				bWarned = true;
+			}
 			FPlatformProcess::Sleep(0.002f);
 		}
-		return Done->load();
+		return true;
+	}
+
+	// Read UPROPERTY fields by name instead of through FORCEINLINE accessors, so a
+	// DLL built against slightly different FactoryGame headers can't read a wrong
+	// offset (that returned null recipes and crashed list_storages on game 588266).
+	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field)
+	{
+		if (!IsValid(Obj)) return nullptr;
+		if (FObjectPropertyBase* P = FindFProperty<FObjectPropertyBase>(Obj->GetClass(), Field))
+		{
+			UObject* V = P->GetObjectPropertyValue_InContainer(Obj);
+			return IsValid(V) ? V : nullptr;
+		}
+		return nullptr;
+	}
+
+	UFGInventoryComponent* StorageInventoryOf(AFGBuildableStorage* S)
+	{
+		return Cast<UFGInventoryComponent>(ReflectObjectField(S, TEXT("mStorageInventory")));
+	}
+
+	TSubclassOf<UFGRecipe> CurrentRecipeOf(AFGBuildableManufacturer* M)
+	{
+		return Cast<UClass>(ReflectObjectField(M, TEXT("mCurrentRecipe")));
 	}
 
 	TSharedPtr<FJsonObject> ParseArgs(const FString& ArgsJson)
@@ -398,7 +438,7 @@ namespace
 					continue;
 				}
 				TArray<FInventoryStack> Stacks;
-				if (UFGInventoryComponent* Inv = (*It)->GetStorageInventory())
+				if (UFGInventoryComponent* Inv = StorageInventoryOf(*It))
 				{
 					Inv->GetInventoryStacks(Stacks, false);
 				}
@@ -854,7 +894,7 @@ namespace
 					{
 						if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
 						const float D = FVector::Dist((*It)->GetActorLocation(), Center);
-						UFGInventoryComponent* SI = (*It)->GetStorageInventory();
+						UFGInventoryComponent* SI = StorageInventoryOf(*It);
 						if (!SI) SI = PropInv(*It, TEXT("mInventory"));
 						if (D < BestDist && SI)
 						{
@@ -2030,7 +2070,7 @@ namespace
 
 				if (AFGBuildableManufacturer* Manu = Cast<AFGBuildableManufacturer>(M))
 				{
-					TSubclassOf<UFGRecipe> Recipe = Manu->GetCurrentRecipe();
+					TSubclassOf<UFGRecipe> Recipe = CurrentRecipeOf(Manu);
 					const UFGRecipe* RCDO = Recipe ? Recipe.GetDefaultObject() : nullptr;
 					if (RCDO)
 					{
