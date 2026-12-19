@@ -27,6 +27,7 @@
 #include "Resources/FGBuildDescriptor.h"
 #include "Resources/FGResourceDescriptor.h"
 #include "Resources/FGResourceNode.h"
+#include "Resources/FGResourceDeposit.h"
 #include "FGBuildableSubsystem.h" // FNetConstructionID lives here
 #include "FGLightweightBuildableSubsystem.h"
 #include "FGGamePhaseManager.h"
@@ -640,6 +641,7 @@ namespace
 				const int32 Purity = (int32)(*It)->GetResourcePurity();
 				TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
 				J->SetStringField(TEXT("resource"), ItemName((*It)->GetResourceClass()));
+				J->SetBoolField(TEXT("isDeposit"), It->IsA<AFGResourceDeposit>());
 				J->SetStringField(TEXT("purity"), Purity >= 0 && Purity < 3 ? PurityNames[Purity] : TEXT("Unknown"));
 				const FVector Loc = (*It)->GetActorLocation();
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
@@ -1376,7 +1378,7 @@ namespace
 				{
 					AFGResourceNodeBase* N = *It;
 					if (!N || !IsValid(N) || N->IsValidLowLevelFast(true) == false) continue;
-					if (!N || !IsValid(N)) continue;
+				if (N->GetWorld() != World || N->IsA<AFGResourceDeposit>()) continue;
 					const double D = FVector::DistSquared(N->GetActorLocation(), Target);
 					if (D < BestD) { BestD = D; BestNode = N; }
 				}
@@ -1389,6 +1391,10 @@ namespace
 					const FVector NUp = NodeLoc + FVector(0, 0, 2000.0);
 					const FVector NDn = NodeLoc - FVector(0, 0, 3000.0);
 					FCollisionQueryParams NP(FName(TEXT("McpNodeTrace")));
+				for (TActorIterator<AFGResourceDeposit> It(World); It; ++It)
+				{
+					NP.AddIgnoredActor(*It);
+				}
 					for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
 					{
 						if (World->LineTraceSingleByChannel(NodeHit, NUp, NDn, Ch, NP) && NodeHit.GetActor() == BestNode)
