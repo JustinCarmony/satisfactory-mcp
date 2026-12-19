@@ -2924,6 +2924,27 @@ namespace McpCapture
 		return true;
 	}
 
+	// Per-image levels stretch: map the 1st..99th luminance percentiles to 0..255, mild gamma lift.
+	void AutoLevels(TArray<FColor>& Px)
+	{
+		if (Px.Num() == 0) return;
+		uint32 Hist[256] = {0};
+		for (const FColor& C : Px) Hist[(C.R * 54 + C.G * 183 + C.B * 19) >> 8]++;
+		const uint64 N = Px.Num();
+		int32 Lo = 0, Hi = 255; uint64 Acc = 0;
+		for (int32 i = 0; i < 256; ++i) { Acc += Hist[i]; if (Acc >= N / 100) { Lo = i; break; } }
+		Acc = 0;
+		for (int32 i = 255; i >= 0; --i) { Acc += Hist[i]; if (Acc >= N / 100) { Hi = i; break; } }
+		if (Hi - Lo < 8) return;
+		uint8 Lut[256];
+		for (int32 i = 0; i < 256; ++i)
+		{
+			const double T = FMath::Clamp((double)(i - Lo) / (Hi - Lo), 0.0, 1.0);
+			Lut[i] = (uint8)FMath::RoundToInt(255.0 * FMath::Pow(T, 0.8));
+		}
+		for (FColor& C : Px) { C.R = Lut[C.R]; C.G = Lut[C.G]; C.B = Lut[C.B]; }
+	}
+
 	struct FSceneShot
 	{
 		FVector Loc = FVector::ZeroVector;
@@ -3148,6 +3169,11 @@ FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
 	});
 	if (!bOk) return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), Err.IsEmpty() ? TEXT("capture failed") : *Err)};
 
+	// Scene captures have no eye-adaptation history and come out dark; stretch levels on the CPU.
+	bool bAutoLevels = true;
+	Args->TryGetBoolField(TEXT("auto_levels"), bAutoLevels);
+	if (bAutoLevels) AutoLevels(Px);
+
 	FMcpToolResult R;
 	int32 OW = 0, OH = 0;
 	if (!Encode(IWM, Px, S.W, S.H, Opts, R, OW, OH)) return {true, TEXT("{\"error\":\"image encoding failed\"}")};
@@ -3268,7 +3294,12 @@ FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 	{
 		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
 		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
-		if (!Sys || !PC) { Result = TEXT("{\"error\":\"save system or player controller unavailable\"}"); return; }
+		if (!Sys || !PC)
+		{
+			Result = FString::Printf(TEXT("{\"error\":\"not ready\",\"saveSystem\":%s,\"playerController\":%s}"),
+				Sys ? TEXT("true") : TEXT("false"), PC ? TEXT("true") : TEXT("false"));
+			return;
+		}
 		FSaveHeader Header;
 		bool bFound = false;
 		if (!Name.IsEmpty())
@@ -3351,7 +3382,7 @@ FString FMcpTools::GetToolsListJson()
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"set_train_timetable","description":"Configure timetable and self-driving status of a train. Target train by train_name or near locomotive coords. Stops: array of { station_name, near_x/y/z, rule ('once'|'full'), duration (seconds) }. Toggle self_driving (bool).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"self_driving":{"type":"boolean"},"stops":{"type":"array","items":{"type":"object","properties":{"station_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"rule":{"type":"string","enum":["once","full"]},"duration":{"type":"number"}}}}}}},
 	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
-	{"name":"capture_view","description":"Render one image from any camera position without moving the player. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias; sets manual exposure, try 0..4 if too dark), max_width, format, quality.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"capture_view","description":"Render one image from any camera position without moving the player. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default true: stretch brightness since captures render dark), max_width, format, quality.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
 	{"name":"save_game","description":"Save the game now through the game's own save system (host only). Writes to the normal save folder; it shows up in Load Game. Args: name (save file name; default '<session>_mcp', overwritten each time).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},
 	{"name":"list_saves","description":"List save files, newest first: saveName, sessionName, savedAt, playHours. Args: session (substring filter), limit (default 20).","inputSchema":{"type":"object","properties":{"session":{"type":"string"},"limit":{"type":"integer"}}}},
 	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Returns when loading starts; poll get_game_info until it answers again.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"}}}},
@@ -3376,7 +3407,17 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 			{
 				UWorld* World = GetGameWorld();
 				Result = World
-					? FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldTimeSeconds\":%.1f}"), *World->GetMapName(), World->GetTimeSeconds())
+					? [World]()
+					{
+						const AGameModeBase* GM = World->GetAuthGameMode();
+						const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
+						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+						const bool bPawn = PC && PC->GetPawn();
+						const bool bMenu = GMName.Contains(TEXT("Menu"));
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
+							*World->GetMapName(), World->GetTimeSeconds(), *GMName, bMenu ? TEXT("true") : TEXT("false"),
+							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"));
+					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
 			}))
 		{
