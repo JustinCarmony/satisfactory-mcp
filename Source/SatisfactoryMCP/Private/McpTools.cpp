@@ -93,6 +93,18 @@ namespace
 		return nullptr;
 	}
 
+	FString SaveSessionName(const AGameModeBase* GameMode)
+	{
+		if (GameMode)
+		{
+			if (const FStrProperty* Property = FindFProperty<FStrProperty>(GameMode->GetClass(), TEXT("mSaveSessionName")))
+			{
+				return Property->GetPropertyValue_InContainer(GameMode);
+			}
+		}
+		return FString();
+	}
+
 	// Runs Fn on the game thread and blocks until it has finished.
 	// Callers' lambdas capture locals by reference, so returning before Fn has run
 	// (the old timeout behaviour) let the game thread write into a dead stack frame
@@ -3210,13 +3222,7 @@ FMcpToolResult ToolSaveGame(const TSharedPtr<FJsonObject>& Args)
 	RunOnGameThread([&]()
 	{
 		// Session name via reflection (inline getters read stale offsets across game versions).
-		if (AGameModeBase* GM = World->GetAuthGameMode())
-		{
-			if (FStrProperty* P = FindFProperty<FStrProperty>(GM->GetClass(), TEXT("mSaveSessionName")))
-			{
-				SessionName = P->GetPropertyValue_InContainer(GM);
-			}
-		}
+		SessionName = SaveSessionName(World->GetAuthGameMode());
 		UFGSaveSession* SS = UFGSaveSession::Get(World);
 		if (!SS) { Err = TEXT("save session unavailable (not the host?)"); return; }
 		FileName = Name.IsEmpty() ? (SessionName.IsEmpty() ? FString(TEXT("MCP_Save")) : SessionName + TEXT("_mcp")) : Name;
@@ -3306,6 +3312,11 @@ FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 		if (!Name.IsEmpty())
 		{
 			bFound = Sys->LoadSaveGameHeaderSync(Name, Header);
+			if (bFound && !Session.IsEmpty() && Header.SessionName != Session)
+			{
+				Result = TEXT("{\"error\":\"named save belongs to a different session\"}");
+				return;
+			}
 		}
 		else
 		{
@@ -3429,8 +3440,8 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
-						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
-							*World->GetMapName(), World->GetTimeSeconds(), *GMName, bMenu ? TEXT("true") : TEXT("false"),
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
+							*World->GetMapName(), World->GetUniqueID(), World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
 							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));

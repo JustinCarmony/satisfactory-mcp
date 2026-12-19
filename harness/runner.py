@@ -198,19 +198,28 @@ def topo_sort(nodes: list[dict[str, Any]], wanted: set[str]) -> list[dict[str, A
 # ---------------------------------------------------------------------------
 
 
-def wait_for_world(client: McpClient, timeout_sec: int = 180) -> dict[str, Any]:
-    deadline = time.time() + timeout_sec
+def in_harness_world(info: dict[str, Any]) -> bool:
+    return (
+        info.get("sessionName") == HARNESS_SESSION
+        and info.get("inMainMenu") is False
+        and info.get("hasPawn") is True
+    )
+
+
+def wait_for_world(client: McpClient, previous_world_id: int, timeout_sec: int = 240) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_sec
     last_err = ""
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             info = client.call("get_game_info", timeout=10, allow_error=True)
-            if info.get("inMainMenu") is False and info.get("hasPawn") is True:
+            world_id = info.get("worldId")
+            if in_harness_world(info) and world_id is not None and world_id != previous_world_id:
                 return info
             last_err = json.dumps(info)
-        except Exception as exc:  # game may drop socket during map travel
+        except (OSError, ValueError, McpError) as exc:  # Travel can interrupt HTTP.
             last_err = str(exc)
         time.sleep(3)
-    raise AssertionError(f"World did not finish loading within {timeout_sec}s: {last_err}")
+    raise McpError(f"{HARNESS_SESSION} did not finish loading within {timeout_sec}s: {last_err}")
 
 
 def inv_counts(client: McpClient) -> dict[str, int]:
@@ -328,34 +337,35 @@ def build_platform(client: McpClient, ox: float, oy: float, oz: float, nx: int, 
 
 
 def get_or_create_harness_session(client: McpClient, *, force_fresh: bool = False) -> dict[str, Any]:
-    saves = client.call("list_saves", {"session": HARNESS_SESSION, "limit": 50}).get("saves", [])
-    baseline = next((s for s in saves if s.get("saveName") == HARNESS_BASELINE_SAVE), None)
-    if baseline and force_fresh:
-        client.call("load_game", {"name": HARNESS_BASELINE_SAVE})
-        time.sleep(8)
-        info = wait_for_world(client, timeout_sec=240)
-        return {"action": "reloaded_baseline", "save": HARNESS_BASELINE_SAVE, "info": info}
-    if not baseline:
-        res = client.call(
-            "new_game",
-            {
-                "session_name": HARNESS_SESSION,
-                "starting_location": "Grass Fields",
-                "skip_onboarding": True,
-            },
-        )
-        assert res.get("ok"), f"new_game returned ok=false: {res}"
-        time.sleep(10)
-        info = wait_for_world(client, timeout_sec=240)
-        time.sleep(3)
-        saved = client.call("save_game", {"name": HARNESS_BASELINE_SAVE})
-        assert saved.get("ok"), f"save_game failed for baseline: {saved}"
-        assert HARNESS_SESSION in saved.get("sessionName", ""), (
-            f"Expected session '{HARNESS_SESSION}', got '{saved.get('sessionName')}'"
-        )
-        return {"action": "created_new_game", "save": HARNESS_BASELINE_SAVE, "info": info}
     info = client.call("get_game_info")
-    return {"action": "using_current_world", "save": HARNESS_BASELINE_SAVE, "info": info}
+    if "sessionName" not in info or "worldId" not in info:
+        raise McpError("Install the harness mod build with sessionName and worldId in get_game_info")
+    if in_harness_world(info) and not force_fresh:
+        return {"action": "using_current_world", "save": HARNESS_BASELINE_SAVE, "info": info}
+
+    saves = client.call("list_saves", {"session": HARNESS_SESSION, "limit": 500}).get("saves", [])
+    baseline = next(
+        (s for s in saves if s.get("saveName") == HARNESS_BASELINE_SAVE and s.get("sessionName") == HARNESS_SESSION),
+        None,
+    )
+    if baseline:
+        loaded = client.call("load_game", {"name": HARNESS_BASELINE_SAVE, "session": HARNESS_SESSION})
+        if loaded.get("ok") is not True or loaded.get("sessionName") != HARNESS_SESSION:
+            raise McpError(f"Could not load {HARNESS_SESSION} baseline: {loaded}")
+        info = wait_for_world(client, info["worldId"])
+        return {"action": "reloaded_baseline", "save": HARNESS_BASELINE_SAVE, "info": info}
+
+    result = client.call(
+        "new_game",
+        {"session_name": HARNESS_SESSION, "starting_location": "Grass Fields", "skip_onboarding": True},
+    )
+    if result.get("ok") is not True:
+        raise McpError(f"Could not create {HARNESS_SESSION}: {result}")
+    info = wait_for_world(client, info["worldId"])
+    saved = client.call("save_game", {"name": HARNESS_BASELINE_SAVE})
+    if saved.get("ok") is not True or saved.get("sessionName") != HARNESS_SESSION:
+        raise McpError(f"Could not save {HARNESS_SESSION} baseline: {saved}")
+    return {"action": "created_new_game", "save": HARNESS_BASELINE_SAVE, "info": info}
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +381,7 @@ def scenario_session_new_game(client: McpClient, ctx: dict[str, Any]) -> tuple[s
 
     # Ensure we really are in the harness baseline (no accidental edits to AI v1).
     info = client.call("get_game_info")
-    assert info.get("inMainMenu") is False and info.get("hasPawn") is True
+    assert in_harness_world(info), f"Unexpected active world: {info}"
     prog = client.call("get_progression")
     assert prog["phase"]["currentIndex"] == 0, f"Expected fresh phase 0, got {prog['phase']}"
     buildables = client.call("get_buildables_summary")
@@ -863,10 +873,9 @@ def main() -> int:
         return 2
 
     ctx: dict[str, Any] = {}
-    if args.fresh or "session_new_game" in wanted:
-        sess = get_or_create_harness_session(client, force_fresh=args.fresh)
-        ctx["session_action"] = sess["action"]
-        print(f"Session ready: {sess['action']} ({sess['save']})")
+    sess = get_or_create_harness_session(client, force_fresh=args.fresh or "session_new_game" in wanted)
+    ctx["session_action"] = sess["action"]
+    print(f"Session ready: {sess['action']} ({sess['save']})")
 
     ordered = topo_sort(nodes, wanted)
     results: list[tuple[str, str, float, str]] = []
@@ -881,6 +890,9 @@ def main() -> int:
             continue
         t0 = time.time()
         try:
+            info = client.call("get_game_info")
+            if not in_harness_world(info) or info.get("worldId") != sess["info"]["worldId"]:
+                raise McpError(f"Active world changed since harness setup: {info}")
             summary, ev = fn(client, ctx)
             elapsed = time.time() - t0
             results.append((nid, "PASS", elapsed, summary))
