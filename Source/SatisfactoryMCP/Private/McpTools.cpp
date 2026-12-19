@@ -57,6 +57,23 @@
 #include "FGLocomotive.h"
 #include "FGRailroadVehicle.h"
 
+#include "Engine/SceneCapture2D.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "TextureResource.h"
+#include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
+#include "Camera/PlayerCameraManager.h"
+#include "IImageWrapperModule.h"
+#include "IImageWrapper.h"
+#include "Misc/Base64.h"
+#include "FGSaveSession.h"
+#include "FGSaveSystem.h"
+#include "FGSaveManagerInterface.h"
+#include "GameFramework/GameModeBase.h"
+#include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
+
 namespace
 {
 	UWorld* GetGameWorld()
@@ -2835,6 +2852,498 @@ FMcpToolResult ToolSetPhase(const TSharedPtr<FJsonObject>& Args)
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
 
+// ---------------------------------------------------------------------------
+// Image capture: screenshot (player viewport) and capture_view (scene capture
+// from any position/angle). Images are returned as MCP image content.
+// ---------------------------------------------------------------------------
+namespace McpCapture
+{
+	struct FImageOpts
+	{
+		int32 MaxWidth = 1280;
+		bool bPng = false;
+		int32 Quality = 75;
+	};
+
+	FImageOpts ReadImageOpts(const TSharedPtr<FJsonObject>& Args, int32 DefaultMaxWidth)
+	{
+		FImageOpts O;
+		O.MaxWidth = DefaultMaxWidth;
+		double D = 0;
+		if (Args->TryGetNumberField(TEXT("max_width"), D)) O.MaxWidth = FMath::Clamp((int32)D, 64, 3840);
+		if (Args->TryGetNumberField(TEXT("quality"), D)) O.Quality = FMath::Clamp((int32)D, 10, 100);
+		FString Fmt;
+		if (Args->TryGetStringField(TEXT("format"), Fmt)) O.bPng = Fmt.Equals(TEXT("png"), ESearchCase::IgnoreCase);
+		return O;
+	}
+
+	// Box-filter downscale so the longest edge fits MaxWidth (keeps aspect ratio).
+	void Downscale(const TArray<FColor>& Src, int32 W, int32 H, int32 MaxWidth, TArray<FColor>& Dst, int32& OutW, int32& OutH)
+	{
+		if (MaxWidth <= 0 || W <= MaxWidth)
+		{
+			Dst = Src; OutW = W; OutH = H;
+			return;
+		}
+		OutW = MaxWidth;
+		OutH = FMath::Max(1, (int32)FMath::RoundToInt((double)H * OutW / W));
+		Dst.SetNumUninitialized(OutW * OutH);
+		const double SX = (double)W / OutW, SY = (double)H / OutH;
+		for (int32 Y = 0; Y < OutH; ++Y)
+		{
+			const int32 Y0 = (int32)(Y * SY), Y1 = FMath::Min(H, FMath::Max(Y0 + 1, (int32)((Y + 1) * SY)));
+			for (int32 X = 0; X < OutW; ++X)
+			{
+				const int32 X0 = (int32)(X * SX), X1 = FMath::Min(W, FMath::Max(X0 + 1, (int32)((X + 1) * SX)));
+				uint32 R = 0, G = 0, B = 0, N = 0;
+				for (int32 YY = Y0; YY < Y1; ++YY)
+				{
+					const FColor* Row = Src.GetData() + (int64)YY * W;
+					for (int32 XX = X0; XX < X1; ++XX) { R += Row[XX].R; G += Row[XX].G; B += Row[XX].B; ++N; }
+				}
+				Dst[Y * OutW + X] = FColor(R / N, G / N, B / N, 255);
+			}
+		}
+	}
+
+	// Encode pixels (thread-safe; ImageWrapper module must already be loaded).
+	bool Encode(IImageWrapperModule* IWM, const TArray<FColor>& Px, int32 W, int32 H, const FImageOpts& O,
+		FMcpToolResult& Out, int32& OutW, int32& OutH)
+	{
+		if (!IWM || Px.Num() != W * H || W <= 0 || H <= 0) return false;
+		TArray<FColor> Small;
+		Downscale(Px, W, H, O.MaxWidth, Small, OutW, OutH);
+		for (FColor& C : Small) C.A = 255;
+		TSharedPtr<IImageWrapper> IW = IWM->CreateImageWrapper(O.bPng ? EImageFormat::PNG : EImageFormat::JPEG);
+		if (!IW.IsValid()) return false;
+		if (!IW->SetRaw(Small.GetData(), (int64)Small.Num() * sizeof(FColor), OutW, OutH, ERGBFormat::BGRA, 8)) return false;
+		const TArray64<uint8> Bytes = IW->GetCompressed(O.bPng ? 0 : O.Quality);
+		if (Bytes.Num() == 0) return false;
+		Out.ImageBase64 = FBase64::Encode(Bytes.GetData(), (uint32)Bytes.Num());
+		Out.ImageMimeType = O.bPng ? TEXT("image/png") : TEXT("image/jpeg");
+		return true;
+	}
+
+	// Per-image levels stretch: map the 1st..99th luminance percentiles to 0..255, mild gamma lift.
+	void AutoLevels(TArray<FColor>& Px)
+	{
+		if (Px.Num() == 0) return;
+		uint32 Hist[256] = {0};
+		for (const FColor& C : Px) Hist[(C.R * 54 + C.G * 183 + C.B * 19) >> 8]++;
+		const uint64 N = Px.Num();
+		int32 Lo = 0, Hi = 255; uint64 Acc = 0;
+		for (int32 i = 0; i < 256; ++i) { Acc += Hist[i]; if (Acc >= N / 100) { Lo = i; break; } }
+		Acc = 0;
+		for (int32 i = 255; i >= 0; --i) { Acc += Hist[i]; if (Acc >= N / 100) { Hi = i; break; } }
+		if (Hi - Lo < 8) return;
+		uint8 Lut[256];
+		for (int32 i = 0; i < 256; ++i)
+		{
+			const double T = FMath::Clamp((double)(i - Lo) / (Hi - Lo), 0.0, 1.0);
+			Lut[i] = (uint8)FMath::RoundToInt(255.0 * FMath::Pow(T, 0.8));
+		}
+		for (FColor& C : Px) { C.R = Lut[C.R]; C.G = Lut[C.G]; C.B = Lut[C.B]; }
+	}
+
+	struct FSceneShot
+	{
+		FVector Loc = FVector::ZeroVector;
+		FRotator Rot = FRotator::ZeroRotator;
+		float Fov = 90.f;
+		int32 W = 1280, H = 720;
+		bool bClear = false;
+		bool bOrtho = false;
+		float OrthoWidthCm = 10000.f;
+		bool bManualExposure = false;
+		float ExposureBias = 0.f;
+	};
+
+	// Must run on the game thread. Renders one frame from a temporary scene capture.
+	bool CaptureScene(UWorld* World, const FSceneShot& S, TArray<FColor>& OutPx, FString& OutErr)
+	{
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		SP.ObjectFlags |= RF_Transient;
+		ASceneCapture2D* Cap = World->SpawnActor<ASceneCapture2D>(S.Loc, S.Rot, SP);
+		if (!Cap) { OutErr = TEXT("could not spawn scene capture"); return false; }
+
+		UTextureRenderTarget2D* RT = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), NAME_None, RF_Transient);
+		RT->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA8;
+		RT->ClearColor = FLinearColor::Black;
+		RT->InitAutoFormat(S.W, S.H);
+		RT->UpdateResourceImmediate(true);
+
+		USceneCaptureComponent2D* C = Cap->GetCaptureComponent2D();
+		C->TextureTarget = RT;
+		C->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+		C->bCaptureEveryFrame = false;
+		C->bCaptureOnMovement = false;
+		C->FOVAngle = S.Fov;
+		if (S.bOrtho)
+		{
+			C->ProjectionType = ECameraProjectionMode::Orthographic;
+			C->OrthoWidth = S.OrthoWidthCm;
+		}
+		if (S.bClear)
+		{
+			C->ShowFlags.SetFog(false);
+			C->ShowFlags.SetVolumetricFog(false);
+			C->ShowFlags.SetCloud(false);
+		}
+		if (S.bManualExposure)
+		{
+			FPostProcessSettings& PP = C->PostProcessSettings;
+			PP.bOverride_AutoExposureMethod = true;
+			PP.AutoExposureMethod = EAutoExposureMethod::AEM_Manual;
+			PP.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+			PP.AutoExposureApplyPhysicalCameraExposure = false;
+			PP.bOverride_AutoExposureBias = true;
+			PP.AutoExposureBias = S.ExposureBias;
+			C->PostProcessBlendWeight = 1.f;
+		}
+
+		C->CaptureScene();
+		bool bOk = false;
+		if (FTextureRenderTargetResource* Res = RT->GameThread_GetRenderTargetResource())
+		{
+			bOk = Res->ReadPixels(OutPx); // flushes rendering commands
+		}
+		Cap->Destroy();
+		RT->ReleaseResource();
+		if (!bOk) OutErr = TEXT("reading capture pixels failed");
+		return bOk && OutPx.Num() == S.W * S.H;
+	}
+
+	bool GetPlayerView(UWorld* World, FVector& Loc, FRotator& Rot, float& Fov)
+	{
+		APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0);
+		if (!PCM) return false;
+		Loc = PCM->GetCameraLocation();
+		Rot = PCM->GetCameraRotation();
+		Fov = PCM->GetFOVAngle();
+		return true;
+	}
+
+	FString ViewJson(const FVector& Loc, const FRotator& Rot, float Fov)
+	{
+		return FString::Printf(TEXT("\"camera\":{\"x\":%.2f,\"y\":%.2f,\"z\":%.2f,\"yaw\":%.1f,\"pitch\":%.1f,\"fov\":%.1f}"),
+			Loc.X / 100.0, Loc.Y / 100.0, Loc.Z / 100.0, Rot.Yaw, Rot.Pitch, Fov);
+	}
+
+	struct FViewportShot
+	{
+		std::atomic<bool> bDone{false};
+		int32 W = 0, H = 0;
+		TArray<FColor> Px;
+		FDelegateHandle Handle;
+	};
+}
+
+FMcpToolResult ToolScreenshot(const TSharedPtr<FJsonObject>& Args)
+{
+	using namespace McpCapture;
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	const FImageOpts Opts = ReadImageOpts(Args, 1280);
+	bool bShowUI = false;
+	Args->TryGetBoolField(TEXT("show_ui"), bShowUI);
+
+	IImageWrapperModule* IWM = nullptr;
+	FVector Loc; FRotator Rot; float Fov = 90.f;
+	bool bHaveView = false;
+	TSharedRef<FViewportShot, ESPMode::ThreadSafe> Shot = MakeShared<FViewportShot, ESPMode::ThreadSafe>();
+	RunOnGameThread([&]()
+	{
+		IWM = &FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+		bHaveView = GetPlayerView(World, Loc, Rot, Fov);
+		Shot->Handle = UGameViewportClient::OnScreenshotCaptured().AddLambda(
+			[Shot](int32 W, int32 H, const TArray<FColor>& Colors)
+			{
+				if (Shot->bDone.load()) return;
+				Shot->W = W; Shot->H = H; Shot->Px = Colors;
+				Shot->bDone.store(true);
+			});
+		FScreenshotRequest::RequestScreenshot(FString(), bShowUI, /*bAddFilenameSuffix*/ false);
+	});
+
+	const double Start = FPlatformTime::Seconds();
+	while (!Shot->bDone.load() && FPlatformTime::Seconds() - Start < 5.0)
+	{
+		FPlatformProcess::Sleep(0.01f);
+	}
+	const bool bViewportOk = Shot->bDone.load();
+
+	FString Source = TEXT("viewport");
+	TArray<FColor> Px; int32 W = 0, H = 0;
+	FString Err;
+	RunOnGameThread([&]()
+	{
+		UGameViewportClient::OnScreenshotCaptured().Remove(Shot->Handle);
+		if (!bViewportOk)
+		{
+			// No callback (HDR output, minimized window, ...): drop the pending request and
+			// fall back to rendering the player's camera view with a scene capture.
+			FScreenshotRequest::Reset();
+			if (!bHaveView) { Err = TEXT("viewport screenshot timed out and no player camera"); return; }
+			FSceneShot S; S.Loc = Loc; S.Rot = Rot; S.Fov = Fov; S.W = 1280; S.H = 720;
+			if (CaptureScene(World, S, Px, Err)) { W = S.W; H = S.H; }
+			Source = TEXT("scene_capture_fallback");
+		}
+	});
+	if (bViewportOk) { Px = MoveTemp(Shot->Px); W = Shot->W; H = Shot->H; }
+	if (Px.Num() == 0)
+	{
+		return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), Err.IsEmpty() ? TEXT("no pixels captured") : *Err)};
+	}
+
+	FMcpToolResult R;
+	int32 OW = 0, OH = 0;
+	if (!Encode(IWM, Px, W, H, Opts, R, OW, OH))
+	{
+		return {true, TEXT("{\"error\":\"image encoding failed\"}")};
+	}
+	R.Text = FString::Printf(TEXT("{\"source\":\"%s\",\"width\":%d,\"height\":%d,\"originalWidth\":%d,\"originalHeight\":%d,\"bytesBase64\":%d%s%s}"),
+		*Source, OW, OH, W, H, R.ImageBase64.Len(), bHaveView ? TEXT(",") : TEXT(""), bHaveView ? *ViewJson(Loc, Rot, Fov) : TEXT(""));
+	return R;
+}
+
+FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
+{
+	using namespace McpCapture;
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	const FImageOpts Opts = ReadImageOpts(Args, 0);
+
+	double D = 0;
+	FSceneShot S;
+	if (Args->TryGetNumberField(TEXT("width"), D)) S.W = FMath::Clamp((int32)D, 64, 3840);
+	if (Args->TryGetNumberField(TEXT("height"), D)) S.H = FMath::Clamp((int32)D, 64, 2160);
+	Args->TryGetBoolField(TEXT("clear"), S.bClear);
+	if (Args->TryGetNumberField(TEXT("exposure"), D)) { S.bManualExposure = true; S.ExposureBias = (float)D; }
+
+	FString Mode = TEXT("perspective");
+	Args->TryGetStringField(TEXT("mode"), Mode);
+	const bool bTopDown = Mode.Equals(TEXT("top_down"), ESearchCase::IgnoreCase);
+	S.bOrtho = bTopDown;
+
+	double X = 0, Y = 0, Z = 0;
+	const bool bHasX = Args->TryGetNumberField(TEXT("x"), X);
+	const bool bHasY = Args->TryGetNumberField(TEXT("y"), Y);
+	const bool bHasZ = Args->TryGetNumberField(TEXT("z"), Z);
+	double Yaw = 0, Pitch = 0, Fov = 90, Span = 100, Height = 150;
+	const bool bHasYaw = Args->TryGetNumberField(TEXT("yaw"), Yaw);
+	const bool bHasPitch = Args->TryGetNumberField(TEXT("pitch"), Pitch);
+	const bool bHasFov = Args->TryGetNumberField(TEXT("fov"), Fov);
+	Args->TryGetNumberField(TEXT("span_m"), Span);
+	Args->TryGetNumberField(TEXT("height_m"), Height);
+
+	TArray<FColor> Px;
+	FString Err;
+	bool bOk = false;
+	IImageWrapperModule* IWM = nullptr;
+	RunOnGameThread([&]()
+	{
+		IWM = &FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+		FVector PLoc; FRotator PRot; float PFov = 90.f;
+		const bool bPlayer = GetPlayerView(World, PLoc, PRot, PFov);
+		if (bTopDown)
+		{
+			// Look straight down at (x,y) from height_m above z (or above the player's z).
+			if (!(bHasX && bHasY) && !bPlayer) { Err = TEXT("x,y required (no player camera)"); return; }
+			const double CX = bHasX ? X * 100.0 : PLoc.X;
+			const double CY = bHasY ? Y * 100.0 : PLoc.Y;
+			const double BaseZ = bHasZ ? Z * 100.0 : (bPlayer ? PLoc.Z : 0.0);
+			S.Loc = FVector(CX, CY, BaseZ + Height * 100.0);
+			// Yaw 0 = image "up" is +X (north-ish in world space); pass yaw to rotate.
+			S.Rot = FRotator(-90.0, bHasYaw ? Yaw : 0.0, 0.0);
+			S.OrthoWidthCm = FMath::Max(1.0, Span) * 100.0;
+		}
+		else
+		{
+			if (!(bHasX && bHasY && bHasZ) && !bPlayer) { Err = TEXT("x,y,z required (no player camera)"); return; }
+			S.Loc = (bHasX && bHasY && bHasZ) ? FVector(X * 100.0, Y * 100.0, Z * 100.0) : PLoc;
+			S.Rot = FRotator(bHasPitch ? Pitch : PRot.Pitch, bHasYaw ? Yaw : PRot.Yaw, 0.0);
+			S.Fov = bHasFov ? FMath::Clamp((float)Fov, 5.f, 170.f) : PFov;
+		}
+		bOk = CaptureScene(World, S, Px, Err);
+	});
+	if (!bOk) return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), Err.IsEmpty() ? TEXT("capture failed") : *Err)};
+
+	// Scene captures have no eye-adaptation history and come out dark; stretch levels on the CPU.
+	bool bAutoLevels = true;
+	Args->TryGetBoolField(TEXT("auto_levels"), bAutoLevels);
+	if (bAutoLevels) AutoLevels(Px);
+
+	FMcpToolResult R;
+	int32 OW = 0, OH = 0;
+	if (!Encode(IWM, Px, S.W, S.H, Opts, R, OW, OH)) return {true, TEXT("{\"error\":\"image encoding failed\"}")};
+	FString Extra;
+	if (bTopDown)
+	{
+		Extra = FString::Printf(TEXT(",\"spanMeters\":%.1f,\"metersPerPixel\":%.4f,\"imageUpIsYawDeg\":%.1f"),
+			S.OrthoWidthCm / 100.0, S.OrthoWidthCm / 100.0 / OW, S.Rot.Yaw);
+	}
+	R.Text = FString::Printf(TEXT("{\"mode\":\"%s\",\"width\":%d,\"height\":%d,\"bytesBase64\":%d,%s%s}"),
+		bTopDown ? TEXT("top_down") : TEXT("perspective"), OW, OH, R.ImageBase64.Len(), *ViewJson(S.Loc, S.Rot, S.Fov), *Extra);
+	return R;
+}
+
+
+// save_game: trigger a real save through the game's save session (same path as the pause menu).
+struct FMcpSaveState
+{
+	std::atomic<bool> bDone{false};
+	bool bOk = false;
+	FString Message;
+};
+
+FMcpToolResult ToolSaveGame(const TSharedPtr<FJsonObject>& Args)
+{
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	FString Name;
+	Args->TryGetStringField(TEXT("name"), Name);
+
+	TSharedRef<FMcpSaveState, ESPMode::ThreadSafe> St = MakeShared<FMcpSaveState, ESPMode::ThreadSafe>();
+	FString Err, SessionName, FileName;
+	RunOnGameThread([&]()
+	{
+		// Session name via reflection (inline getters read stale offsets across game versions).
+		if (AGameModeBase* GM = World->GetAuthGameMode())
+		{
+			if (FStrProperty* P = FindFProperty<FStrProperty>(GM->GetClass(), TEXT("mSaveSessionName")))
+			{
+				SessionName = P->GetPropertyValue_InContainer(GM);
+			}
+		}
+		UFGSaveSession* SS = UFGSaveSession::Get(World);
+		if (!SS) { Err = TEXT("save session unavailable (not the host?)"); return; }
+		FileName = Name.IsEmpty() ? (SessionName.IsEmpty() ? FString(TEXT("MCP_Save")) : SessionName + TEXT("_mcp")) : Name;
+		FileName = FPaths::MakeValidFileName(FileName, TEXT('_'));
+		SS->SaveGame(FileName, FOnSaveGameComplete::CreateLambda([St](bool bOk, const FText& Msg, void*)
+		{
+			St->bOk = bOk;
+			St->Message = Msg.ToString();
+			St->bDone.store(true);
+		}), nullptr);
+	});
+	if (!Err.IsEmpty()) return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), *Err)};
+
+	const double Start = FPlatformTime::Seconds();
+	while (!St->bDone.load() && FPlatformTime::Seconds() - Start < 60.0)
+	{
+		FPlatformProcess::Sleep(0.05f);
+	}
+	if (!St->bDone.load())
+	{
+		return {true, FString::Printf(TEXT("{\"error\":\"save did not report completion within 60s\",\"saveName\":\"%s\"}"), *FileName)};
+	}
+	const FString Msg = St->Message.Replace(TEXT("\\"), TEXT("/")).Replace(TEXT("\""), TEXT("'"));
+	return {!St->bOk, FString::Printf(TEXT("{\"ok\":%s,\"saveName\":\"%s\",\"sessionName\":\"%s\",\"message\":\"%s\",\"seconds\":%.2f}"),
+		St->bOk ? TEXT("true") : TEXT("false"), *FileName, *SessionName, *Msg, FPlatformTime::Seconds() - Start)};
+}
+
+
+FString McpJsonEscape(const FString& In)
+{
+	return In.Replace(TEXT("\\"), TEXT("\\\\")).Replace(TEXT("\""), TEXT("\\\""));
+}
+
+// list_saves: save headers from the game's save directory, newest first.
+FMcpToolResult ToolListSaves(const TSharedPtr<FJsonObject>& Args)
+{
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	int32 Limit = 20;
+	double D = 0;
+	if (Args->TryGetNumberField(TEXT("limit"), D)) Limit = FMath::Clamp((int32)D, 1, 500);
+	FString Session;
+	Args->TryGetStringField(TEXT("session"), Session);
+
+	FString Result;
+	RunOnGameThread([&]()
+	{
+		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
+		if (!Sys) { Result = TEXT("{\"error\":\"save system unavailable\"}"); return; }
+		TArray<FSaveHeader> Saves = Sys->NativeEnumerateSaveGamesSync();
+		Saves.Sort([](const FSaveHeader& A, const FSaveHeader& B) { return A.SaveDateTime > B.SaveDateTime; });
+		TArray<FString> Items;
+		for (const FSaveHeader& H : Saves)
+		{
+			if (!Session.IsEmpty() && !H.SessionName.Contains(Session)) continue;
+			if (Items.Num() >= Limit) break;
+			Items.Add(FString::Printf(TEXT("{\"saveName\":\"%s\",\"sessionName\":\"%s\",\"savedAt\":\"%s\",\"playHours\":%.2f}"),
+				*McpJsonEscape(H.SaveName), *McpJsonEscape(H.SessionName), *H.SaveDateTime.ToIso8601(), H.PlayDurationSeconds / 3600.0));
+		}
+		Result = FString::Printf(TEXT("{\"total\":%d,\"saves\":[%s]}"), Saves.Num(), *FString::Join(Items, TEXT(",")));
+	});
+	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+// load_game: load a save (works from the main menu or in-game). Returns once the load has started.
+FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
+{
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	FString Name, Session;
+	Args->TryGetStringField(TEXT("name"), Name);
+	Args->TryGetStringField(TEXT("session"), Session);
+
+	FString Result;
+	RunOnGameThread([&]()
+	{
+		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
+		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+		if (!Sys || !PC)
+		{
+			Result = FString::Printf(TEXT("{\"error\":\"not ready\",\"saveSystem\":%s,\"playerController\":%s}"),
+				Sys ? TEXT("true") : TEXT("false"), PC ? TEXT("true") : TEXT("false"));
+			return;
+		}
+		FSaveHeader Header;
+		bool bFound = false;
+		if (!Name.IsEmpty())
+		{
+			bFound = Sys->LoadSaveGameHeaderSync(Name, Header);
+		}
+		else
+		{
+			// Newest save, optionally within a session.
+			TArray<FSaveHeader> Saves = Sys->NativeEnumerateSaveGamesSync();
+			for (const FSaveHeader& H : Saves)
+			{
+				if (!Session.IsEmpty() && !H.SessionName.Contains(Session)) continue;
+				if (!bFound || H.SaveDateTime > Header.SaveDateTime) { Header = H; bFound = true; }
+			}
+		}
+		if (!bFound) { Result = TEXT("{\"error\":\"save not found\"}"); return; }
+		FLoadSaveFileParameters Params;
+		Sys->LoadSaveFile(Header, Params, PC);
+		Result = FString::Printf(TEXT("{\"ok\":true,\"loading\":\"%s\",\"sessionName\":\"%s\",\"note\":\"world is reloading; poll get_game_info until it answers again\"}"),
+			*McpJsonEscape(Header.SaveName), *McpJsonEscape(Header.SessionName));
+	});
+	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+// quit_game: exit the game cleanly (optionally saving first).
+FMcpToolResult ToolQuitGame(const TSharedPtr<FJsonObject>& Args)
+{
+	bool bSaveFirst = false;
+	Args->TryGetBoolField(TEXT("save_first"), bSaveFirst);
+	FString SaveInfo = TEXT("null");
+	if (bSaveFirst)
+	{
+		const FMcpToolResult Saved = ToolSaveGame(Args);
+		if (Saved.bIsError)
+		{
+			return {true, FString::Printf(TEXT("{\"error\":\"save failed, not quitting\",\"save\":%s}"), *Saved.Text)};
+		}
+		SaveInfo = Saved.Text;
+	}
+	RunOnGameThread([]() { FPlatformMisc::RequestExit(false); });
+	return {false, FString::Printf(TEXT("{\"ok\":true,\"quitting\":true,\"save\":%s}"), *SaveInfo)};
+}
+
 FString FMcpTools::GetToolsListJson()
 {
 	static const TCHAR* ToolsJsonA = LR"json([
@@ -2872,6 +3381,12 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonRailroad = LR"json(
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"set_train_timetable","description":"Configure timetable and self-driving status of a train. Target train by train_name or near locomotive coords. Stops: array of { station_name, near_x/y/z, rule ('once'|'full'), duration (seconds) }. Toggle self_driving (bool).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"self_driving":{"type":"boolean"},"stops":{"type":"array","items":{"type":"object","properties":{"station_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"rule":{"type":"string","enum":["once","full"]},"duration":{"type":"number"}}}}}}},
+	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"capture_view","description":"Render one image from any camera position without moving the player. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default true: stretch brightness since captures render dark), max_width, format, quality.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"save_game","description":"Save the game now through the game's own save system (host only). Writes to the normal save folder; it shows up in Load Game. Args: name (save file name; default '<session>_mcp', overwritten each time).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},
+	{"name":"list_saves","description":"List save files, newest first: saveName, sessionName, savedAt, playHours. Args: session (substring filter), limit (default 20).","inputSchema":{"type":"object","properties":{"session":{"type":"string"},"limit":{"type":"integer"}}}},
+	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Returns when loading starts; poll get_game_info until it answers again.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"}}}},
+	{"name":"quit_game","description":"Exit the game cleanly. Args: save_first (bool; saves via save_game first and aborts the quit if saving fails), name (save name when save_first).","inputSchema":{"type":"object","properties":{"save_first":{"type":"boolean"},"name":{"type":"string"}}}},
 	{"name":"set_train_self_driving","description":"Enable or disable self-driving for a specific train by name. Args: train_name (string), enabled (bool, default true).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["train_name"]}}
 )json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
@@ -2892,7 +3407,17 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 			{
 				UWorld* World = GetGameWorld();
 				Result = World
-					? FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldTimeSeconds\":%.1f}"), *World->GetMapName(), World->GetTimeSeconds())
+					? [World]()
+					{
+						const AGameModeBase* GM = World->GetAuthGameMode();
+						const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
+						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+						const bool bPawn = PC && PC->GetPawn();
+						const bool bMenu = GMName.Contains(TEXT("Menu"));
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
+							*World->GetMapName(), World->GetTimeSeconds(), *GMName, bMenu ? TEXT("true") : TEXT("false"),
+							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"));
+					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
 			}))
 		{
@@ -3005,6 +3530,30 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	if (ToolName == TEXT("set_train_timetable"))
 	{
 		return ToolSetTrainTimetable(Args);
+	}
+	if (ToolName == TEXT("screenshot"))
+	{
+		return ToolScreenshot(Args);
+	}
+	if (ToolName == TEXT("capture_view"))
+	{
+		return ToolCaptureView(Args);
+	}
+	if (ToolName == TEXT("save_game"))
+	{
+		return ToolSaveGame(Args);
+	}
+	if (ToolName == TEXT("list_saves"))
+	{
+		return ToolListSaves(Args);
+	}
+	if (ToolName == TEXT("load_game"))
+	{
+		return ToolLoadGame(Args);
+	}
+	if (ToolName == TEXT("quit_game"))
+	{
+		return ToolQuitGame(Args);
 	}
 	if (ToolName == TEXT("set_train_self_driving"))
 	{

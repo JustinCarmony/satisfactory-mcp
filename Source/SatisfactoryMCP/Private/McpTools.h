@@ -6,6 +6,9 @@ struct FMcpToolResult
 {
 	bool bIsError = false;
 	FString Text;
+	/** Optional image content (base64) returned alongside Text as an MCP image item. */
+	FString ImageBase64;
+	FString ImageMimeType;
 };
 
 /** MCP tool registry. All game-state access is marshalled to the game thread. */
