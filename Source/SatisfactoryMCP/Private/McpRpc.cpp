@@ -108,6 +108,14 @@ FString FMcpRpc::HandleRequest(const FString& RequestBody)
 		TextItem->SetStringField(TEXT("type"), TEXT("text"));
 		TextItem->SetStringField(TEXT("text"), ToolResult.Text);
 		Content.Add(MakeShared<FJsonValueObject>(TextItem));
+		if (!ToolResult.ImageBase64.IsEmpty())
+		{
+			TSharedRef<FJsonObject> ImageItem = MakeShared<FJsonObject>();
+			ImageItem->SetStringField(TEXT("type"), TEXT("image"));
+			ImageItem->SetStringField(TEXT("data"), ToolResult.ImageBase64);
+			ImageItem->SetStringField(TEXT("mimeType"), ToolResult.ImageMimeType);
+			Content.Add(MakeShared<FJsonValueObject>(ImageItem));
+		}
 		Result->SetArrayField(TEXT("content"), Content);
 		Result->SetBoolField(TEXT("isError"), ToolResult.bIsError);
 		return JsonToString(RpcMakeResult(Id, MakeShared<FJsonValueObject>(Result)));
