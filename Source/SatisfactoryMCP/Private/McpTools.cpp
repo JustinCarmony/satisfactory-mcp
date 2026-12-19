@@ -68,6 +68,8 @@
 #include "IImageWrapper.h"
 #include "Misc/Base64.h"
 #include "FGSaveSession.h"
+#include "FGSaveSystem.h"
+#include "FGSaveManagerInterface.h"
 #include "GameFramework/GameModeBase.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
@@ -3210,9 +3212,105 @@ FMcpToolResult ToolSaveGame(const TSharedPtr<FJsonObject>& Args)
 	{
 		return {true, FString::Printf(TEXT("{\"error\":\"save did not report completion within 60s\",\"saveName\":\"%s\"}"), *FileName)};
 	}
-	FString Msg = St->Message.Replace(TEXT("\\"), TEXT("\\\\")).Replace(TEXT("\""), TEXT("\\\""));
+	const FString Msg = St->Message.Replace(TEXT("\\"), TEXT("/")).Replace(TEXT("\""), TEXT("'"));
 	return {!St->bOk, FString::Printf(TEXT("{\"ok\":%s,\"saveName\":\"%s\",\"sessionName\":\"%s\",\"message\":\"%s\",\"seconds\":%.2f}"),
 		St->bOk ? TEXT("true") : TEXT("false"), *FileName, *SessionName, *Msg, FPlatformTime::Seconds() - Start)};
+}
+
+
+FString McpJsonEscape(const FString& In)
+{
+	return In.Replace(TEXT("\\"), TEXT("\\\\")).Replace(TEXT("\""), TEXT("\\\""));
+}
+
+// list_saves: save headers from the game's save directory, newest first.
+FMcpToolResult ToolListSaves(const TSharedPtr<FJsonObject>& Args)
+{
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	int32 Limit = 20;
+	double D = 0;
+	if (Args->TryGetNumberField(TEXT("limit"), D)) Limit = FMath::Clamp((int32)D, 1, 500);
+	FString Session;
+	Args->TryGetStringField(TEXT("session"), Session);
+
+	FString Result;
+	RunOnGameThread([&]()
+	{
+		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
+		if (!Sys) { Result = TEXT("{\"error\":\"save system unavailable\"}"); return; }
+		TArray<FSaveHeader> Saves = Sys->NativeEnumerateSaveGamesSync();
+		Saves.Sort([](const FSaveHeader& A, const FSaveHeader& B) { return A.SaveDateTime > B.SaveDateTime; });
+		TArray<FString> Items;
+		for (const FSaveHeader& H : Saves)
+		{
+			if (!Session.IsEmpty() && !H.SessionName.Contains(Session)) continue;
+			if (Items.Num() >= Limit) break;
+			Items.Add(FString::Printf(TEXT("{\"saveName\":\"%s\",\"sessionName\":\"%s\",\"savedAt\":\"%s\",\"playHours\":%.2f}"),
+				*McpJsonEscape(H.SaveName), *McpJsonEscape(H.SessionName), *H.SaveDateTime.ToIso8601(), H.PlayDurationSeconds / 3600.0));
+		}
+		Result = FString::Printf(TEXT("{\"total\":%d,\"saves\":[%s]}"), Saves.Num(), *FString::Join(Items, TEXT(",")));
+	});
+	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+// load_game: load a save (works from the main menu or in-game). Returns once the load has started.
+FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
+{
+	UWorld* World = GetGameWorld();
+	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	FString Name, Session;
+	Args->TryGetStringField(TEXT("name"), Name);
+	Args->TryGetStringField(TEXT("session"), Session);
+
+	FString Result;
+	RunOnGameThread([&]()
+	{
+		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
+		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+		if (!Sys || !PC) { Result = TEXT("{\"error\":\"save system or player controller unavailable\"}"); return; }
+		FSaveHeader Header;
+		bool bFound = false;
+		if (!Name.IsEmpty())
+		{
+			bFound = Sys->LoadSaveGameHeaderSync(Name, Header);
+		}
+		else
+		{
+			// Newest save, optionally within a session.
+			TArray<FSaveHeader> Saves = Sys->NativeEnumerateSaveGamesSync();
+			for (const FSaveHeader& H : Saves)
+			{
+				if (!Session.IsEmpty() && !H.SessionName.Contains(Session)) continue;
+				if (!bFound || H.SaveDateTime > Header.SaveDateTime) { Header = H; bFound = true; }
+			}
+		}
+		if (!bFound) { Result = TEXT("{\"error\":\"save not found\"}"); return; }
+		FLoadSaveFileParameters Params;
+		Sys->LoadSaveFile(Header, Params, PC);
+		Result = FString::Printf(TEXT("{\"ok\":true,\"loading\":\"%s\",\"sessionName\":\"%s\",\"note\":\"world is reloading; poll get_game_info until it answers again\"}"),
+			*McpJsonEscape(Header.SaveName), *McpJsonEscape(Header.SessionName));
+	});
+	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+// quit_game: exit the game cleanly (optionally saving first).
+FMcpToolResult ToolQuitGame(const TSharedPtr<FJsonObject>& Args)
+{
+	bool bSaveFirst = false;
+	Args->TryGetBoolField(TEXT("save_first"), bSaveFirst);
+	FString SaveInfo = TEXT("null");
+	if (bSaveFirst)
+	{
+		const FMcpToolResult Saved = ToolSaveGame(Args);
+		if (Saved.bIsError)
+		{
+			return {true, FString::Printf(TEXT("{\"error\":\"save failed, not quitting\",\"save\":%s}"), *Saved.Text)};
+		}
+		SaveInfo = Saved.Text;
+	}
+	RunOnGameThread([]() { FPlatformMisc::RequestExit(false); });
+	return {false, FString::Printf(TEXT("{\"ok\":true,\"quitting\":true,\"save\":%s}"), *SaveInfo)};
 }
 
 FString FMcpTools::GetToolsListJson()
@@ -3255,6 +3353,9 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
 	{"name":"capture_view","description":"Render one image from any camera position without moving the player. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias; sets manual exposure, try 0..4 if too dark), max_width, format, quality.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
 	{"name":"save_game","description":"Save the game now through the game's own save system (host only). Writes to the normal save folder; it shows up in Load Game. Args: name (save file name; default '<session>_mcp', overwritten each time).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},
+	{"name":"list_saves","description":"List save files, newest first: saveName, sessionName, savedAt, playHours. Args: session (substring filter), limit (default 20).","inputSchema":{"type":"object","properties":{"session":{"type":"string"},"limit":{"type":"integer"}}}},
+	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Returns when loading starts; poll get_game_info until it answers again.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"}}}},
+	{"name":"quit_game","description":"Exit the game cleanly. Args: save_first (bool; saves via save_game first and aborts the quit if saving fails), name (save name when save_first).","inputSchema":{"type":"object","properties":{"save_first":{"type":"boolean"},"name":{"type":"string"}}}},
 	{"name":"set_train_self_driving","description":"Enable or disable self-driving for a specific train by name. Args: train_name (string), enabled (bool, default true).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["train_name"]}}
 )json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
@@ -3400,6 +3501,18 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	if (ToolName == TEXT("save_game"))
 	{
 		return ToolSaveGame(Args);
+	}
+	if (ToolName == TEXT("list_saves"))
+	{
+		return ToolListSaves(Args);
+	}
+	if (ToolName == TEXT("load_game"))
+	{
+		return ToolLoadGame(Args);
+	}
+	if (ToolName == TEXT("quit_game"))
+	{
+		return ToolQuitGame(Args);
 	}
 	if (ToolName == TEXT("set_train_self_driving"))
 	{
