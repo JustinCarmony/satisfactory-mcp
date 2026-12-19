@@ -1,4 +1,5 @@
 #include "McpTools.h"
+#include "McpToolsInternal.h"
 
 #include "Async/Async.h"
 #include "HAL/PlatformProcess.h"
@@ -3272,8 +3273,8 @@ FMcpToolResult ToolListSaves(const TSharedPtr<FJsonObject>& Args)
 		{
 			if (!Session.IsEmpty() && !H.SessionName.Contains(Session)) continue;
 			if (Items.Num() >= Limit) break;
-			Items.Add(FString::Printf(TEXT("{\"saveName\":\"%s\",\"sessionName\":\"%s\",\"savedAt\":\"%s\",\"playHours\":%.2f}"),
-				*McpJsonEscape(H.SaveName), *McpJsonEscape(H.SessionName), *H.SaveDateTime.ToIso8601(), H.PlayDurationSeconds / 3600.0));
+			Items.Add(FString::Printf(TEXT("{\"saveName\":\"%s\",\"sessionName\":\"%s\",\"mapName\":\"%s\",\"savedAt\":\"%s\",\"playHours\":%.2f}"),
+				*McpJsonEscape(H.SaveName), *McpJsonEscape(H.SessionName), *McpJsonEscape(H.MapName), *H.SaveDateTime.ToIso8601(), H.PlayDurationSeconds / 3600.0));
 		}
 		Result = FString::Printf(TEXT("{\"total\":%d,\"saves\":[%s]}"), Saves.Num(), *FString::Join(Items, TEXT(",")));
 	});
@@ -3389,11 +3390,25 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"quit_game","description":"Exit the game cleanly. Args: save_first (bool; saves via save_game first and aborts the quit if saving fails), name (save name when save_first).","inputSchema":{"type":"object","properties":{"save_first":{"type":"boolean"},"name":{"type":"string"}}}},
 	{"name":"set_train_self_driving","description":"Enable or disable self-driving for a specific train by name. Args: train_name (string), enabled (bool, default true).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["train_name"]}}
 )json";
+	static const TCHAR* ToolsJsonProgression = LR"json(
+	,{"name":"new_game","description":"Create a new game session and travel into it (works from the main menu or in-game). Args: session_name (required), starting_location (default 'Grass Fields'; e.g. 'Grass Fields', 'Rocky Desert', 'Northern Forest', 'Dune Desert'), skip_onboarding (bool, default true), map_asset (optional full soft object path). Poll get_game_info until inMainMenu=false and hasPawn=true.","inputSchema":{"type":"object","properties":{"session_name":{"type":"string"},"starting_location":{"type":"string"},"skip_onboarding":{"type":"boolean"},"map_asset":{"type":"string"}},"required":["session_name"]}},
+	{"name":"get_progression","description":"Snapshot of progression: game phase, active/remaining phase costs, HUB status & active milestone, Space Elevator status & input inventory, and MAM status.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"list_schematics","description":"List game schematics (HUB milestones, tutorials, MAM, alternates, AWESOME Shop, etc.). Args: type ('all'|'milestone'|'tutorial'|'mam'|'alternate'|'resource_sink'|'hard_drive'|'story'|'customization'|'custom'|'cheat'|'prototype'), tier (int), state ('available'|'purchased'|'locked'|'hidden'), query (substring), include_unlocks (bool), limit (default 100, max 1000).","inputSchema":{"type":"object","properties":{"type":{"type":"string"},"tier":{"type":"integer"},"state":{"type":"string"},"query":{"type":"string"},"include_unlocks":{"type":"boolean"},"limit":{"type":"integer"}}}},
+	{"name":"select_milestone","description":"Select a HUB milestone/tutorial schematic as the active schematic. Args: schematic (class name, display name, or substring).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"}},"required":["schematic"]}},
+	{"name":"submit_milestone","description":"Pay off and optionally launch the HUB freighter for a milestone (defaults to the active schematic). Args: schematic (optional), from_player_inventory (bool, default true; false cheats the cost directly), launch (bool, default true).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"}}}},
+	{"name":"unlock_schematic","description":"Cheat/fast-forward unlock a schematic or all HUB schematics up to a tier. Args: schematic (class/display/substring) and/or tier (int, inclusive).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tier":{"type":"integer"}}}},
+	{"name":"get_space_elevator","description":"Read Space Elevator actor state, input ports, input inventory, readiness, upgrade timer, and target phase remaining costs.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"submit_space_elevator","description":"Pay off remaining Space Elevator phase costs and optionally launch the next phase (or complete the final project). Items belted into the elevator are consumed automatically by the game. Args: from_player_inventory (bool, default true), launch (bool, default true), complete_final (bool, default false).","inputSchema":{"type":"object","properties":{"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"complete_final":{"type":"boolean"}}}},
+	{"name":"get_mam_status","description":"Read MAM activation, all research trees and their nodes (costs, state, afford/initiate flags), completed research, and unclaimed hard drives. Args: tree (optional substring), include_nodes (bool, default true).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"include_nodes":{"type":"boolean"}}}},
+	{"name":"start_mam_research","description":"Start a MAM research node (or hard drive research) using items from player inventory. Args: schematic (required: class/display/substring), tree (optional tree filter).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tree":{"type":"string"}},"required":["schematic"]}},
+	{"name":"claim_mam_research","description":"Claim completed MAM research (optionally finishing ongoing research timer immediately). Args: schematic (optional; defaults to first completed or ongoing), finish_now (bool, default false).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"finish_now":{"type":"boolean"}}}},
+	{"name":"unlock_mam_tree","description":"Fast-forward unlock one MAM research tree (or 'all'), optionally unlocking all non-event node schematics inside it. Args: tree (required: name/class substring or 'all'), unlock_all_nodes (bool, default false).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"unlock_all_nodes":{"type":"boolean"}},"required":["tree"]}}
+)json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
 	if (BStr.EndsWith(TEXT("]"))) {
 		BStr.LeftChopInline(1);
 	}
-	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad) + TEXT("]");
+	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad) + FString(ToolsJsonProgression) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3559,9 +3574,137 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolSetTrainSelfDriving(Args);
 	}
+	if (ToolName == TEXT("new_game"))
+	{
+		return ToolNewGame(Args);
+	}
+	if (ToolName == TEXT("get_progression"))
+	{
+		return ToolGetProgression(Args);
+	}
+	if (ToolName == TEXT("list_schematics"))
+	{
+		return ToolListSchematics(Args);
+	}
+	if (ToolName == TEXT("select_milestone"))
+	{
+		return ToolSelectMilestone(Args);
+	}
+	if (ToolName == TEXT("submit_milestone"))
+	{
+		return ToolSubmitMilestone(Args);
+	}
+	if (ToolName == TEXT("unlock_schematic"))
+	{
+		return ToolUnlockSchematic(Args);
+	}
+	if (ToolName == TEXT("get_space_elevator"))
+	{
+		return ToolGetSpaceElevator(Args);
+	}
+	if (ToolName == TEXT("submit_space_elevator"))
+	{
+		return ToolSubmitSpaceElevator(Args);
+	}
+	if (ToolName == TEXT("get_mam_status"))
+	{
+		return ToolGetMamStatus(Args);
+	}
+	if (ToolName == TEXT("start_mam_research"))
+	{
+		return ToolStartMamResearch(Args);
+	}
+	if (ToolName == TEXT("claim_mam_research"))
+	{
+		return ToolClaimMamResearch(Args);
+	}
+	if (ToolName == TEXT("unlock_mam_tree"))
+	{
+		return ToolUnlockMamTree(Args);
+	}
 
 	FMcpToolResult Unknown;
 	Unknown.bIsError = true;
 	Unknown.Text = FString::Printf(TEXT("{\"error\":\"unknown tool: %s\"}"), *ToolName);
 	return Unknown;
+}
+
+namespace McpInternal
+{
+	UWorld* GetGameWorld() { return ::GetGameWorld(); }
+	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec) { return ::RunOnGameThread(MoveTemp(Fn), TimeoutSec); }
+
+	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field) { return ::ReflectObjectField(Obj, Field); }
+
+	bool ReflectBoolField(UObject* Obj, const TCHAR* Field, bool DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		if (FBoolProperty* P = FindFProperty<FBoolProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		return DefaultVal;
+	}
+
+	int32 ReflectIntField(UObject* Obj, const TCHAR* Field, int32 DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		if (FIntProperty* P = FindFProperty<FIntProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		return DefaultVal;
+	}
+
+	uint8 ReflectByteField(UObject* Obj, const TCHAR* Field, uint8 DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		if (FByteProperty* P = FindFProperty<FByteProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		if (FEnumProperty* EP = FindFProperty<FEnumProperty>(Obj->GetClass(), Field))
+		{
+			if (FNumericProperty* UP = EP->GetUnderlyingProperty())
+			{
+				const void* Addr = EP->ContainerPtrToValuePtr<void>(Obj);
+				return static_cast<uint8>(UP->GetUnsignedIntPropertyValue(Addr));
+			}
+		}
+		return DefaultVal;
+	}
+
+	FText ReflectTextField(UObject* Obj, const TCHAR* Field)
+	{
+		if (!IsValid(Obj)) return FText::GetEmpty();
+		if (FTextProperty* P = FindFProperty<FTextProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		return FText::GetEmpty();
+	}
+
+	FString ItemName(TSubclassOf<UFGItemDescriptor> Cls) { return ::ItemName(Cls); }
+	TSharedPtr<FJsonObject> StackToJson(const FInventoryStack& S) { return ::StackToJson(S); }
+	TArray<TSharedPtr<FJsonValue>> StacksToJson(const TArray<FInventoryStack>& Stacks) { return ::StacksToJson(Stacks); }
+
+	TArray<TSharedPtr<FJsonValue>> AmountsToJson(const TArray<FItemAmount>& Amounts)
+	{
+		TArray<TSharedPtr<FJsonValue>> Arr;
+		for (const FItemAmount& A : Amounts)
+		{
+			TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+			J->SetStringField(TEXT("item"), ::ItemName(A.ItemClass));
+			J->SetStringField(TEXT("class"), A.ItemClass ? A.ItemClass->GetName() : TEXT(""));
+			J->SetNumberField(TEXT("count"), A.Amount);
+			Arr.Add(MakeShared<FJsonValueObject>(J));
+		}
+		return Arr;
+	}
+
+	FString LowerUnicode(const FString& S) { return ::LowerUnicode(S); }
+	FString FinishJson(TSharedRef<FJsonObject> Root) { return ::FinishJson(Root); }
+	FString McpJsonEscape(const FString& In) { return ::McpJsonEscape(In); }
+	TSharedPtr<FJsonObject> ParseArgs(const FString& ArgsJson) { return ::ParseArgs(ArgsJson); }
+	TSubclassOf<UFGItemDescriptor> FindItemDescriptor(const FString& Query, TArray<FString>& OutNearMatches) { return ::FindItemDescriptor(Query, OutNearMatches); }
 }

@@ -128,6 +128,21 @@ namespace
 		}
 	}
 
+	bool SendAll(FSocket* Client, const uint8* Data, int32 Len)
+	{
+		int32 Total = 0;
+		while (Total < Len)
+		{
+			int32 Sent = 0;
+			if (!Client->Send(Data + Total, Len - Total, Sent) || Sent <= 0)
+			{
+				return false;
+			}
+			Total += Sent;
+		}
+		return true;
+	}
+
 	void HandleConnection(FSocket* Client)
 	{
 		if (++GActiveConns > MaxActiveConns)
@@ -283,11 +298,10 @@ namespace
 			*Status, BodyUtf8.Length());
 
 		FTCHARToUTF8 RespUtf8(*Response);
-		int32 Sent = 0;
-		Client->Send((uint8*)RespUtf8.Get(), RespUtf8.Length(), Sent);
+		SendAll(Client, (const uint8*)RespUtf8.Get(), RespUtf8.Length());
 		if (BodyUtf8.Length() > 0)
 		{
-			Client->Send((uint8*)BodyUtf8.Get(), BodyUtf8.Length(), Sent);
+			SendAll(Client, (const uint8*)BodyUtf8.Get(), BodyUtf8.Length());
 		}
 	}
 }
