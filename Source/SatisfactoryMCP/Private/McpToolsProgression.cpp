@@ -24,9 +24,7 @@
 #include "FGFactoryConnectionComponent.h"
 #include "FGRecipe.h"
 
-using namespace McpInternal;
-
-namespace
+namespace McpProg
 {
 	const TCHAR* SchematicTypeToString(ESchematicType T)
 	{
@@ -88,7 +86,7 @@ namespace
 		for (const FRemainingPhaseCost& C : Costs)
 		{
 			TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
-			J->SetStringField(TEXT("item"), ItemName(C.ItemClass));
+			J->SetStringField(TEXT("item"), McpInternal::ItemName(C.ItemClass));
 			J->SetStringField(TEXT("class"), C.ItemClass ? C.ItemClass->GetName() : TEXT(""));
 			J->SetNumberField(TEXT("total"), C.TotalCost);
 			J->SetNumberField(TEXT("remaining"), C.RemainingCost);
@@ -132,9 +130,9 @@ namespace
 			return J;
 		}
 		J->SetStringField(TEXT("class"), Phase->GetName());
-		J->SetStringField(TEXT("name"), ReflectTextField(Phase, TEXT("mDisplayName")).ToString());
-		J->SetNumberField(TEXT("lastTier"), ReflectIntField(Phase, TEXT("mLastTierOfPhase"), 0));
-		J->SetArrayField(TEXT("costs"), AmountsToJson(ReflectItemAmountArray(Phase, TEXT("mCosts"))));
+		J->SetStringField(TEXT("name"), McpInternal::ReflectTextField(Phase, TEXT("mDisplayName")).ToString());
+		J->SetNumberField(TEXT("lastTier"), McpInternal::ReflectIntField(Phase, TEXT("mLastTierOfPhase"), 0));
+		J->SetArrayField(TEXT("costs"), McpInternal::AmountsToJson(ReflectItemAmountArray(Phase, TEXT("mCosts"))));
 		return J;
 	}
 
@@ -163,7 +161,7 @@ namespace
 					TArray<TSharedPtr<FJsonValue>> Prods;
 					for (const FItemAmount& P : RCDO->GetProducts())
 					{
-						Prods.Add(MakeShared<FJsonValueString>(ItemName(P.ItemClass)));
+						Prods.Add(MakeShared<FJsonValueString>(McpInternal::ItemName(P.ItemClass)));
 					}
 					RJ->SetArrayField(TEXT("products"), Prods);
 				}
@@ -175,7 +173,7 @@ namespace
 
 	TSubclassOf<UFGSchematic> ResolveSchematic(AFGSchematicManager* SM, const FString& Query, bool bPreferHub, TArray<FString>& OutNear)
 	{
-		const FString Q = LowerUnicode(Query);
+		const FString Q = McpInternal::LowerUnicode(Query);
 		TArray<TSubclassOf<UFGSchematic>> All;
 		SM->GetAllSchematics(All);
 
@@ -189,8 +187,8 @@ namespace
 			if (!S || !IsValid(S)) continue;
 			const FString CName = S->GetName();
 			const FString DName = UFGSchematic::GetSchematicDisplayName(S).ToString();
-			const FString CLow = LowerUnicode(CName);
-			const FString DLow = LowerUnicode(DName);
+			const FString CLow = McpInternal::LowerUnicode(CName);
+			const FString DLow = McpInternal::LowerUnicode(DName);
 			const ESchematicType ST = UFGSchematic::GetType(S);
 			const bool bIsHub = (ST == ESchematicType::EST_Milestone || ST == ESchematicType::EST_Tutorial);
 
@@ -225,7 +223,7 @@ namespace
 
 	TSubclassOf<UFGSchematic> ActiveSchematicOf(AFGSchematicManager* SM)
 	{
-		return Cast<UClass>(ReflectObjectField(SM, TEXT("mActiveSchematic")));
+		return Cast<UClass>(McpInternal::ReflectObjectField(SM, TEXT("mActiveSchematic")));
 	}
 
 	AFGBuildableTradingPost* FindTradingPost(UWorld* World)
@@ -265,7 +263,7 @@ namespace
 			Pos->SetNumberField(TEXT("z"), Loc.Z / 100.0);
 			Root->SetObjectField(TEXT("location"), Pos);
 
-			const uint8 St = ReflectByteField(Elev, TEXT("mSpaceElevatorState"), 0);
+			const uint8 St = McpInternal::ReflectByteField(Elev, TEXT("mSpaceElevatorState"), 0);
 			Root->SetNumberField(TEXT("stateIndex"), St);
 			Root->SetStringField(TEXT("state"), SpaceElevatorStateToString(St));
 			Root->SetBoolField(TEXT("isReadyToUpgrade"), Elev->IsReadyToUpgrade());
@@ -290,11 +288,11 @@ namespace
 			Root->SetArrayField(TEXT("inputPorts"), Ports);
 
 			TArray<FInventoryStack> Stacks;
-			if (UFGInventoryComponent* InInv = Cast<UFGInventoryComponent>(ReflectObjectField(Elev, TEXT("mInputInventory"))))
+			if (UFGInventoryComponent* InInv = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Elev, TEXT("mInputInventory"))))
 			{
 				InInv->GetInventoryStacks(Stacks, false);
 			}
-			Root->SetArrayField(TEXT("inputInventory"), StacksToJson(Stacks));
+			Root->SetArrayField(TEXT("inputInventory"), McpInternal::StacksToJson(Stacks));
 		}
 		else
 		{
@@ -303,17 +301,17 @@ namespace
 
 		if (PM)
 		{
-			UFGGamePhase* Cur = Cast<UFGGamePhase>(ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
-			UFGGamePhase* Tgt = Cast<UFGGamePhase>(ReflectObjectField(PM, TEXT("mTargetGamePhase")));
+			UFGGamePhase* Cur = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
+			UFGGamePhase* Tgt = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mTargetGamePhase")));
 			const int32 CurIdx = Cur ? PM->GetGamePhaseIndexFromGamePhase(Cur) : -1;
 			const int32 TgtIdx = Tgt ? PM->GetGamePhaseIndexFromGamePhase(Tgt) : -1;
 			Root->SetNumberField(TEXT("currentPhaseIndex"), CurIdx);
-			Root->SetStringField(TEXT("currentPhaseName"), Cur ? ReflectTextField(Cur, TEXT("mDisplayName")).ToString() : TEXT(""));
+			Root->SetStringField(TEXT("currentPhaseName"), Cur ? McpInternal::ReflectTextField(Cur, TEXT("mDisplayName")).ToString() : TEXT(""));
 			Root->SetNumberField(TEXT("targetPhaseIndex"), TgtIdx);
-			Root->SetStringField(TEXT("targetPhaseName"), Tgt ? ReflectTextField(Tgt, TEXT("mDisplayName")).ToString() : TEXT(""));
+			Root->SetStringField(TEXT("targetPhaseName"), Tgt ? McpInternal::ReflectTextField(Tgt, TEXT("mDisplayName")).ToString() : TEXT(""));
 			Root->SetBoolField(TEXT("readyToGoToNextPhase"), PM->ReadyToGoToNextGamePhase());
 			Root->SetBoolField(TEXT("isLastPhaseReached"), PM->IsLastGamePhaseReached());
-			Root->SetBoolField(TEXT("isGameCompleted"), ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
+			Root->SetBoolField(TEXT("isGameCompleted"), McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
 
 			TArray<FRemainingPhaseCost> Rem;
 			PM->GetRemainingPhaseCosts(Rem);
@@ -360,11 +358,11 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 	FString MapAsset = TEXT("/Game/FactoryGame/Map/GameLevel01/Persistent_Level.Persistent_Level");
 	Args->TryGetStringField(TEXT("map_asset"), MapAsset);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
 		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
@@ -386,18 +384,18 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("skipOnboarding"), bSkipOnboarding);
 		Root->SetStringField(TEXT("mapAsset"), MapAsset);
 		Root->SetStringField(TEXT("note"), TEXT("world is loading; poll get_game_info until inMainMenu=false and hasPawn=true"));
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
 }
 
 FMcpToolResult ToolGetProgression(const TSharedPtr<FJsonObject>&)
 {
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 
@@ -405,27 +403,27 @@ FMcpToolResult ToolGetProgression(const TSharedPtr<FJsonObject>&)
 		if (PM)
 		{
 			TSharedRef<FJsonObject> PhaseJ = MakeShared<FJsonObject>();
-			UFGGamePhase* Cur = Cast<UFGGamePhase>(ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
-			UFGGamePhase* Tgt = Cast<UFGGamePhase>(ReflectObjectField(PM, TEXT("mTargetGamePhase")));
+			UFGGamePhase* Cur = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
+			UFGGamePhase* Tgt = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mTargetGamePhase")));
 			PhaseJ->SetNumberField(TEXT("currentIndex"), Cur ? PM->GetGamePhaseIndexFromGamePhase(Cur) : -1);
 			PhaseJ->SetStringField(TEXT("currentClass"), Cur ? Cur->GetName() : TEXT(""));
-			PhaseJ->SetStringField(TEXT("currentName"), Cur ? ReflectTextField(Cur, TEXT("mDisplayName")).ToString() : TEXT(""));
+			PhaseJ->SetStringField(TEXT("currentName"), Cur ? McpInternal::ReflectTextField(Cur, TEXT("mDisplayName")).ToString() : TEXT(""));
 			PhaseJ->SetNumberField(TEXT("targetIndex"), Tgt ? PM->GetGamePhaseIndexFromGamePhase(Tgt) : -1);
 			PhaseJ->SetStringField(TEXT("targetClass"), Tgt ? Tgt->GetName() : TEXT(""));
-			PhaseJ->SetStringField(TEXT("targetName"), Tgt ? ReflectTextField(Tgt, TEXT("mDisplayName")).ToString() : TEXT(""));
+			PhaseJ->SetStringField(TEXT("targetName"), Tgt ? McpInternal::ReflectTextField(Tgt, TEXT("mDisplayName")).ToString() : TEXT(""));
 			PhaseJ->SetBoolField(TEXT("isLastPhaseReached"), PM->IsLastGamePhaseReached());
 			PhaseJ->SetBoolField(TEXT("readyToGoToNextPhase"), PM->ReadyToGoToNextGamePhase());
-			PhaseJ->SetBoolField(TEXT("isGameCompleted"), ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
+			PhaseJ->SetBoolField(TEXT("isGameCompleted"), McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
 
 			TArray<FRemainingPhaseCost> Rem;
 			PM->GetRemainingPhaseCosts(Rem);
-			PhaseJ->SetArrayField(TEXT("remainingCosts"), RemainingPhaseCostsToJson(Rem));
+			PhaseJ->SetArrayField(TEXT("remainingCosts"), McpProg::RemainingPhaseCostsToJson(Rem));
 
 			TArray<UFGGamePhase*> AllPhases = UFGGamePhase::GetAllGamePhaseAssetsSorted();
 			TArray<TSharedPtr<FJsonValue>> AllArr;
 			for (int32 i = 0; i < AllPhases.Num(); ++i)
 			{
-				AllArr.Add(MakeShared<FJsonValueObject>(GamePhaseToJson(AllPhases[i], i)));
+				AllArr.Add(MakeShared<FJsonValueObject>(McpProg::GamePhaseToJson(AllPhases[i], i)));
 			}
 			PhaseJ->SetArrayField(TEXT("allPhases"), AllArr);
 			Root->SetObjectField(TEXT("phase"), PhaseJ);
@@ -435,7 +433,7 @@ FMcpToolResult ToolGetProgression(const TSharedPtr<FJsonObject>&)
 		if (SM)
 		{
 			TSharedRef<FJsonObject> HubJ = MakeShared<FJsonObject>();
-			AFGBuildableTradingPost* TP = FindTradingPost(World);
+			AFGBuildableTradingPost* TP = McpProg::FindTradingPost(World);
 			HubJ->SetBoolField(TEXT("tradingPostBuilt"), TP != nullptr);
 			if (TP)
 			{
@@ -456,18 +454,18 @@ FMcpToolResult ToolGetProgression(const TSharedPtr<FJsonObject>&)
 			SM->GetAllPurchasedSchematics(Purchased);
 			HubJ->SetNumberField(TEXT("purchasedSchematicsCount"), Purchased.Num());
 
-			if (TSubclassOf<UFGSchematic> Active = ActiveSchematicOf(SM))
+			if (TSubclassOf<UFGSchematic> Active = McpProg::ActiveSchematicOf(SM))
 			{
 				TSharedRef<FJsonObject> ActJ = MakeShared<FJsonObject>();
 				ActJ->SetStringField(TEXT("class"), Active->GetName());
 				ActJ->SetStringField(TEXT("name"), UFGSchematic::GetSchematicDisplayName(Active).ToString());
 				ActJ->SetNumberField(TEXT("tier"), UFGSchematic::GetTechTier(Active));
-				ActJ->SetStringField(TEXT("type"), SchematicTypeToString(UFGSchematic::GetType(Active)));
+				ActJ->SetStringField(TEXT("type"), McpProg::SchematicTypeToString(UFGSchematic::GetType(Active)));
 				ActJ->SetBoolField(TEXT("isPaidOff"), SM->IsSchematicPaidOff(Active));
 				ActJ->SetBoolField(TEXT("purchased"), SM->IsSchematicPurchased(Active));
-				ActJ->SetArrayField(TEXT("cost"), AmountsToJson(UFGSchematic::GetCost(Active)));
-				ActJ->SetArrayField(TEXT("remainingCost"), AmountsToJson(SM->GetRemainingCostFor(Active)));
-				ActJ->SetArrayField(TEXT("paidOffCost"), AmountsToJson(SM->GetPaidOffCostFor(Active)));
+				ActJ->SetArrayField(TEXT("cost"), McpInternal::AmountsToJson(UFGSchematic::GetCost(Active)));
+				ActJ->SetArrayField(TEXT("remainingCost"), McpInternal::AmountsToJson(SM->GetRemainingCostFor(Active)));
+				ActJ->SetArrayField(TEXT("paidOffCost"), McpInternal::AmountsToJson(SM->GetPaidOffCostFor(Active)));
 				HubJ->SetObjectField(TEXT("activeSchematic"), ActJ);
 			}
 			else
@@ -477,13 +475,13 @@ FMcpToolResult ToolGetProgression(const TSharedPtr<FJsonObject>&)
 			Root->SetObjectField(TEXT("hub"), HubJ);
 		}
 
-		Root->SetObjectField(TEXT("spaceElevator"), SpaceElevatorToJson(FindSpaceElevator(World), PM));
+		Root->SetObjectField(TEXT("spaceElevator"), McpProg::SpaceElevatorToJson(McpProg::FindSpaceElevator(World), PM));
 
 		AFGResearchManager* RM = AFGResearchManager::Get(World);
 		if (RM)
 		{
 			TSharedRef<FJsonObject> MamJ = MakeShared<FJsonObject>();
-			MamJ->SetBoolField(TEXT("isActivated"), ReflectBoolField(RM, TEXT("mIsActivated"), false));
+			MamJ->SetBoolField(TEXT("isActivated"), McpInternal::ReflectBoolField(RM, TEXT("mIsActivated"), false));
 			TSubclassOf<UFGSchematic> Ongoing = RM->GetResearchBeingConducted();
 			MamJ->SetBoolField(TEXT("isResearching"), Ongoing != nullptr);
 			if (Ongoing)
@@ -503,7 +501,7 @@ FMcpToolResult ToolGetProgression(const TSharedPtr<FJsonObject>&)
 			Root->SetObjectField(TEXT("mam"), MamJ);
 		}
 
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {false, Result};
 }
@@ -512,7 +510,7 @@ FMcpToolResult ToolListSchematics(const TSharedPtr<FJsonObject>& Args)
 {
 	FString TypeFilter = TEXT("all");
 	Args->TryGetStringField(TEXT("type"), TypeFilter);
-	TypeFilter = LowerUnicode(TypeFilter);
+	TypeFilter = McpInternal::LowerUnicode(TypeFilter);
 
 	double TierD = 0;
 	const bool bHasTier = Args->TryGetNumberField(TEXT("tier"), TierD);
@@ -520,11 +518,11 @@ FMcpToolResult ToolListSchematics(const TSharedPtr<FJsonObject>& Args)
 
 	FString StateFilter;
 	Args->TryGetStringField(TEXT("state"), StateFilter);
-	StateFilter = LowerUnicode(StateFilter);
+	StateFilter = McpInternal::LowerUnicode(StateFilter);
 
 	FString QueryFilter;
 	Args->TryGetStringField(TEXT("query"), QueryFilter);
-	QueryFilter = LowerUnicode(QueryFilter);
+	QueryFilter = McpInternal::LowerUnicode(QueryFilter);
 
 	bool bIncludeUnlocks = false;
 	Args->TryGetBoolField(TEXT("include_unlocks"), bIncludeUnlocks);
@@ -533,11 +531,11 @@ FMcpToolResult ToolListSchematics(const TSharedPtr<FJsonObject>& Args)
 	double LimitD = 0;
 	if (Args->TryGetNumberField(TEXT("limit"), LimitD)) Limit = FMath::Clamp(static_cast<int32>(LimitD), 1, 1000);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
 		if (!SM) { Result = TEXT("{\"error\":\"schematic manager unavailable\"}"); return; }
@@ -550,18 +548,18 @@ FMcpToolResult ToolListSchematics(const TSharedPtr<FJsonObject>& Args)
 		for (TSubclassOf<UFGSchematic> S : All)
 		{
 			if (!S || !IsValid(S)) continue;
-			const FString TypeStr = SchematicTypeToString(UFGSchematic::GetType(S));
+			const FString TypeStr = McpProg::SchematicTypeToString(UFGSchematic::GetType(S));
 			if (!TypeFilter.IsEmpty() && TypeFilter != TEXT("all") && TypeStr != TypeFilter) continue;
 
 			const int32 Tier = UFGSchematic::GetTechTier(S);
 			if (bHasTier && Tier != TierFilter) continue;
 
-			const FString StateStr = SchematicStateToString(UFGSchematic::GetSchematicState(S, World));
+			const FString StateStr = McpProg::SchematicStateToString(UFGSchematic::GetSchematicState(S, World));
 			if (!StateFilter.IsEmpty() && StateStr != StateFilter) continue;
 
 			const FString CName = S->GetName();
 			const FString DName = UFGSchematic::GetSchematicDisplayName(S).ToString();
-			if (!QueryFilter.IsEmpty() && !LowerUnicode(CName).Contains(QueryFilter) && !LowerUnicode(DName).Contains(QueryFilter)) continue;
+			if (!QueryFilter.IsEmpty() && !McpInternal::LowerUnicode(CName).Contains(QueryFilter) && !McpInternal::LowerUnicode(DName).Contains(QueryFilter)) continue;
 
 			++Matched;
 			if (Arr.Num() >= Limit) continue;
@@ -575,12 +573,12 @@ FMcpToolResult ToolListSchematics(const TSharedPtr<FJsonObject>& Args)
 			J->SetBoolField(TEXT("purchased"), SM->IsSchematicPurchased(S));
 			J->SetBoolField(TEXT("isPaidOff"), SM->IsSchematicPaidOff(S));
 			J->SetNumberField(TEXT("timeToComplete"), UFGSchematic::GetTimeToComplete(S));
-			J->SetArrayField(TEXT("cost"), AmountsToJson(UFGSchematic::GetCost(S)));
-			J->SetArrayField(TEXT("remainingCost"), AmountsToJson(SM->GetRemainingCostFor(S)));
-			J->SetArrayField(TEXT("paidOffCost"), AmountsToJson(SM->GetPaidOffCostFor(S)));
+			J->SetArrayField(TEXT("cost"), McpInternal::AmountsToJson(UFGSchematic::GetCost(S)));
+			J->SetArrayField(TEXT("remainingCost"), McpInternal::AmountsToJson(SM->GetRemainingCostFor(S)));
+			J->SetArrayField(TEXT("paidOffCost"), McpInternal::AmountsToJson(SM->GetPaidOffCostFor(S)));
 			if (bIncludeUnlocks)
 			{
-				J->SetArrayField(TEXT("unlocks"), UnlockedRecipesOfSchematic(S));
+				J->SetArrayField(TEXT("unlocks"), McpProg::UnlockedRecipesOfSchematic(S));
 			}
 			Arr.Add(MakeShared<FJsonValueObject>(J));
 		}
@@ -589,7 +587,7 @@ FMcpToolResult ToolListSchematics(const TSharedPtr<FJsonObject>& Args)
 		Root->SetNumberField(TEXT("totalMatched"), Matched);
 		Root->SetNumberField(TEXT("returned"), Arr.Num());
 		Root->SetArrayField(TEXT("schematics"), Arr);
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
@@ -601,17 +599,17 @@ FMcpToolResult ToolSelectMilestone(const TSharedPtr<FJsonObject>& Args)
 	{
 		return {true, TEXT("{\"error\":\"schematic required\"}")};
 	}
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
 		if (!SM) { Result = TEXT("{\"error\":\"schematic manager unavailable\"}"); return; }
 
 		TArray<FString> Near;
-		TSubclassOf<UFGSchematic> Target = ResolveSchematic(SM, Query, true, Near);
+		TSubclassOf<UFGSchematic> Target = McpProg::ResolveSchematic(SM, Query, true, Near);
 		if (!Target)
 		{
 			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
@@ -619,12 +617,12 @@ FMcpToolResult ToolSelectMilestone(const TSharedPtr<FJsonObject>& Args)
 			TArray<TSharedPtr<FJsonValue>> NJ;
 			for (const FString& N : Near) NJ.Add(MakeShared<FJsonValueString>(N));
 			Err->SetArrayField(TEXT("nearMatches"), NJ);
-			Result = FinishJson(Err);
+			Result = McpInternal::FinishJson(Err);
 			return;
 		}
 		const bool bCanSet = SM->CanSetAsActiveSchematic(Target);
 		const bool bOk = SM->SetActiveSchematic(Target);
-		const bool bIsActive = (ActiveSchematicOf(SM) == Target);
+		const bool bIsActive = (McpProg::ActiveSchematicOf(SM) == Target);
 
 		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 		Root->SetBoolField(TEXT("ok"), bOk || bIsActive);
@@ -633,9 +631,9 @@ FMcpToolResult ToolSelectMilestone(const TSharedPtr<FJsonObject>& Args)
 		Root->SetNumberField(TEXT("tier"), UFGSchematic::GetTechTier(Target));
 		Root->SetBoolField(TEXT("canSet"), bCanSet);
 		Root->SetBoolField(TEXT("isActive"), bIsActive);
-		Root->SetArrayField(TEXT("remainingCost"), AmountsToJson(SM->GetRemainingCostFor(Target)));
-		Root->SetArrayField(TEXT("paidOffCost"), AmountsToJson(SM->GetPaidOffCostFor(Target)));
-		Result = FinishJson(Root);
+		Root->SetArrayField(TEXT("remainingCost"), McpInternal::AmountsToJson(SM->GetRemainingCostFor(Target)));
+		Root->SetArrayField(TEXT("paidOffCost"), McpInternal::AmountsToJson(SM->GetPaidOffCostFor(Target)));
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
 }
@@ -649,11 +647,11 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 	bool bLaunch = true;
 	Args->TryGetBoolField(TEXT("launch"), bLaunch);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
 		if (!SM) { Result = TEXT("{\"error\":\"schematic manager unavailable\"}"); return; }
@@ -666,11 +664,11 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 		if (!Query.IsEmpty())
 		{
 			TArray<FString> Near;
-			Target = ResolveSchematic(SM, Query, true, Near);
+			Target = McpProg::ResolveSchematic(SM, Query, true, Near);
 		}
 		else
 		{
-			Target = ActiveSchematicOf(SM);
+			Target = McpProg::ActiveSchematicOf(SM);
 		}
 		if (!Target)
 		{
@@ -766,8 +764,8 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("shipAtTradingPost"), SM->IsShipAtTradingPost());
 		Root->SetNumberField(TEXT("timeUntilShipReturn"), SM->GetTimeUntilShipReturn());
 		Root->SetNumberField(TEXT("refundedItems"), RefundedTotal);
-		Root->SetArrayField(TEXT("remainingCost"), AmountsToJson(SM->GetRemainingCostFor(Target)));
-		Result = FinishJson(Root);
+		Root->SetArrayField(TEXT("remainingCost"), McpInternal::AmountsToJson(SM->GetRemainingCostFor(Target)));
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
@@ -784,11 +782,11 @@ FMcpToolResult ToolUnlockSchematic(const TSharedPtr<FJsonObject>& Args)
 		return {true, TEXT("{\"error\":\"schematic or tier required\"}")};
 	}
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
 		if (!SM) { Result = TEXT("{\"error\":\"schematic manager unavailable\"}"); return; }
@@ -802,7 +800,7 @@ FMcpToolResult ToolUnlockSchematic(const TSharedPtr<FJsonObject>& Args)
 		if (bHasSchem)
 		{
 			TArray<FString> Near;
-			TSubclassOf<UFGSchematic> Target = ResolveSchematic(SM, Query, false, Near);
+			TSubclassOf<UFGSchematic> Target = McpProg::ResolveSchematic(SM, Query, false, Near);
 			if (!Target)
 			{
 				Result = TEXT("{\"error\":\"schematic not found\"}");
@@ -833,22 +831,22 @@ FMcpToolResult ToolUnlockSchematic(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("ok"), true);
 		Root->SetNumberField(TEXT("newlyPurchasedCount"), FMath::Max(0, After.Num() - Before.Num()));
 		Root->SetNumberField(TEXT("totalPurchasedCount"), After.Num());
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
 
 FMcpToolResult ToolGetSpaceElevator(const TSharedPtr<FJsonObject>&)
 {
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGGamePhaseManager* PM = AFGGamePhaseManager::Get(World);
-		AFGBuildableSpaceElevator* Elev = FindSpaceElevator(World);
-		Result = FinishJson(SpaceElevatorToJson(Elev, PM));
+		AFGBuildableSpaceElevator* Elev = McpProg::FindSpaceElevator(World);
+		Result = McpInternal::FinishJson(McpProg::SpaceElevatorToJson(Elev, PM));
 	});
 	return {false, Result};
 }
@@ -862,14 +860,14 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 	bool bCompleteFinal = false;
 	Args->TryGetBoolField(TEXT("complete_final"), bCompleteFinal);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGGamePhaseManager* PM = AFGGamePhaseManager::Get(World);
-		AFGBuildableSpaceElevator* Elev = FindSpaceElevator(World);
+		AFGBuildableSpaceElevator* Elev = McpProg::FindSpaceElevator(World);
 		if (!PM) { Result = TEXT("{\"error\":\"phase manager unavailable\"}"); return; }
 		if (!Elev) { Result = TEXT("{\"error\":\"space elevator not built\"}"); return; }
 
@@ -877,7 +875,7 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 		AFGCharacterPlayer* Char = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
 		UFGInventoryComponent* Inv = Char ? Char->GetInventory() : nullptr;
 
-		UFGGamePhase* CurBefore = Cast<UFGGamePhase>(ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
+		UFGGamePhase* CurBefore = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
 		const int32 PhaseBefore = CurBefore ? PM->GetGamePhaseIndexFromGamePhase(CurBefore) : -1;
 
 		int32 PaidTotal = 0;
@@ -912,7 +910,7 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 			bLaunched = true;
 		}
 
-		if (bCompleteFinal && !ReflectBoolField(PM, TEXT("mIsGameCompleted"), false))
+		if (bCompleteFinal && !McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false))
 		{
 			TArray<FRemainingPhaseCost> RemAfterCheck;
 			PM->GetRemainingPhaseCosts(RemAfterCheck);
@@ -927,9 +925,9 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 			}
 		}
 
-		UFGGamePhase* CurAfter = Cast<UFGGamePhase>(ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
+		UFGGamePhase* CurAfter = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
 		const int32 PhaseAfter = CurAfter ? PM->GetGamePhaseIndexFromGamePhase(CurAfter) : -1;
-		const uint8 St = ReflectByteField(Elev, TEXT("mSpaceElevatorState"), 0);
+		const uint8 St = McpInternal::ReflectByteField(Elev, TEXT("mSpaceElevatorState"), 0);
 		TArray<FRemainingPhaseCost> RemAfter;
 		PM->GetRemainingPhaseCosts(RemAfter);
 
@@ -939,14 +937,14 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 		Root->SetNumberField(TEXT("phaseAfter"), PhaseAfter);
 		Root->SetNumberField(TEXT("paidTotal"), PaidTotal);
 		Root->SetBoolField(TEXT("launched"), bLaunched);
-		Root->SetStringField(TEXT("state"), SpaceElevatorStateToString(St));
+		Root->SetStringField(TEXT("state"), McpProg::SpaceElevatorStateToString(St));
 		Root->SetBoolField(TEXT("isReadyToUpgrade"), Elev->IsReadyToUpgrade());
 		Root->SetBoolField(TEXT("isFullyUpgraded"), Elev->IsFullyUpgraded());
 		Root->SetNumberField(TEXT("upgradeTimer"), Elev->GetSpaceElevatorUpgradeTimer());
 		Root->SetBoolField(TEXT("isLastPhaseReached"), PM->IsLastGamePhaseReached());
-		Root->SetBoolField(TEXT("isGameCompleted"), ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
-		Root->SetArrayField(TEXT("remainingCosts"), RemainingPhaseCostsToJson(RemAfter));
-		Result = FinishJson(Root);
+		Root->SetBoolField(TEXT("isGameCompleted"), McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
+		Root->SetArrayField(TEXT("remainingCosts"), McpProg::RemainingPhaseCostsToJson(RemAfter));
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
@@ -955,15 +953,15 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 {
 	FString TreeFilter;
 	Args->TryGetStringField(TEXT("tree"), TreeFilter);
-	TreeFilter = LowerUnicode(TreeFilter);
+	TreeFilter = McpInternal::LowerUnicode(TreeFilter);
 	bool bIncludeNodes = true;
 	Args->TryGetBoolField(TEXT("include_nodes"), bIncludeNodes);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGResearchManager* RM = AFGResearchManager::Get(World);
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
@@ -974,7 +972,7 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 		UFGInventoryComponent* Inv = Char ? Char->GetInventory() : nullptr;
 
 		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-		Root->SetBoolField(TEXT("isActivated"), ReflectBoolField(RM, TEXT("mIsActivated"), false));
+		Root->SetBoolField(TEXT("isActivated"), McpInternal::ReflectBoolField(RM, TEXT("mIsActivated"), false));
 		TSubclassOf<UFGSchematic> Ongoing = RM->GetResearchBeingConducted();
 		if (Ongoing)
 		{
@@ -998,18 +996,18 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 			const FString CName = T->GetName();
 			const FString DName = UFGResearchTree::GetDisplayName(T).ToString();
 			const FString PreName = UFGResearchTree::GetPreUnlockDisplayName(T).ToString();
-			if (!TreeFilter.IsEmpty() && !LowerUnicode(CName).Contains(TreeFilter) && !LowerUnicode(DName).Contains(TreeFilter) && !LowerUnicode(PreName).Contains(TreeFilter))
+			if (!TreeFilter.IsEmpty() && !McpInternal::LowerUnicode(CName).Contains(TreeFilter) && !McpInternal::LowerUnicode(DName).Contains(TreeFilter) && !McpInternal::LowerUnicode(PreName).Contains(TreeFilter))
 			{
 				continue;
 			}
 			const UFGResearchTree* CDO = T.GetDefaultObject();
-			const bool bIsEvent = CDO ? ReflectBoolField(const_cast<UFGResearchTree*>(CDO), TEXT("mIsEventTree"), false) : false;
+			const bool bIsEvent = CDO ? McpInternal::ReflectBoolField(const_cast<UFGResearchTree*>(CDO), TEXT("mIsEventTree"), false) : false;
 
 			TSharedRef<FJsonObject> TJ = MakeShared<FJsonObject>();
 			TJ->SetStringField(TEXT("class"), CName);
 			TJ->SetStringField(TEXT("name"), DName);
 			TJ->SetStringField(TEXT("preUnlockName"), PreName);
-			TJ->SetStringField(TEXT("status"), ResearchTreeStatusToString(UFGResearchTree::GetResearchTreeStatus(T, World)));
+			TJ->SetStringField(TEXT("status"), McpProg::ResearchTreeStatusToString(UFGResearchTree::GetResearchTreeStatus(T, World)));
 			TJ->SetBoolField(TEXT("isUnlocked"), RM->IsResesearchTreeUnlocked(T));
 			TJ->SetBoolField(TEXT("isEventTree"), bIsEvent);
 			TJ->SetBoolField(TEXT("isFullyResearched"), AFGResearchManager::IsTreeFullyResearched(World, T, nullptr));
@@ -1026,7 +1024,7 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 					TSharedRef<FJsonObject> NJ = MakeShared<FJsonObject>();
 					NJ->SetStringField(TEXT("schematicClass"), S->GetName());
 					NJ->SetStringField(TEXT("name"), UFGSchematic::GetSchematicDisplayName(S).ToString());
-					NJ->SetStringField(TEXT("state"), SchematicStateToString(UFGSchematic::GetSchematicState(S, World)));
+					NJ->SetStringField(TEXT("state"), McpProg::SchematicStateToString(UFGSchematic::GetSchematicState(S, World)));
 					NJ->SetBoolField(TEXT("purchased"), SM->IsSchematicPurchased(S));
 					NJ->SetNumberField(TEXT("timeToComplete"), UFGSchematic::GetTimeToComplete(S));
 					NJ->SetBoolField(TEXT("canInitiate"), RM->CanResearchBeInitiated(S));
@@ -1034,7 +1032,7 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 					NJ->SetBoolField(TEXT("isComplete"), RM->IsResearchComplete(S));
 					NJ->SetNumberField(TEXT("timeLeft"), RM->GetOngoingResearchTimeLeft(S));
 					NJ->SetBoolField(TEXT("canAfford"), Inv ? RM->CanAffordResearch(Inv, S) : false);
-					NJ->SetArrayField(TEXT("cost"), AmountsToJson(UFGSchematic::GetCost(S)));
+					NJ->SetArrayField(TEXT("cost"), McpInternal::AmountsToJson(UFGSchematic::GetCost(S)));
 					NodesArr.Add(MakeShared<FJsonValueObject>(NJ));
 				}
 				TJ->SetNumberField(TEXT("nodeCount"), NodesArr.Num());
@@ -1065,7 +1063,7 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 		{
 			if (!IsValid(HD)) continue;
 			TSharedRef<FJsonObject> DJ = MakeShared<FJsonObject>();
-			DJ->SetNumberField(TEXT("hardDriveId"), ReflectIntField(HD, TEXT("mHardDriveID"), INDEX_NONE));
+			DJ->SetNumberField(TEXT("hardDriveId"), McpInternal::ReflectIntField(HD, TEXT("mHardDriveID"), INDEX_NONE));
 			DJ->SetBoolField(TEXT("hasReroll"), HD->HasReroll());
 			DJ->SetBoolField(TEXT("canReroll"), HD->CanReroll());
 			TArray<TSubclassOf<UFGSchematic>> Opts;
@@ -1083,7 +1081,7 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 			DrivesArr.Add(MakeShared<FJsonValueObject>(DJ));
 		}
 		Root->SetArrayField(TEXT("unclaimedHardDrives"), DrivesArr);
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
@@ -1097,13 +1095,13 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 	}
 	FString TreeFilter;
 	Args->TryGetStringField(TEXT("tree"), TreeFilter);
-	TreeFilter = LowerUnicode(TreeFilter);
+	TreeFilter = McpInternal::LowerUnicode(TreeFilter);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGResearchManager* RM = AFGResearchManager::Get(World);
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
@@ -1116,7 +1114,7 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 
-		const FString Q = LowerUnicode(Query);
+		const FString Q = McpInternal::LowerUnicode(Query);
 		TSubclassOf<UFGSchematic> MatchedS = nullptr;
 		TSubclassOf<UFGResearchTree> MatchedT = nullptr;
 		bool bExact = false;
@@ -1126,8 +1124,8 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 		for (TSubclassOf<UFGResearchTree> T : Trees)
 		{
 			if (!T || !IsValid(T)) continue;
-			const FString TClass = LowerUnicode(T->GetName());
-			const FString TName = LowerUnicode(UFGResearchTree::GetDisplayName(T).ToString());
+			const FString TClass = McpInternal::LowerUnicode(T->GetName());
+			const FString TName = McpInternal::LowerUnicode(UFGResearchTree::GetDisplayName(T).ToString());
 			if (!TreeFilter.IsEmpty() && !TClass.Contains(TreeFilter) && !TName.Contains(TreeFilter)) continue;
 
 			for (UFGResearchTreeNode* N : UFGResearchTree::GetNodes(T))
@@ -1135,8 +1133,8 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 				if (!IsValid(N)) continue;
 				TSubclassOf<UFGSchematic> S = N->GetNodeSchematic();
 				if (!S || !IsValid(S)) continue;
-				const FString SC = LowerUnicode(S->GetName());
-				const FString SN = LowerUnicode(UFGSchematic::GetSchematicDisplayName(S).ToString());
+				const FString SC = McpInternal::LowerUnicode(S->GetName());
+				const FString SN = McpInternal::LowerUnicode(UFGSchematic::GetSchematicDisplayName(S).ToString());
 				if (SC == Q || SN == Q)
 				{
 					MatchedS = S; MatchedT = T; bExact = true; break;
@@ -1156,8 +1154,8 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 			for (TSubclassOf<UFGSchematic> S : HardDrives)
 			{
 				if (!S || !IsValid(S)) continue;
-				const FString SC = LowerUnicode(S->GetName());
-				const FString SN = LowerUnicode(UFGSchematic::GetSchematicDisplayName(S).ToString());
+				const FString SC = McpInternal::LowerUnicode(S->GetName());
+				const FString SN = McpInternal::LowerUnicode(UFGSchematic::GetSchematicDisplayName(S).ToString());
 				if (SC == Q || SN == Q || (!MatchedS && (SC.Contains(Q) || SN.Contains(Q))))
 				{
 					MatchedS = S;
@@ -1183,8 +1181,8 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 			Err->SetBoolField(TEXT("canInitiate"), bCanInit);
 			Err->SetBoolField(TEXT("canAfford"), bCanAfford);
 			Err->SetBoolField(TEXT("treeUnlocked"), MatchedT ? RM->IsResesearchTreeUnlocked(MatchedT) : true);
-			Err->SetArrayField(TEXT("cost"), AmountsToJson(UFGSchematic::GetCost(MatchedS)));
-			Result = FinishJson(Err);
+			Err->SetArrayField(TEXT("cost"), McpInternal::AmountsToJson(UFGSchematic::GetCost(MatchedS)));
+			Result = McpInternal::FinishJson(Err);
 			return;
 		}
 
@@ -1200,7 +1198,7 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("isResearching"), bResearching);
 		Root->SetBoolField(TEXT("isComplete"), bComplete);
 		Root->SetNumberField(TEXT("timeLeft"), RM->GetOngoingResearchTimeLeft(MatchedS));
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
 }
@@ -1212,11 +1210,11 @@ FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args)
 	bool bFinishNow = false;
 	Args->TryGetBoolField(TEXT("finish_now"), bFinishNow);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGResearchManager* RM = AFGResearchManager::Get(World);
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
@@ -1227,7 +1225,7 @@ FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args)
 		if (!Query.IsEmpty())
 		{
 			TArray<FString> Near;
-			Target = ResolveSchematic(SM, Query, false, Near);
+			Target = McpProg::ResolveSchematic(SM, Query, false, Near);
 		}
 		else
 		{
@@ -1245,7 +1243,7 @@ FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args)
 		bool bFinishedEarly = false;
 		if (bFinishNow && RM->IsResearchBeingConducted(Target))
 		{
-			bFinishedEarly = InvokeResearchTimerComplete(RM, Target);
+			bFinishedEarly = McpProg::InvokeResearchTimerComplete(RM, Target);
 		}
 
 		const bool bCompleteBefore = RM->IsResearchComplete(Target);
@@ -1267,7 +1265,7 @@ FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args)
 		Root->SetNumberField(TEXT("timeLeft"), RM->GetOngoingResearchTimeLeft(Target));
 		Root->SetBoolField(TEXT("purchased"), SM->IsSchematicPurchased(Target));
 		Root->SetNumberField(TEXT("unclaimedHardDrivesCount"), Drives.Num());
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
 }
@@ -1279,15 +1277,15 @@ FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args)
 	{
 		return {true, TEXT("{\"error\":\"tree required (name/class substring or 'all')\"}")};
 	}
-	TreeFilter = LowerUnicode(TreeFilter);
+	TreeFilter = McpInternal::LowerUnicode(TreeFilter);
 	bool bUnlockNodes = false;
 	Args->TryGetBoolField(TEXT("unlock_all_nodes"), bUnlockNodes);
 
-	UWorld* World = GetGameWorld();
+	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
 	FString Result;
-	RunOnGameThread([&]()
+	McpInternal::RunOnGameThread([&]()
 	{
 		AFGResearchManager* RM = AFGResearchManager::Get(World);
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
@@ -1312,11 +1310,11 @@ FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args)
 			const FString CName = T->GetName();
 			const FString DName = UFGResearchTree::GetDisplayName(T).ToString();
 			const UFGResearchTree* CDO = T.GetDefaultObject();
-			const bool bIsEvent = CDO ? ReflectBoolField(const_cast<UFGResearchTree*>(CDO), TEXT("mIsEventTree"), false) : false;
+			const bool bIsEvent = CDO ? McpInternal::ReflectBoolField(const_cast<UFGResearchTree*>(CDO), TEXT("mIsEventTree"), false) : false;
 
 			if (!bAll)
 			{
-				if (!LowerUnicode(CName).Contains(TreeFilter) && !LowerUnicode(DName).Contains(TreeFilter)) continue;
+				if (!McpInternal::LowerUnicode(CName).Contains(TreeFilter) && !McpInternal::LowerUnicode(DName).Contains(TreeFilter)) continue;
 				RM->UnlockResearchTree(T);
 			}
 			else if (bIsEvent)
@@ -1349,7 +1347,7 @@ FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("ok"), true);
 		Root->SetArrayField(TEXT("unlockedTrees"), UnlockedNames);
 		Root->SetNumberField(TEXT("unlockedSchematicsCount"), SchemCount);
-		Result = FinishJson(Root);
+		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
