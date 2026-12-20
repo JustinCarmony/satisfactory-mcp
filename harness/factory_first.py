@@ -6,6 +6,7 @@ import base64
 from datetime import datetime
 import fcntl
 import json
+import os
 import math
 import pathlib
 import sys
@@ -117,6 +118,15 @@ class FactoryRun:
             **result,
         }
         write_json(self.state_file, self.log)
+        if result.get("screenshot") and result.get("save"):
+            with (self.directory / "journal.md").open("a", encoding="utf-8") as journal:
+                stamp = self.log[node]["recordedAt"]
+                title = node.replace("_", " ").capitalize()
+                journal.write(
+                    f"\n## {title} · {stamp}\n\n{result['summary']}. "
+                    f"Saved as `{result['save']}`.\n\n"
+                    f"![Live game viewport]({result['screenshot']})\n"
+                )
         print(f"{node} PASS  {result.get('summary', '')}", flush=True)
 
     def landing(self):
@@ -177,8 +187,13 @@ class FactoryRun:
         }
 
     def hub_and_logistics(self):
-        hub = self.place("The HUB", *HUB)
+        previous = self.client.call("get_progression")["hub"]
+        hub = {"built": "The HUB", "at": previous["location"]} if previous["tradingPostBuilt"] else self.place("The HUB", *HUB)
         for target in ("Schematic_1-1_C", "Schematic_1-2_C"):
+            catalog = self.client.call("list_schematics", {"type": "milestone", "query": target})["schematics"]
+            milestone = next(row for row in catalog if row["class"] == target)
+            if milestone["purchased"]:
+                continue
             deadline = time.monotonic() + 285
             while not self.client.call("get_progression")["hub"]["isShipAtTradingPost"]:
                 if time.monotonic() >= deadline:
@@ -317,7 +332,8 @@ def main():
     args = parser.parse_args()
     args.journal_dir.mkdir(parents=True, exist_ok=True)
     (args.journal_dir / "screenshots").mkdir(exist_ok=True)
-    with (args.journal_dir / ".driver.lock").open("w") as lock:
+    lock_path = pathlib.Path(tempfile.gettempdir()) / f"satisfactory-factory-first-{os.getuid()}.lock"
+    with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run = FactoryRun(args.journal_dir)
         if args.add_biomass is not None:
