@@ -64,11 +64,19 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: iron_viaduct
+  - id: iron_viaduct_rods
     wave: 1
     prerequisites: [iron_viaduct_plates]
+    scenario: iron_viaduct_rods
+    proves: The east span downfeeds a Rod Constructor which fills a native storage buffer.
+    status: implemented
+    evidence: ""
+
+  - id: iron_viaduct
+    wave: 1
+    prerequisites: [iron_viaduct_rods]
     scenario: iron_viaduct
-    proves: Native rod and screw production joins the verified plate line.
+    proves: A downstream Screw Constructor delivers native Screws from the Rod line.
     status: planned
     evidence: ""
 

@@ -343,6 +343,9 @@ class FactoryRun:
     def iron_viaduct_plates(self):
         return build_iron_viaduct_plates(self)
 
+    def iron_viaduct_rods(self):
+        return build_iron_viaduct_rods(self)
+
 
 def connect_belt(run, source, destination):
     start_status = machine_status_at(run.client, source["at"], source["built"])
@@ -694,6 +697,150 @@ def build_iron_viaduct_plates(run):
         "biomassTransferred": {"ironViaduct": 40, "copperPavilion": pavilion_fuel},
         "layoutEvidence": layout, "screenshot": screenshot,
         "save": run.save("factory_first_iron_viaduct_plates"),
+    }
+
+
+VIADUCT_ROD_UPPER = [(-516, y) for y in (2308, 2316)]
+VIADUCT_ROD_LOWER = [(-516, y) for y in (2332, 2340, 2348, 2356)] + [(-508, 2340), (-508, 2348)]
+VIADUCT_ROD_BUDGET = {
+    "Iron Plate": 75, "Iron Rod": 31, "Wire": 39, "Concrete": 57,
+    "Cable": 13, "Reinforced Iron Plate": 2, "Portable Miner": 1,
+}
+
+
+def viaduct_rods_preflight(run):
+    nodes = run.client.call("get_resource_nodes", {"resource": "Iron Ore", "limit": 2000})["nodes"]
+    iron = next((node for node in nodes if node["resource"] == "Iron Ore"
+                 and node["purity"] == "Normal" and not node["isDeposit"]
+                 and math.hypot(node["x"] + 516.45, node["y"] - 2293.91) < 2), None)
+    if not iron:
+        raise McpError("The surveyed east iron node is unavailable")
+    area = run.client.call("find_buildables", {
+        "near_x": -516, "near_y": 2325, "near_z": -38, "radius_m": 48,
+    })
+    occupied = [actor for actor in area["items"] if -523 <= actor["x"] <= -503]
+    if occupied:
+        raise McpError(f"The east iron corridor is occupied: {occupied}")
+    if max(ground_z(run.client, *cell) for cell in VIADUCT_ROD_UPPER + VIADUCT_ROD_LOWER) > -37.75:
+        raise McpError("Terrain rises into the east Iron Viaduct deck")
+    pose = run.client.call("get_player_state")["positionMeters"]
+    if -530 <= pose["x"] <= -496 and 2280 <= pose["y"] <= 2370:
+        raise McpError("The player is in the east Iron Viaduct work area")
+
+    inventory = inv_counts(run.client)
+    buffers = {
+        "Iron Plate": run.log["iron_viaduct_plates"]["buffer"],
+        "Concrete": run.log["concrete_quarry"]["buffer"],
+        "Wire": run.log["copper_pavilion"]["wireBuffer"],
+        "Cable": run.log["copper_pavilion"]["cableBuffer"],
+    }
+    withdrawals = {}
+    for item, required in VIADUCT_ROD_BUDGET.items():
+        need = required - inventory.get(item, 0)
+        if need <= 0:
+            continue
+        available = storage_count(run, buffers[item], item) if item in buffers else 0
+        if available < need:
+            raise McpError(f"The east Iron Viaduct needs {required} {item}, with {available + required - need} available")
+        withdrawals[item] = need
+    fuel = run.log["starter_supply"]["fuelContainers"][0]
+    if storage_count(run, fuel, FUEL) < 40:
+        raise McpError("The east Iron Viaduct needs 40 starter Biomass")
+    return iron, inventory, buffers, withdrawals
+
+
+def build_iron_viaduct_rods(run):
+    iron, before, buffers, withdrawals = viaduct_rods_preflight(run)
+    for item, count in withdrawals.items():
+        withdraw(run, buffers[item], item, count)
+
+    miner = run.place("Miner Mk.1", iron["x"], iron["y"], iron["z"], allow_synthetic_node_placement=True)
+    status = machine_status_at(run.client, miner["at"], miner["built"])
+    port = next(socket for socket in status["connections"] if socket["dir"] == "out")
+    if not miner["nodeSnap"] or port["cy"] < iron["y"] + 6 or abs(port["cx"] - iron["x"]) > 2:
+        raise McpError(f"The east miner did not snap with the surveyed outlet alignment: {miner}, {port}")
+
+    run.place("Foundation (4 m)", -516, 2316, -36.5, flat_z=-36.5, grid=8)
+    for cells, plane in ((VIADUCT_ROD_UPPER, -34.0), (VIADUCT_ROD_LOWER, -37.0)):
+        for x, y in cells:
+            run.place("Foundation (1 m)", x, y, plane, flat_z=plane, grid=8)
+    smelter = run.place("Smelter", -516, 2316, -33.4, flat_z=-33.49)
+    constructor = run.place("Constructor", -516, 2335, -36.4, flat_z=-36.49)
+    burner = run.place("Desc_GeneratorBiomass_Automated_C", -508, 2344, -36.4, flat_z=-36.49)
+    north_pole = run.place("Power Pole Mk.1", -508, 2324)
+    south_pole = run.place("Power Pole Mk.1", -508, 2356)
+    for actor, recipe in ((smelter, "Recipe_IngotIron_C"), (constructor, "Recipe_IronRod_C")):
+        run.mutate("set_recipe", {**actor["at"], "radius_m": 1, "recipe": recipe})
+        status = machine_status_at(run.client, actor["at"], actor["built"])
+        if status["recipe"] != recipe:
+            raise McpError(f"The east Viaduct machine did not select {recipe}: {status}")
+
+    connect_belt(run, miner, smelter)
+    connect_belt(run, smelter, constructor)
+    left, right = pole_anchor(north_pole), pole_anchor(south_pole)
+    cable_before = inv_counts(run.client).get("Cable", 0)
+    joined = run.mutate("wire", {
+        **{f"{axis}1": value for axis, value in left.items()},
+        **{f"{axis}2": value for axis, value in right.items()},
+        "r1": 5, "r2": 5, "charge_from": "player",
+    })
+    if not joined["sameCircuit"] or joined.get("chargedFrom") != "player":
+        raise McpError(f"The east Viaduct poles did not join: {joined}")
+    connect_power(run, north_pole, (miner, smelter))
+    connect_power(run, south_pole, (constructor, burner))
+    cable_spent = cable_before - inv_counts(run.client).get("Cable", 0)
+    if cable_spent != 5:
+        raise McpError(f"The east Viaduct's five power lines spent {cable_spent} Cable")
+    stock_burner(run, burner, 40)
+    fuse = run.mutate("reset_power_fuse", {**left, "radius_m": 5})
+    if fuse["isTripped"]:
+        raise McpError(f"The east Viaduct circuit is tripped: {fuse}")
+
+    # The second pole leaves a socket for Screws. Use the first native Rod for
+    # the downstream storage when the opening inventory is one Rod short.
+    rod_bootstrap = max(0, 10 - inv_counts(run.client).get("Iron Rod", 0))
+    if rod_bootstrap:
+        deadline = time.monotonic() + 120
+        while True:
+            status = machine_status_at(run.client, constructor["at"], constructor["built"])
+            if inventory_item_count(status["outputInventory"], "Iron Rod") >= rod_bootstrap:
+                break
+            if time.monotonic() >= deadline:
+                raise McpError(f"The Rod Constructor did not make {rod_bootstrap} Iron Rod")
+            run.check_takeover()
+            time.sleep(2)
+        withdraw(run, constructor, "Iron Rod", rod_bootstrap, slot="output")
+
+    buffer = run.place("Storage Container", -516, 2351, -36.4, flat_z=-36.49)
+    connect_belt(run, constructor, buffer)
+    rods = wait_for_storage(run, buffer, "Iron Rod", 5, 120)
+    power = run.client.call("power_check", {"near_x": -510, "near_y": 2344, "radius_m": 15})
+    if len(power["generators"]) != 1 or not power["generators"][0]["hasFuel"]:
+        raise McpError(f"The east Viaduct burner has no verified fuel: {power}")
+    after = inv_counts(run.client)
+    costs = {item: before.get(item, 0) + withdrawals.get(item, 0)
+             + (rod_bootstrap if item == "Iron Rod" else 0) - after.get(item, 0)
+             for item in VIADUCT_ROD_BUDGET}
+    if any(count <= 0 for count in costs.values()):
+        raise McpError(f"The east Viaduct did not deduct all expected construction materials: {costs}")
+
+    screenshot = run.viewport("16-iron-viaduct-rods")
+    shot, images, failed = run.client.call_raw("capture_view", {
+        "mode": "perspective", **point(-581, 2329, -7), "yaw": 0, "pitch": -24,
+        "fov": 75, "max_width": 1280, "format": "jpeg", "quality": 84,
+    })
+    if failed or not images:
+        raise McpError(f"Could not capture the Viaduct geometry: {shot}")
+    layout = "screenshots/17-iron-viaduct-twin-spans.jpg"
+    (run.directory / layout).write_bytes(base64.b64decode(images[0]["data"]))
+    return {
+        "summary": f"The east smelter downfed a Rod Constructor that delivered {rods} Iron Rods",
+        "miner": miner, "smelter": smelter, "constructor": constructor, "buffer": buffer,
+        "burner": burner, "pole": south_pole, "rods": rods, "power": power,
+        "constructionCosts": costs, "withdrawals": withdrawals, "rodBootstrap": rod_bootstrap,
+        "powerLineCableSpent": cable_spent, "biomassTransferred": 40,
+        "layoutEvidence": layout, "screenshot": screenshot,
+        "save": run.save("factory_first_iron_viaduct_rods"),
     }
 
 
