@@ -76,6 +76,8 @@
 #include "FGRailroadVehicle.h"
 
 #include "Engine/SceneCapture2D.h"
+#include "FGTimeSubsystem.h"
+#include "McpCaptureBrightness.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "TextureResource.h"
@@ -3617,6 +3619,75 @@ namespace McpCapture
 		for (FColor& C : Px) { C.R = Lut[C.R]; C.G = Lut[C.G]; C.B = Lut[C.B]; }
 	}
 
+	bool ReadBrightness(const TSharedPtr<FJsonObject>& Args, bool bAllowDay, FString& Mode)
+	{
+		Mode = TEXT("auto");
+		return !Args->HasField(TEXT("brightness")) ||
+			(Args->TryGetStringField(TEXT("brightness"), Mode) &&
+				(Mode == TEXT("auto") || Mode == TEXT("off") || (bAllowDay && Mode == TEXT("day"))));
+	}
+
+	bool IsLowDaylight(UWorld* World)
+	{
+		const auto* Time = AFGTimeOfDaySubsystem::Get(World);
+		return !Time || Time->IsNight() || Time->GetDayPct() < 0.2f;
+	}
+
+	struct FCaptureLuminance
+	{
+		int32 Median = 0;
+		int32 UpperQuartile = 0;
+	};
+
+	FCaptureLuminance MeasureLuminance(const TArray<FColor>& Pixels, int32 Width, int32 Height)
+	{
+		// Favor the subject below the horizon and ignore HUD elements at the edges.
+		int32 Histogram[256]{};
+		int32 Count = 0;
+		for (int32 Y = Height / 3; Y < Height * 7 / 8; Y += 4)
+		{
+			for (int32 X = Width / 8; X < Width * 7 / 8; X += 4)
+			{
+				const FColor Pixel = Pixels[Y * Width + X];
+				++Histogram[(Pixel.R * 54 + Pixel.G * 183 + Pixel.B * 19) >> 8];
+				++Count;
+			}
+		}
+
+		int32 Accumulated = 0;
+		FCaptureLuminance Result;
+		bool bFoundMedian = false;
+		for (int32 Luma = 0; Luma < 256; ++Luma)
+		{
+			Accumulated += Histogram[Luma];
+			if (!bFoundMedian && Accumulated * 2 >= Count)
+			{
+				Result.Median = Luma;
+				bFoundMedian = true;
+			}
+			if (Accumulated * 4 >= Count * 3)
+			{
+				Result.UpperQuartile = Luma;
+				break;
+			}
+		}
+		return Result;
+	}
+
+	void LiftCaptureShadows(TArray<FColor>& Pixels, int32 Median)
+	{
+		uint8 Transfer[256];
+		for (int32 Channel = 0; Channel < 256; ++Channel)
+			Transfer[Channel] = McpCaptureBrightness::LiftShadow(Channel, Median);
+
+		for (FColor& Pixel : Pixels)
+		{
+			Pixel.R = Transfer[Pixel.R];
+			Pixel.G = Transfer[Pixel.G];
+			Pixel.B = Transfer[Pixel.B];
+		}
+	}
+
 	struct FSceneShot
 	{
 		FVector Loc = FVector::ZeroVector;
@@ -3631,7 +3702,8 @@ namespace McpCapture
 	};
 
 	// Must run on the game thread. Renders one frame from a temporary scene capture.
-	bool CaptureScene(UWorld* World, const FSceneShot& S, TArray<FColor>& OutPx, FString& OutErr)
+	bool CaptureScene(UWorld* World, const FSceneShot& S, TArray<FColor>& OutPx, FString& OutErr,
+		ESceneCaptureSource Source = ESceneCaptureSource::SCS_FinalColorLDR)
 	{
 		FActorSpawnParameters SP;
 		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -3647,7 +3719,7 @@ namespace McpCapture
 
 		USceneCaptureComponent2D* C = Cap->GetCaptureComponent2D();
 		C->TextureTarget = RT;
-		C->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+		C->CaptureSource = Source;
 		C->bCaptureEveryFrame = false;
 		C->bCaptureOnMovement = false;
 		C->FOVAngle = S.Fov;
@@ -3688,6 +3760,28 @@ namespace McpCapture
 		return bOk && OutPx.Num() == S.W * S.H;
 	}
 
+	// Light material and normal buffers with a fixed diffuse sun and ambient fill.
+	// The captures read geometry only. They never touch the world's lights or clock.
+	bool CaptureDaylight(UWorld* World, const FSceneShot& Shot, TArray<FColor>& Out, FString& Error)
+	{
+		TArray<FColor> Albedo, Normals;
+		if (!CaptureScene(World, Shot, Albedo, Error, ESceneCaptureSource::SCS_BaseColor)
+			|| !CaptureScene(World, Shot, Normals, Error, ESceneCaptureSource::SCS_Normal)) return false;
+
+		const FVector3f Sun = FVector3f(-0.55f, -0.35f, 0.75f).GetSafeNormal();
+		for (int32 Index = 0; Index < Albedo.Num(); ++Index)
+		{
+			const FColor Packed = Normals[Index];
+			const FVector3f Normal(Packed.R / 127.5f - 1.f, Packed.G / 127.5f - 1.f, Packed.B / 127.5f - 1.f);
+			const float Direct = FMath::Max(0.f, FVector3f::DotProduct(Normal.GetSafeNormal(), Sun));
+			const float Shade = 0.58f + 0.42f * Direct;
+			const FColor Material = Albedo[Index];
+			Albedo[Index] = FColor(Material.R * Shade, Material.G * Shade, Material.B * Shade);
+		}
+		Out = MoveTemp(Albedo);
+		return true;
+	}
+
 	bool GetPlayerView(UWorld* World, FVector& Loc, FRotator& Rot, float& Fov)
 	{
 		APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0);
@@ -3719,17 +3813,22 @@ FMcpToolResult ToolScreenshot(const TSharedPtr<FJsonObject>& Args)
 	UWorld* World = GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 	const FImageOpts Opts = ReadImageOpts(Args, 1280);
+	FString Brightness;
+	if (!ReadBrightness(Args, false, Brightness))
+		return {true, TEXT("{\"error\":\"brightness must be auto or off\"}")};
 	bool bShowUI = false;
 	Args->TryGetBoolField(TEXT("show_ui"), bShowUI);
 
 	IImageWrapperModule* IWM = nullptr;
 	FVector Loc; FRotator Rot; float Fov = 90.f;
 	bool bHaveView = false;
+	bool bLowDaylight = false;
 	TSharedRef<FViewportShot, ESPMode::ThreadSafe> Shot = MakeShared<FViewportShot, ESPMode::ThreadSafe>();
 	RunOnGameThread([&]()
 	{
 		IWM = &FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
 		bHaveView = GetPlayerView(World, Loc, Rot, Fov);
+		bLowDaylight = Brightness == TEXT("auto") && IsLowDaylight(World);
 		Shot->Handle = UGameViewportClient::OnScreenshotCaptured().AddLambda(
 			[Shot](int32 W, int32 H, const TArray<FColor>& Colors)
 			{
@@ -3771,14 +3870,25 @@ FMcpToolResult ToolScreenshot(const TSharedPtr<FJsonObject>& Args)
 		return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), Err.IsEmpty() ? TEXT("no pixels captured") : *Err)};
 	}
 
+	const TCHAR* Applied = TEXT("off");
+	if (bLowDaylight)
+	{
+		const auto Levels = MeasureLuminance(Px, W, H);
+		if (McpCaptureBrightness::IsDark(Levels.Median, Levels.UpperQuartile))
+		{
+			LiftCaptureShadows(Px, Levels.Median);
+			Applied = TEXT("shadow_lift");
+		}
+	}
+
 	FMcpToolResult R;
 	int32 OW = 0, OH = 0;
 	if (!Encode(IWM, Px, W, H, Opts, R, OW, OH))
 	{
 		return {true, TEXT("{\"error\":\"image encoding failed\"}")};
 	}
-	R.Text = FString::Printf(TEXT("{\"source\":\"%s\",\"width\":%d,\"height\":%d,\"originalWidth\":%d,\"originalHeight\":%d,\"bytesBase64\":%d%s%s}"),
-		*Source, OW, OH, W, H, R.ImageBase64.Len(), bHaveView ? TEXT(",") : TEXT(""), bHaveView ? *ViewJson(Loc, Rot, Fov) : TEXT(""));
+	R.Text = FString::Printf(TEXT("{\"source\":\"%s\",\"brightness\":\"%s\",\"brightnessApplied\":\"%s\",\"width\":%d,\"height\":%d,\"originalWidth\":%d,\"originalHeight\":%d,\"bytesBase64\":%d%s%s}"),
+		*Source, *Brightness, Applied, OW, OH, W, H, R.ImageBase64.Len(), bHaveView ? TEXT(",") : TEXT(""), bHaveView ? *ViewJson(Loc, Rot, Fov) : TEXT(""));
 	return R;
 }
 
@@ -3788,6 +3898,9 @@ FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
 	UWorld* World = GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 	const FImageOpts Opts = ReadImageOpts(Args, 0);
+	FString Brightness;
+	if (!ReadBrightness(Args, true, Brightness))
+		return {true, TEXT("{\"error\":\"brightness must be auto, off or day\"}")};
 
 	double D = 0;
 	FSceneShot S;
@@ -3815,6 +3928,7 @@ FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
 	TArray<FColor> Px;
 	FString Err;
 	bool bOk = false;
+	bool bDaylight = false;
 	IImageWrapperModule* IWM = nullptr;
 	RunOnGameThread([&]()
 	{
@@ -3840,11 +3954,21 @@ FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
 			S.Rot = FRotator(bHasPitch ? Pitch : PRot.Pitch, bHasYaw ? Yaw : PRot.Yaw, 0.0);
 			S.Fov = bHasFov ? FMath::Clamp((float)Fov, 5.f, 170.f) : PFov;
 		}
-		bOk = CaptureScene(World, S, Px, Err);
+		bOk = Brightness == TEXT("day") ? CaptureDaylight(World, S, Px, Err) : CaptureScene(World, S, Px, Err);
+		if (!bOk) return;
+		bDaylight = Brightness == TEXT("day");
+		ConvertScenePixelsToSRGB(Px);
+		if (Brightness != TEXT("auto") || !IsLowDaylight(World)) return;
+
+		const auto Levels = MeasureLuminance(Px, S.W, S.H);
+		if (McpCaptureBrightness::IsDark(Levels.Median, Levels.UpperQuartile))
+		{
+			bDaylight = CaptureDaylight(World, S, Px, Err);
+			if (bDaylight) ConvertScenePixelsToSRGB(Px);
+		}
 	});
 	if (!bOk) return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), Err.IsEmpty() ? TEXT("capture failed") : *Err)};
 
-	ConvertScenePixelsToSRGB(Px);
 	bool bAutoLevels = false;
 	Args->TryGetBoolField(TEXT("auto_levels"), bAutoLevels);
 	if (bAutoLevels) AutoLevels(Px);
@@ -3858,8 +3982,8 @@ FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
 		Extra = FString::Printf(TEXT(",\"spanMeters\":%.1f,\"metersPerPixel\":%.4f,\"imageUpIsYawDeg\":%.1f"),
 			S.OrthoWidthCm / 100.0, S.OrthoWidthCm / 100.0 / OW, S.Rot.Yaw);
 	}
-	R.Text = FString::Printf(TEXT("{\"mode\":\"%s\",\"width\":%d,\"height\":%d,\"bytesBase64\":%d,%s%s}"),
-		bTopDown ? TEXT("top_down") : TEXT("perspective"), OW, OH, R.ImageBase64.Len(), *ViewJson(S.Loc, S.Rot, S.Fov), *Extra);
+	R.Text = FString::Printf(TEXT("{\"mode\":\"%s\",\"brightness\":\"%s\",\"brightnessApplied\":\"%s\",\"width\":%d,\"height\":%d,\"bytesBase64\":%d,%s%s}"),
+		bTopDown ? TEXT("top_down") : TEXT("perspective"), *Brightness, bDaylight ? TEXT("day") : TEXT("off"), OW, OH, R.ImageBase64.Len(), *ViewJson(S.Loc, S.Rot, S.Fov), *Extra);
 	return R;
 }
 
@@ -4055,8 +4179,8 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonRailroad = LR"json(
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"set_train_timetable","description":"Configure timetable and self-driving status of a train. Target train by train_name or near locomotive coords. Stops: array of { station_name, near_x/y/z, rule ('once'|'full'), duration (seconds) }. Toggle self_driving (bool).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"self_driving":{"type":"boolean"},"stops":{"type":"array","items":{"type":"object","properties":{"station_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"rule":{"type":"string","enum":["once","full"]},"duration":{"type":"number"}}}}}}},
-	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
-	{"name":"capture_view","description":"Render one image from any camera position without moving the player. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default false: stretch brightness after display color conversion), max_width, format, quality.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Brightness auto lifts dark nighttime pixels after capture. Off preserves the original image. The reply reports brightnessApplied. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off"],"default":"auto"},"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"capture_view","description":"Render one image from any camera position without moving the player. Brightness auto uses simulated daylight for dark nighttime views. Off preserves original lighting. Day always uses simulated daylight. The reply reports brightnessApplied. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default false: stretch brightness after display color conversion), max_width, format, quality.","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off","day"],"default":"auto"},"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
 	{"name":"save_game","description":"Save the game now through the game's own save system (host only). Writes to the normal save folder; it shows up in Load Game. Args: name (save file name; default '<session>_mcp', overwritten each time).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},
 	{"name":"list_saves","description":"List save files, newest first: saveName, sessionName, savedAt, playHours. Args: session (substring filter), limit (default 20).","inputSchema":{"type":"object","properties":{"session":{"type":"string"},"limit":{"type":"integer"}}}},
 	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Returns when loading starts; poll get_game_info until it answers again.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"}}}},

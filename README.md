@@ -190,6 +190,23 @@ body positions, their node and bench, and storage coordinates to verify queued
 work, repetition, save/reload, and failure pause. Run `foreman.py compact`
 to check response formatting and the factory overview.
 
+### Image brightness
+
+Both image tools default to `brightness: "auto"`. During low daylight,
+`capture_view` checks the captured image in either camera mode and renders a
+simulated daylight view if the subject is dark. It uses captured material
+colors and surface normals with fixed diffuse light. The live viewport and
+the saved world's clock are unaffected. Use `brightness: "day"` to always
+render this view. It has simplified lighting without the original shadows,
+reflections, or translucent effects.
+
+`screenshot` captures the player viewport and only lifts dark nighttime
+shadows in the returned pixels. It accepts `"auto"` and `"off"`. Either tool's
+`"off"` setting keeps the original lighting or pixels and preserves any
+explicit `capture_view` exposure and levels options. Read `brightnessApplied`
+in the reply to see whether the tool applied `"day"`, `"shadow_lift"`, or
+returned the image with `"off"`.
+
 ## Security
 
 - Every `POST /mcp` requires `Authorization: Bearer ***`. The token is read from `Mods/SatisfactoryMCP/mcp.ini` (`token=...`, optional `port=...`) or generated once at first launch into `Mods/SatisfactoryMCP/mcp_token.txt` (stable across restarts).

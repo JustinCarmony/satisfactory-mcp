@@ -54,6 +54,13 @@ class ToolDiscoveryTests(unittest.TestCase):
                 if "default" in schema:
                     self.assertEqual(schema["default"], default)
 
+    def test_capture_brightness_modes_are_discoverable(self):
+        for tool, modes in (("screenshot", ["auto", "off"]), ("capture_view", ["auto", "off", "day"])):
+            with self.subTest(tool=tool):
+                field = self.tools[tool]["inputSchema"]["properties"]["brightness"]
+                self.assertEqual(field["enum"], modes)
+                self.assertEqual(field["default"], "auto")
+
     def test_worker_marker_icons_are_discoverable(self):
         names = ["person", "mining", "build", "logistics", "gather", "power", "scout"]
         for name in ("spawn_worker", "set_worker_status"):
