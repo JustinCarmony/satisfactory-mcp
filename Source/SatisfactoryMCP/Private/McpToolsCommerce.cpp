@@ -1,0 +1,228 @@
+#include "McpToolsInternal.h"
+
+#include "Buildables/FGCentralStorageContainer.h"
+#include "Buildables/FGBuildableResourceSink.h"
+#include "Buildables/FGBuildableResourceSinkShop.h"
+#include "EngineUtils.h"
+#include "FGCentralStorageSubsystem.h"
+#include "FGCharacterPlayer.h"
+#include "FGInventoryComponent.h"
+#include "FGResourceSinkSubsystem.h"
+#include "FGSchematic.h"
+#include "FGSchematicManager.h"
+#include "GameFramework/PlayerController.h"
+
+namespace McpCommerce
+{
+	bool ReadLocation(const TSharedPtr<FJsonObject>& Args, FVector& At)
+	{
+		if (!Args->TryGetNumberField(TEXT("x"), At.X)
+			|| !Args->TryGetNumberField(TEXT("y"), At.Y)
+			|| !Args->TryGetNumberField(TEXT("z"), At.Z) || At.ContainsNaN()) return false;
+		At *= 100.0;
+		return true;
+	}
+
+	template<typename T>
+	T* FindNearby(UWorld* World, const FVector& At)
+	{
+		T* Closest = nullptr;
+		double Best = FMath::Square(300.0);
+		for (TActorIterator<T> It(World); It; ++It)
+		{
+			if (!IsValid(*It)) continue;
+			const double Distance = FVector::DistSquared(At, It->GetActorLocation());
+			if (Distance >= Best) continue;
+			Best = Distance;
+			Closest = *It;
+		}
+		return Closest;
+	}
+
+	UFGInventoryComponent* PlayerInventory(UWorld* World)
+	{
+		APlayerController* PC = World->GetFirstPlayerController();
+		AFGCharacterPlayer* Character = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
+		return Character ? Character->GetInventory() : nullptr;
+	}
+
+	TSubclassOf<UFGItemDescriptor> CouponClass(AFGResourceSinkSubsystem* Sink)
+	{
+		return Cast<UClass>(McpInternal::ReflectObjectField(Sink, TEXT("mCouponClass")));
+	}
+}
+
+FMcpToolResult ToolGetSinkStatus()
+{
+	FMcpToolResult Result{true, TEXT("{\"error\":\"resource sink subsystem unavailable\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResourceSinkSubsystem* Sink = World ? AFGResourceSinkSubsystem::Get(World) : nullptr;
+		if (!Sink) return;
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetNumberField(TEXT("points"), static_cast<double>(Sink->GetNumTotalPoints(EResourceSinkTrack::RST_Default)));
+		Reply->SetNumberField(TEXT("explorationPoints"), static_cast<double>(Sink->GetNumTotalPoints(EResourceSinkTrack::RST_Exploration)));
+		Reply->SetNumberField(TEXT("pointsToNextCoupon"), static_cast<double>(Sink->GetNumPointsToNextCoupon(EResourceSinkTrack::RST_Default)));
+		Reply->SetNumberField(TEXT("couponsAvailable"), McpInternal::ReflectIntField(Sink, TEXT("mNumResourceSinkCoupons")));
+		if (UFGInventoryComponent* Inv = McpCommerce::PlayerInventory(World))
+		{
+			if (const auto Coupon = McpCommerce::CouponClass(Sink))
+			{
+				Reply->SetNumberField(TEXT("playerCoupons"), Inv->GetNumItems(Coupon));
+			}
+		}
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args)
+{
+	FVector At;
+	int32 Count = 1;
+	Args->TryGetNumberField(TEXT("count"), Count);
+	if (!McpCommerce::ReadLocation(Args, At) || Count < 1 || Count > 10000)
+	{
+		return {true, TEXT("{\"error\":\"valid sink x,y,z and a positive count required\"}")};
+	}
+	FMcpToolResult Result{true, TEXT("{\"error\":\"resource sink or player inventory unavailable\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResourceSinkSubsystem* System = World ? AFGResourceSinkSubsystem::Get(World) : nullptr;
+		if (!System) return;
+		AFGBuildableResourceSink* Sink = McpCommerce::FindNearby<AFGBuildableResourceSink>(World, At);
+		UFGInventoryComponent* Printed = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Sink, TEXT("mCouponInventory")));
+		UFGInventoryComponent* Player = McpCommerce::PlayerInventory(World);
+		const auto Coupon = McpCommerce::CouponClass(System);
+		if (!Printed || !Player || !Coupon) return;
+		const int32 Needed = FMath::Max(0, Count - Printed->GetNumItems(Coupon));
+		const int32 Claimed = Needed > 0 ? Sink->ClaimCoupons(Needed) : 0;
+		const int32 Available = FMath::Min(Count, Printed->GetNumItems(Coupon));
+		const int32 Moved = Available > 0 ? Player->AddStack(FInventoryStack(Available, Coupon), true) : 0;
+		if (Moved > 0) Printed->Remove(Coupon, Moved);
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetNumberField(TEXT("printed"), Claimed);
+		Reply->SetNumberField(TEXT("moved"), Moved);
+		Reply->SetNumberField(TEXT("playerCoupons"), Player->GetNumItems(Coupon));
+		Reply->SetNumberField(TEXT("unclaimedInSink"), Printed->GetNumItems(Coupon));
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
+{
+	FVector At;
+	FString Schematic;
+	if (!McpCommerce::ReadLocation(Args, At) || !Args->TryGetStringField(TEXT("schematic"), Schematic) || Schematic.IsEmpty())
+	{
+		return {true, TEXT("{\"error\":\"valid shop x,y,z and an exact schematic name or class required\"}")};
+	}
+	FMcpToolResult Result{true, TEXT("{\"error\":\"shop, schematic manager, or player inventory unavailable\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResourceSinkSubsystem* Sink = World ? AFGResourceSinkSubsystem::Get(World) : nullptr;
+		if (!Sink) return;
+		AFGBuildableResourceSinkShop* Shop = McpCommerce::FindNearby<AFGBuildableResourceSinkShop>(World, At);
+		AFGSchematicManager* Manager = AFGSchematicManager::Get(World);
+		UFGInventoryComponent* Inv = McpCommerce::PlayerInventory(World);
+		const auto Coupon = McpCommerce::CouponClass(Sink);
+		if (!Shop || !Manager || !Inv || !Coupon) return;
+		TArray<TSubclassOf<UFGSchematic>> Known;
+		Manager->GetAllSchematicsOfType(ESchematicType::EST_ResourceSink, Known);
+		TArray<TSubclassOf<UFGSchematic>> Purchase;
+		for (const TSubclassOf<UFGSchematic>& Candidate : Known)
+		{
+			if (!Candidate) continue;
+			if (Candidate->GetName().Equals(Schematic, ESearchCase::IgnoreCase)
+				|| UFGSchematic::GetSchematicDisplayName(Candidate).ToString().Equals(Schematic, ESearchCase::IgnoreCase))
+			{
+				Purchase.Add(Candidate);
+				break;
+			}
+		}
+		if (Purchase.IsEmpty())
+		{
+			Result = {true, TEXT("{\"error\":\"exact shop schematic not found\"}")};
+			return;
+		}
+		const int32 Cost = Sink->GetCostOfSchematics(Purchase);
+		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Purchase[0]);
+		const int32 Before = Inv->GetNumItems(Coupon);
+		const bool bPurchased = !bAlreadyPurchased && Shop->PurchaseResourceSinkSchematics(Inv, Purchase);
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetStringField(TEXT("schematic"), Purchase[0]->GetName());
+		Reply->SetBoolField(TEXT("purchased"), bPurchased);
+		Reply->SetBoolField(TEXT("alreadyPurchased"), bAlreadyPurchased);
+		Reply->SetNumberField(TEXT("cost"), Cost);
+		Reply->SetNumberField(TEXT("spent"), Before - Inv->GetNumItems(Coupon));
+		Reply->SetNumberField(TEXT("playerCoupons"), Inv->GetNumItems(Coupon));
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolGetDepotStatus()
+{
+	FMcpToolResult Result{true, TEXT("{\"error\":\"dimensional depot unavailable\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGCentralStorageSubsystem* Depot = World ? AFGCentralStorageSubsystem::Get(World) : nullptr;
+		if (!Depot) return;
+		TArray<FItemAmount> Items;
+		Depot->GetAllItemsFromCentralStorage(Items);
+		int32 Uploaders = 0;
+		for (TActorIterator<AFGCentralStorageContainer> It(World); It; ++It)
+		{
+			if (IsValid(*It)) ++Uploaders;
+		}
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetArrayField(TEXT("items"), McpInternal::AmountsToJson(Items));
+		Reply->SetNumberField(TEXT("uploaders"), Uploaders);
+		Reply->SetNumberField(TEXT("uploadSecondsPerItem"), Depot->GetCentralStorageTimeToUpload());
+		Reply->SetNumberField(TEXT("stackLimitPerItem"), McpInternal::ReflectIntField(Depot, TEXT("mItemStackLimit")));
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args)
+{
+	FString Query;
+	int32 Count = 1;
+	Args->TryGetNumberField(TEXT("count"), Count);
+	if (!Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty() || Count < 1 || Count > 10000)
+	{
+		return {true, TEXT("{\"error\":\"item and a positive count required\"}")};
+	}
+	FMcpToolResult Result{true, TEXT("{\"error\":\"dimensional depot or player inventory unavailable\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGCentralStorageSubsystem* Depot = World ? AFGCentralStorageSubsystem::Get(World) : nullptr;
+		UFGInventoryComponent* Player = World ? McpCommerce::PlayerInventory(World) : nullptr;
+		if (!Depot || !Player) return;
+		TArray<FString> Near;
+		const auto Item = McpInternal::FindItemDescriptor(Query, Near);
+		if (!Item)
+		{
+			Result = {true, TEXT("{\"error\":\"item not found\"}")};
+			return;
+		}
+		const int32 Available = FMath::Min(Count, Depot->GetNumItemsFromCentralStorage(Item));
+		const int32 Added = Available > 0 ? Player->AddStack(FInventoryStack(Available, Item), true) : 0;
+		const int32 Removed = Added > 0 ? Depot->TryRemoveItemsFromCentralStorage(Item, Added) : 0;
+		if (Removed < Added) Player->Remove(Item, Added - Removed);
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetStringField(TEXT("item"), McpInternal::ItemName(Item));
+		Reply->SetNumberField(TEXT("moved"), Removed);
+		Reply->SetNumberField(TEXT("playerCount"), Player->GetNumItems(Item));
+		Reply->SetNumberField(TEXT("depotCount"), Depot->GetNumItemsFromCentralStorage(Item));
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}

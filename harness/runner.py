@@ -749,6 +749,123 @@ def scenario_mam_research_real(client: McpClient, ctx: dict[str, Any]) -> tuple[
     return f"tree={tree['name']} node={node['name']} ({schem}) cost_deducted & claimed=True", ev
 
 
+def commerce_site(client: McpClient, x: float, y: float) -> tuple[float, float, float]:
+    client.call("teleport_player", {"x": x - 10, "y": y - 10, "z": -31})
+    time.sleep(2)
+    return find_clear_flat_origin(client, x, y)
+
+
+def belt_from_container(client: McpClient, feeder: dict[str, Any], machine: dict[str, Any]) -> None:
+    source = machine_status_at(client, feeder["at"], feeder["built"])
+    target = machine_status_at(client, machine["at"], machine["built"])
+    outlet = next(p for p in source["connections"] if p["dir"] == "out")
+    inlet = next(p for p in target["connections"] if p["dir"] == "in")
+    ensure_items(client, [{"item": "Iron Plate", "count": 100}])
+    belt = client.call("build_belt", {
+        **{f"from_{axis}": outlet[f"c{axis}"] for axis in ("x", "y", "z")},
+        **{f"to_{axis}": inlet[f"c{axis}"] for axis in ("x", "y", "z")},
+        "radius_m": 1, "query": "Conveyor Belt Mk.1",
+    })
+    assert belt["from"]["class"] == feeder["built"] and belt["to"]["class"] == machine["built"], belt
+
+
+def scenario_awesome_sink_and_shop(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"schematic": "Schematic_2-5_C"})
+    pos = ctx["player_pos"]
+    ox, oy, _ = commerce_site(client, pos["x"] + 56, pos["y"] + 140)
+    # Clear the tallest terrain at this fixture without tracing through streamed foliage.
+    oz = -25.16
+    build_platform(client, ox, oy, oz, 6, 6)
+    sink = build_with_recipe_cost(client, "AWESOME Sink", ox + 8, oy + 32, oz + 0.6, yaw=180, flat_z=oz + 0.51)
+    shop = build_with_recipe_cost(client, "AWESOME Shop", ox + 32, oy + 32, oz + 0.6)
+    storage = build_with_recipe_cost(client, "Storage Container", ox + 8, oy + 8, oz + 0.6)
+    biomass = next(
+        r for r in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+        if r["recipe"] == "Recipe_GeneratorBiomass_Automated_C"
+    )
+    ensure_items(client, biomass["ingredients"])
+    burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + 27, oy + 16, oz + 0.6)
+    fuel = client.call("give_item", {
+        **{f"storage_{axis}": burner["at"][axis] for axis in ("x", "y", "z")},
+        "item": "Solid Biofuel", "count": 100,
+    })
+    assert fuel["target"] == burner["built"] and fuel["added"] == 100, fuel
+    source = machine_status_at(client, burner["at"], burner["built"])["powerSockets"][0]
+    dest = machine_status_at(client, sink["at"], sink["built"])["powerSockets"][0]
+    ensure_items(client, [{"item": "Cable", "count": 20}])
+    assert client.call("wire", {
+        **{f"{a}1": source[f"p{a}"] for a in ("x", "y", "z")},
+        **{f"{a}2": dest[f"p{a}"] for a in ("x", "y", "z")},
+        "r1": 1, "r2": 1,
+    })["sameCircuit"]
+    belt_from_container(client, storage, sink)
+    before = client.call("get_sink_status")
+    stocked = client.call("give_item", {
+        **{f"storage_{axis}": storage["at"][axis] for axis in ("x", "y", "z")},
+        "item": "Turbo Motor", "count": 6,
+    })
+    assert stocked["target"] == storage["built"] and stocked["added"] == 6, stocked
+
+    options = client.call("list_schematics", {
+        "type": "resource_sink", "state": "available", "limit": 400, "include_unlocks": True,
+    })["schematics"]
+    choices = [item for item in options if not item["purchased"] and item["cost"] and item["unlocks"]]
+    assert choices, "No paid shop schematics with recipe unlocks were available"
+    chosen = min(choices, key=lambda item: (sum(i["count"] for i in item["cost"]), item["name"]))
+    price = sum(i["count"] for i in chosen["cost"])
+    deadline = time.monotonic() + 65
+    while True:
+        state = client.call("get_sink_status")
+        if state["points"] > before["points"] and state["couponsAvailable"] >= before["couponsAvailable"] + price:
+            break
+        assert time.monotonic() < deadline, state
+        time.sleep(2)
+    printed = client.call("claim_sink_coupons", {**sink["at"], "count": price})
+    assert printed["printed"] == price and printed["moved"] == price, printed
+    purchased = client.call("buy_sink_schematic", {**shop["at"], "schematic": chosen["class"]})
+    assert purchased["purchased"] and purchased["spent"] == price, purchased
+    after = client.call("list_schematics", {"type": "resource_sink", "query": chosen["class"], "limit": 3})
+    assert after["schematics"][0]["purchased"], after
+    ev = client.save_capture("awesome_sink_and_shop", {
+        "mode": "perspective", "x": ox - 10, "y": oy - 8, "z": oz + 14, "yaw": 35, "pitch": -25,
+    })
+    return f"{state['points'] - before['points']} sink points; printed and spent {price} coupons on {chosen['name']}", ev
+
+
+def scenario_dimensional_depot(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    unlocked = client.call("unlock_schematic", {"schematic": "Research_Alien_CentralStorage_C"})
+    assert unlocked["purchased"], unlocked
+    pos = ctx["player_pos"]
+    ox, oy, oz = commerce_site(client, pos["x"] + 128, pos["y"] + 150)
+    build_platform(client, ox, oy, oz, 4, 3)
+    uploader = build_with_recipe_cost(client, "Dimensional Depot Uploader", ox + 8, oy + 8, oz + 0.6)
+    storage = build_with_recipe_cost(client, "Storage Container", ox + 24, oy + 8, oz + 0.6)
+    belt_from_container(client, storage, uploader)
+    before = client.call("get_depot_status")
+    count_before = inventory_item_count(before["items"], "Wire")
+    assert before["uploaders"] >= 1, before
+    stocked = client.call("give_item", {
+        **{f"storage_{axis}": storage["at"][axis] for axis in ("x", "y", "z")},
+        "item": "Wire", "count": 8,
+    })
+    assert stocked["target"] == storage["built"] and stocked["added"] == 8, stocked
+    deadline = time.monotonic() + max(40, 8 * before["uploadSecondsPerItem"] + 20)
+    while True:
+        state = client.call("get_depot_status")
+        amount = inventory_item_count(state["items"], "Wire")
+        if amount >= count_before + 8:
+            break
+        assert time.monotonic() < deadline, state
+        time.sleep(2)
+    on_player = inv_counts(client).get("Wire", 0)
+    result = client.call("withdraw_depot", {"item": "Wire", "count": 3})
+    assert result["moved"] == 3 and result["playerCount"] == on_player + 3 and result["depotCount"] == amount - 3, result
+    ev = client.save_capture("dimensional_depot", {
+        "mode": "perspective", "x": ox - 6, "y": oy - 11, "z": oz + 12, "yaw": 35, "pitch": -25,
+    })
+    return f"8 Wire uploaded by belt; withdrew 3 to player inventory; {result['depotCount']} remain", ev
+
+
 def scenario_space_elevator_phase1_real(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
     pos = ctx.get("player_pos") or client.call("get_player_state")["positionMeters"]
     ox, oy, oz = pos["x"] - 64.0, pos["y"] + 48.0, ground_z(client, pos["x"] - 64.0, pos["y"] + 48.0) + 3.0
@@ -1207,6 +1324,8 @@ def scenario_oil_refinery_packager_fuel_power(client: McpClient, ctx: dict[str, 
 
 
 SCENARIOS = {
+    "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
+    "scenario_dimensional_depot": scenario_dimensional_depot,
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
     "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,
