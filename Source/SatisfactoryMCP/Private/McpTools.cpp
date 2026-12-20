@@ -2150,27 +2150,6 @@ namespace
 				return;
 			}
 
-			TArray<FItemAmount> Cost;
-			TSubclassOf<UFGRecipe> RecipeClass;
-			if (ChargeFrom != TEXT("none"))
-			{
-				FString Product;
-				TArray<FString> Near;
-				AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
-				if (!ResolveBuildRecipe(TEXT("Recipe_PowerLine_C"), RecipeClass, Product, Near)
-					|| !Recipes || !Recipes->IsRecipeAvailable(RecipeClass))
-				{
-					Result = TEXT("{\"error\":\"power line recipe unavailable\"}");
-					return;
-				}
-				Cost = McpInternal::MergeAmounts(UFGRecipe::GetIngredients(World, RecipeClass));
-				if (Cost.IsEmpty() || !Wallet.Resolve(World) || !Wallet.CanPay(Cost))
-				{
-					Result = TEXT("{\"error\":\"selected wallet cannot cover the power line cost\"}");
-					return;
-				}
-			}
-
 			// The native Connect path bypasses the build gun and its inventory charge.
 			TArray<FString> NearW;
 			UClass* WireCls = FindClassByPattern(AFGBuildableWire::StaticClass(), TEXT("PowerLine"), NearW);
@@ -2186,6 +2165,53 @@ namespace
 				Result = TEXT("{\"error\":\"wire class not found\"}");
 				return;
 			}
+
+			TArray<FItemAmount> Cost;
+			TSubclassOf<UFGRecipe> RecipeClass;
+			if (ChargeFrom != TEXT("none"))
+			{
+				FString Product;
+				TArray<FString> Near;
+				AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
+				if (!ResolveBuildRecipe(TEXT("Recipe_PowerLine_C"), RecipeClass, Product, Near)
+					|| !Recipes || !Recipes->IsRecipeAvailable(RecipeClass))
+				{
+					Result = TEXT("{\"error\":\"power line recipe unavailable\"}");
+					return;
+				}
+				const auto AType = static_cast<EPowerConnectionType>(McpInternal::ReflectByteField(CompA, TEXT("mPowerConnectionType")));
+				const auto BType = static_cast<EPowerConnectionType>(McpInternal::ReflectByteField(CompB, TEXT("mPowerConnectionType")));
+				if (CompA == CompB || CompA->GetOwner() == CompB->GetOwner()
+					|| CompA->GetNumFreeConnections() <= 0 || CompB->GetNumFreeConnections() <= 0
+					|| (AType != BType && AType != EPowerConnectionType::PCT_Any && BType != EPowerConnectionType::PCT_Any))
+				{
+					Result = TEXT("{\"error\":\"power sockets cannot accept this connection\"}");
+					return;
+				}
+				const bool bTowerA = AType == EPowerConnectionType::PCT_PowerTower;
+				const bool bTowerB = BType == EPowerConnectionType::PCT_PowerTower;
+				const double Length = FVector::Dist(CompA->GetComponentLocation(), CompB->GetComponentLocation());
+				UObject* WireDefaults = WireCls->GetDefaultObject();
+				const float MaxLength = ReflectFloatField(WireDefaults, bTowerA && bTowerB ? TEXT("mMaxPowerTowerLength") : TEXT("mMaxLength"));
+				if (MaxLength <= 0.0f || Length > MaxLength)
+				{
+					Result = TEXT("{\"error\":\"power line exceeds the native socket span limit\"}");
+					return;
+				}
+				Cost = McpInternal::MergeAmounts(UFGRecipe::GetIngredients(World, RecipeClass));
+				const float LengthPerCost = ReflectFloatField(WireDefaults, TEXT("mLengthPerCost"));
+				if (LengthPerCost > 0.0f)
+				{
+					const int32 Multiplier = FMath::Max(1, FMath::CeilToInt(Length / LengthPerCost));
+					for (FItemAmount& Line : Cost) Line.Amount *= Multiplier;
+				}
+				if (Cost.IsEmpty() || !Wallet.Resolve(World) || !Wallet.CanPay(Cost))
+				{
+					Result = TEXT("{\"error\":\"selected wallet cannot cover the power line cost\"}");
+					return;
+				}
+			}
+
 
 			if (ChargeFrom != TEXT("none") && !Wallet.Debit(Cost))
 			{
