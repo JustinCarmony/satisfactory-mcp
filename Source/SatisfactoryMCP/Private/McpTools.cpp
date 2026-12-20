@@ -3592,8 +3592,13 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"reset_power_fuse","description":"Reset the fuse on the circuit at the nearest power connector. Coordinates and search radius are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}}
 	)json";
+	static const TCHAR* ToolsJsonExploration = LR"json(
+	,{"name":"get_drop_pods","description":"List currently streamed crash-site drop pods around the player, nearest first, including open/loot state and item or power costs.","inputSchema":{"type":"object","properties":{"radius_m":{"type":"number"},"limit":{"type":"integer"}}}},
+	{"name":"open_drop_pod","description":"Open a loaded drop pod within 15 meters using its native cost. Optionally move the reward from its inventory to the player inventory. loot defaults to true.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"loot":{"type":"boolean"}},"required":["id"]}},
+	{"name":"choose_hard_drive_reward","description":"Reroll a researched Hard Drive or claim a schematic from its current offers. Read hard drive IDs and choices with get_mam_status. Supply exactly one of reroll=true or schematic.","inputSchema":{"type":"object","properties":{"hard_drive_id":{"type":"integer"},"reroll":{"type":"boolean"},"schematic":{"type":"string"}},"required":["hard_drive_id"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonExploration) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3820,6 +3825,12 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolSubmitSpaceElevator(Args);
 	}
+	if (ToolName == TEXT("get_drop_pods"))
+		return ToolGetDropPods(Args);
+	if (ToolName == TEXT("open_drop_pod"))
+		return ToolOpenDropPod(Args);
+	if (ToolName == TEXT("choose_hard_drive_reward"))
+		return ToolChooseHardDriveReward(Args);
 	if (ToolName == TEXT("get_mam_status"))
 	{
 		return ToolGetMamStatus(Args);

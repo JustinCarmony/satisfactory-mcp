@@ -66,3 +66,7 @@ FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetPipeStatus(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetWaterSites(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolGetDropPods(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolOpenDropPod(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolChooseHardDriveReward(const TSharedPtr<FJsonObject>& Args);
