@@ -72,3 +72,7 @@ FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetDepotStatus();
 FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolDronePortStatus(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolPairDronePorts(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolStockDronePort(const TSharedPtr<FJsonObject>& Args);

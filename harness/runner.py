@@ -1323,9 +1323,97 @@ def scenario_oil_refinery_packager_fuel_power(client: McpClient, ctx: dict[str, 
     return f"Crude Oil to Plastic and Heavy Oil Residue; unpackaged {cans} Fuel canisters; generated {output_mw:.0f} MW", evidence
 
 
+def scenario_drones_e2e(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 8})
+    recipe = next(row for row in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+                  if row["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
+    ensure_items(client, [{"item": "Cable", "count": 150}])
+    pos = ctx["player_pos"]
+    ports = []
+    for offset in (170, 300):
+        ox, oy, _ = find_clear_flat_origin(client, pos["x"] + offset, pos["y"] + 155)
+        ground = [ground_z(client, ox + dx, oy + dy) for dx in (0, 16, 32, 48) for dy in (0, 16, 32)]
+        oz = max(ground) + 2.5
+        client.call("teleport_player", {"x": ox - 12, "y": oy - 12, "z": oz + 10})
+        time.sleep(2)
+        build_platform(client, ox, oy, oz, 7, 5)
+        port = build_with_recipe_cost(client, "Drone Port", ox + 14, oy + 16, oz + 0.6)
+        ports.append(port)
+        pole = build_with_recipe_cost(client, "Power Pole Mk.3", ox + 33, oy + 16, oz + 0.6)
+        pole_pick = {**pole["at"], "z": pole["at"]["z"] + 10}
+        powered = [port]
+        for row in range(2):
+            for col in range(2):
+                ensure_items(client, recipe["ingredients"])
+                burner = build_with_recipe_cost(
+                    client, "Desc_GeneratorBiomass_Automated_C", ox + 36 + col * 10, oy + 5 + row * 22, oz + 0.6,
+                )
+                fueled = client.call("give_item", {
+                    "item": "Solid Biofuel", "count": 100,
+                    **{f"storage_{axis}": value for axis, value in burner["at"].items()},
+                })
+                assert fueled["target"] == burner["built"] and fueled["added"] == 100, fueled
+                powered.append(burner)
+        for machine in powered:
+            socket = machine_status_at(client, machine["at"], machine["built"])["powerSockets"][0]
+            result = client.call("wire", {
+                **{f"{axis}1": value for axis, value in pole_pick.items()},
+                **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 4, "r2": 1,
+            })
+            assert result["sameCircuit"] and result["b"]["class"] == machine["built"], result
+        fuse = client.call("reset_power_fuse", {**pole_pick, "radius_m": 4})
+        assert not fuse["isTripped"], fuse
+
+    source, dest = (port["at"] for port in ports)
+    source_info = client.call("get_drone_port", source)
+    dest_info = client.call("get_drone_port", dest)
+    assert source_info["id"] and dest_info["id"] and source_info["id"] != dest_info["id"], (source_info, dest_info)
+    assert not source_info["hasDrone"] and not dest_info["incoming"], (source_info, dest_info)
+    pad = source_info["pad"]
+    client.call("teleport_player", {"x": pad["x"] - 15, "y": pad["y"] - 15, "z": pad["z"] + 6})
+    time.sleep(2)
+    drone = build_with_recipe_cost(client, "Drone", **pad)
+    assert drone["built"] != ports[0]["built"] and client.call("get_drone_port", source)["hasDrone"], drone
+    paired = client.call("pair_drone_ports", {
+        **{f"from_{axis}": value for axis, value in source.items()},
+        **{f"to_{axis}": value for axis, value in dest.items()},
+    })
+    assert paired["destinationId"] == dest_info["id"], paired
+    for slot, item, amount in (("cargo", "Quickwire", 40), ("fuel", "Packaged Fuel", 20)):
+        ensure_items(client, [{"item": item, "count": amount}])
+        stock = client.call("stock_drone_port", {**source, "slot": slot, "item": item, "count": amount})
+        assert stock["moved"] == amount, stock
+
+    deadline = time.monotonic() + 210
+    in_flight = None
+    while True:
+        state = client.call("get_drone_port", source)
+        received = client.call("get_drone_port", dest)
+        if state["droneStatus"] in {"Takeoff", "En Route", "Docking"} and in_flight is None:
+            at = state["droneLocation"]
+            in_flight = client.save_capture("drone_in_flight", {
+                "mode": "perspective", "x": at["x"] - 25, "y": at["y"] - 30,
+                "z": at["z"] + 15, "yaw": 50, "pitch": -19,
+            })
+        supplied = inventory_item_count(state["fuel"], "Packaged Fuel")
+        arrived = inventory_item_count(received["incoming"], "Quickwire")
+        if arrived == 40 and supplied < 20 and in_flight:
+            break
+        assert time.monotonic() < deadline, (state, received)
+        time.sleep(1)
+
+    dock = received["pad"]
+    evidence = client.save_capture("drones_e2e", {
+        "mode": "perspective", "x": dock["x"] - 32, "y": dock["y"] - 36,
+        "z": dock["z"] + 21, "yaw": 48, "pitch": -22,
+    })
+    return f"Drone flew between paired powered ports and delivered {arrived} Quickwire; consumed {20 - supplied} fuel", f"{in_flight}, {evidence}"
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
+    "scenario_drones_e2e": scenario_drones_e2e,
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
     "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,

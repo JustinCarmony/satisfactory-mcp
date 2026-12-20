@@ -169,9 +169,9 @@ nodes:
     wave: 3
     proves: Build 2 Drone Ports, pair destination, supply fuel and cargo, and verify drone launches and delivers items.
     prerequisites: [resource_well_and_blender]
-    tools: [build]
+    tools: [build, wire, get_drone_port, pair_drone_ports, stock_drone_port]
     scenario: scenario_drones_e2e
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: nuclear_power
