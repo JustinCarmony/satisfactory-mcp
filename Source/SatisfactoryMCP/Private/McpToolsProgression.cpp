@@ -912,19 +912,11 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 			bLaunched = true;
 		}
 
-		if (bCompleteFinal && !McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false))
+		const bool bReachedLastPhase = PM->IsLastGamePhaseReached();
+		if (bCompleteFinal && bReachedLastPhase &&
+			!McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false))
 		{
-			TArray<FRemainingPhaseCost> RemAfterCheck;
-			PM->GetRemainingPhaseCosts(RemAfterCheck);
-			bool bAllPaid = true;
-			for (const FRemainingPhaseCost& RC : RemAfterCheck)
-			{
-				if (RC.RemainingCost > 0) { bAllPaid = false; break; }
-			}
-			if (PM->IsLastGamePhaseReached() || bAllPaid)
-			{
-				PM->SetGameIsCompleted(false);
-			}
+			PM->SetGameIsCompleted(false);
 		}
 
 		UFGGamePhase* CurAfter = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
@@ -943,7 +935,7 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("isReadyToUpgrade"), Elev->IsReadyToUpgrade());
 		Root->SetBoolField(TEXT("isFullyUpgraded"), Elev->IsFullyUpgraded());
 		Root->SetNumberField(TEXT("upgradeTimer"), Elev->GetSpaceElevatorUpgradeTimer());
-		Root->SetBoolField(TEXT("isLastPhaseReached"), PM->IsLastGamePhaseReached());
+		Root->SetBoolField(TEXT("isLastPhaseReached"), bReachedLastPhase);
 		Root->SetBoolField(TEXT("isGameCompleted"), McpInternal::ReflectBoolField(PM, TEXT("mIsGameCompleted"), false));
 		Root->SetArrayField(TEXT("remainingCosts"), McpProg::RemainingPhaseCostsToJson(RemAfter));
 		Result = McpInternal::FinishJson(Root);
