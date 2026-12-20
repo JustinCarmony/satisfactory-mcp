@@ -36,16 +36,25 @@ idle.
 
 | Tool | Arguments and behavior |
 |---|---|
-| `spawn_worker` | `name, x?, y?, z?, icon?`. Creates one of up to five workers. The default icon is `person`. Supply all three coordinates in meters at capsule-center height, or omit them to spawn on ground near the pioneer. Names are case-insensitive. |
-| `list_workers` | Returns positions, inventories, statuses, tasks, marker icon names, marker colors as `#RRGGBB`, and whether the mesh and map marker are active. |
+| `spawn_worker` | `name, x?, y?, z?, icon?`. Creates a worker if the current Project Assembly phase has room. The default icon is `person`. Supply all three coordinates in meters at capsule-center height, or omit them to spawn on ground near the pioneer. Names are case-insensitive. |
+| `list_workers` | Returns positions, inventories, statuses, tasks, marker icon names, marker colors as `#RRGGBB`, and whether the mesh and map marker are active. Also returns the zero-based Project Assembly `phase`, current `limit`, and `nextLimit`. |
 | `worker_move` | `worker, x?, y?, z?, mode?, action?`. Use `action: "start"` with all three coordinates, then `"status"` or `"cancel"` with just `worker`. Reports `state`, `travelSeconds`, and `runSpeedMps`. The default `walk` follows the ground in a straight line at the pioneer's configured sprint speed. `jump` relocates instantly to the exact capsule-center coordinates. |
 | `set_worker_status` | `worker, text?, icon?`. Supply text, icon, or both. Text is a single line of up to 80 characters. The active job supplies its own label until it ends. |
 | `despawn_worker` | `name, storage_x, storage_y, storage_z, storage_radius_m?`. Removes an idle worker after its entire inventory fits in the selected storage container. |
 
+Worker capacity is five at Project Assembly phase index 0 (Onboarding), then
+grows by two per unlocked phase. For example, Distribution Platform (index 1)
+allows seven workers and Construction Dock (index 2) allows nine. The limit
+uses the current index reported by `get_progression`. If capacity falls
+below the current headcount, existing workers stay and spawns are blocked.
+When the phase is unavailable, `list_workers` reports `phase: -1` and uses
+the starting limit.
+
 Worker map and compass icons accept `person`, `mining`, `build`, `logistics`,
 `gather`, `power`, and `scout`. Each worker keeps the color of its slot
-across reloads. Workers from older saves start with `person` and receive
-distinct colors.
+across reloads. The palette contains 19 distinct slot colors and repeats for
+higher slots. Workers from older saves start with `person` and receive
+slot colors.
 
 Walking stops at walls, steep ground, or gaps. It has no pathfinding, climbing,
 swimming, or door interaction. Use waypoints at capsule-center height or `mode: "jump"` for those

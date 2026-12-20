@@ -1,5 +1,6 @@
 #include "McpWorker.h"
 #include "McpToolsInternal.h"
+#include "McpWorkerCapacity.h"
 
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSingleNodeInstance.h"
@@ -14,13 +15,14 @@
 #include "EngineUtils.h"
 #include "FGActorRepresentationManager.h"
 #include "FGCharacterPlayer.h"
+#include "FGGamePhase.h"
+#include "FGGamePhaseManager.h"
 #include "FGInventoryComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 
 namespace
 {
-	constexpr int32 WorkerLimit = 5;
 	constexpr int32 WorkerSlots = 24;
 	constexpr float WorkerRadius = 36.0f;
 	constexpr float WorkerHalfHeight = 88.0f;
@@ -31,9 +33,34 @@ namespace
 
 	const FColor WorkerColors[] = {
 		FColor(74, 190, 255), FColor(255, 151, 57), FColor(93, 236, 142),
-		FColor(244, 104, 210), FColor(247, 229, 80)
+		FColor(244, 104, 210), FColor(247, 229, 80), FColor(255, 86, 91),
+		FColor(178, 144, 255), FColor(41, 232, 224), FColor(179, 218, 55),
+		FColor(255, 194, 209), FColor(107, 129, 255), FColor(222, 175, 133),
+		FColor(244, 244, 244), FColor(176, 89, 48), FColor(68, 176, 119),
+		FColor(198, 54, 160), FColor(72, 97, 156), FColor(163, 172, 191),
+		FColor(176, 159, 51)
 	};
-	static_assert(UE_ARRAY_COUNT(WorkerColors) == WorkerLimit);
+
+	struct FWorkerCapacity
+	{
+		explicit FWorkerCapacity(UWorld* World)
+		{
+			if (auto* Manager = AFGGamePhaseManager::Get(World))
+			{
+				// Match get_progression's current phase, rather than the delivery target.
+				if (auto* Phase = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(Manager, TEXT("mCurrentGamePhase"))))
+				{
+					PhaseIndex = Manager->GetGamePhaseIndexFromGamePhase(Phase);
+					PhaseName = McpInternal::ReflectTextField(Phase, TEXT("mDisplayName")).ToString();
+				}
+			}
+		}
+
+		int32 Limit() const { return McpWorkerCapacity::LimitForPhase(PhaseIndex); }
+
+		int32 PhaseIndex = INDEX_NONE;
+		FString PhaseName = TEXT("unavailable");
+	};
 
 	struct FWorkerIcon
 	{
@@ -317,14 +344,14 @@ void AMcpWorker::RefreshAppearance(AFGCharacterPlayer* Pioneer)
 
 void AMcpWorker::AssignMarkerSlots()
 {
-	if (MarkerSlot >= 0 && MarkerSlot < WorkerLimit) return;
+	if (MarkerSlot >= 0) return;
 
-	bool Used[WorkerLimit]{};
+	TSet<int32> Used;
 	TArray<AMcpWorker*> Unassigned;
 	for (TActorIterator<AMcpWorker> It(GetWorld()); It; ++It)
 	{
 		const int32 Slot = It->MarkerSlot;
-		if (Slot >= 0 && Slot < WorkerLimit) Used[Slot] = true;
+		if (Slot >= 0) Used.Add(Slot);
 		else if (!It->WorkerName.IsEmpty()) Unassigned.Add(*It);
 	}
 
@@ -336,15 +363,14 @@ void AMcpWorker::AssignMarkerSlots()
 	int32 Slot = 0;
 	for (auto* Worker : Unassigned)
 	{
-		while (Slot < WorkerLimit && Used[Slot]) ++Slot;
-		if (Slot == WorkerLimit) break;
+		while (Used.Contains(Slot)) ++Slot;
 		Worker->MarkerSlot = Slot++;
 	}
 }
 
 FColor AMcpWorker::GetMarkerColor() const
 {
-	return WorkerColors[FMath::Clamp(MarkerSlot, 0, WorkerLimit - 1)];
+	return WorkerColors[FMath::Max(MarkerSlot, 0) % UE_ARRAY_COUNT(WorkerColors)];
 }
 
 FLinearColor AMcpWorker::GetActorRepresentationColor()
@@ -585,9 +611,12 @@ FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args)
 		}
 		int32 Count = 0;
 		for (TActorIterator<AMcpWorker> It(World); It; ++It) ++Count;
-		if (Count >= WorkerLimit)
+		const FWorkerCapacity Capacity(World);
+		if (Count >= Capacity.Limit())
 		{
-			Result = WorkerError(TEXT("this save already has five workers"));
+			Result = WorkerError(FString::Printf(
+				TEXT("worker limit is %d in Project Assembly phase %d (%s); the next phase adds %d workers"),
+				Capacity.Limit(), Capacity.PhaseIndex, *Capacity.PhaseName, McpWorkerCapacity::WorkersPerPhase));
 			return;
 		}
 		FActorSpawnParameters Params;
@@ -634,7 +663,10 @@ FMcpToolResult ToolListWorkers()
 			Workers.Add(MakeShared<FJsonValueObject>(It->Describe()));
 		const auto Reply = MakeShared<FJsonObject>();
 		Reply->SetArrayField(TEXT("workers"), Workers);
-		Reply->SetNumberField(TEXT("limit"), WorkerLimit);
+		const FWorkerCapacity Capacity(World);
+		Reply->SetNumberField(TEXT("phase"), Capacity.PhaseIndex);
+		Reply->SetNumberField(TEXT("limit"), Capacity.Limit());
+		Reply->SetNumberField(TEXT("nextLimit"), Capacity.Limit() + McpWorkerCapacity::WorkersPerPhase);
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
