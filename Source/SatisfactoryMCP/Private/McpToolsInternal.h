@@ -10,13 +10,23 @@
 class UWorld;
 class UObject;
 class UFGItemDescriptor;
+class UFGRecipe;
 class AFGBuildableFactory;
+class AFGHologram;
+class AActor;
+class AFGWaterVolume;
+struct FHitResult;
 
 namespace McpInternal
 {
 	UWorld* GetGameWorld();
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec = 15.f);
 	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm);
+	bool ResolveBuildRecipe(const FString& Query, TSubclassOf<UFGRecipe>& Recipe, FString& Product, TArray<FString>& Near);
+	FHitResult MakePointHit(const FVector& Position, AActor* Actor, const FVector& Normal);
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun);
+	FString HoloDisqualifierText(AFGHologram* Hologram);
+	AFGWaterVolume* FindWaterVolume(UWorld* World, const FVector& At);
 
 	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field);
 	bool ReflectBoolField(UObject* Obj, const TCHAR* Field, bool DefaultVal = false);
@@ -53,3 +63,6 @@ FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args);
 
 FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolGetPipeStatus(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolGetWaterSites(const TSharedPtr<FJsonObject>& Args);
