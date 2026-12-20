@@ -313,13 +313,19 @@ class Scenario:
         self.bind()
         # This plant's root sits below the terrain beside the starter iron site.
         expected = {"x": -564.8201, "y": 2276.9000, "z": -38.6334}
-        self.call("teleport_player", {"x": -565, "y": 2278, "z": -37.25})
+        pioneer = {"x": -565, "y": 2278, "z": -37.25}
+        self.call("teleport_player", pioneer)
         survey = self.until(lambda: self.call("gather", {"kind": "survey"}),
                             lambda row: row.get("foliage"), timeout=15)
         target = survey["foliage"]
         check(distance(target, expected) < 0.05, target, expected)
 
         before = self.inventory()
+        self.call("teleport_player", {**pioneer, "y": 2288})
+        distant = self.call("gather", {"kind": "foliage", **target}, allow_error=True)
+        check(distant.get("error") and self.inventory() == before, distant)
+        self.call("teleport_player", pioneer)
+
         reply = self.call("gather", {"kind": "foliage", **target})
         check(reply.get("requested"), reply)
         after = self.until(self.inventory, lambda row: row != before, timeout=5)
@@ -328,9 +334,6 @@ class Scenario:
         remaining = self.call("gather", {"kind": "survey"}).get("foliage")
         check(remaining is None or distance(remaining, target) > 0.05, remaining)
 
-        self.call("teleport_player", {"x": -565, "y": 2288, "z": -37.25})
-        distant = self.call("gather", {"kind": "foliage", **target}, allow_error=True)
-        check(distant.get("error") and self.inventory() == after, distant)
         return {"target": target, "gained": dict(gained)}
 
     def wallet(self, fixture):
