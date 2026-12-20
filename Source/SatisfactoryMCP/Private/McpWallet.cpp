@@ -7,6 +7,8 @@
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
 #include "FGItemPickup_Spawnable.h"
+#include "FGSchematic.h"
+#include "FGSchematicManager.h"
 #include "GameFramework/PlayerController.h"
 #include "UObject/UnrealType.h"
 
@@ -82,7 +84,16 @@ namespace McpInternal
 			TArray<FItemAmount> Items;
 			Depot->GetAllItemsFromCentralStorage(Items);
 			const FArrayProperty* Containers = FindFProperty<FArrayProperty>(Depot->GetClass(), TEXT("mCentralStorages"));
-			return !Items.IsEmpty() || (Containers && FScriptArrayHelper_InContainer(Containers, Depot).Num() > 0);
+			if (!Items.IsEmpty() || (Containers && FScriptArrayHelper_InContainer(Containers, Depot).Num() > 0))
+				return true;
+			AFGSchematicManager* Schematics = AFGSchematicManager::Get(World);
+			if (!Schematics) return false;
+			TArray<TSubclassOf<UFGSchematic>> Purchased;
+			Schematics->GetPurchasedSchematicsOfTypes({ESchematicType::EST_MAM}, Purchased);
+			return Purchased.ContainsByPredicate([](TSubclassOf<UFGSchematic> Schematic)
+			{
+				return Schematic && Schematic->GetFName() == FName(TEXT("Research_Alien_CentralStorage_C"));
+			});
 		}
 		double Best = FMath::Square(RadiusCm);
 		for (TActorIterator<AFGBuildableStorage> It(World); It; ++It)
@@ -184,6 +195,7 @@ namespace McpInternal
 		}
 		return true;
 	}
+
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
 		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action)
 	{
@@ -200,5 +212,4 @@ namespace McpInternal
 			Field->SetObjectPropertyValue_InContainer(Player, Original);
 		});
 	}
-
 }

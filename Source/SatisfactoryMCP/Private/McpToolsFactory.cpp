@@ -7,6 +7,7 @@
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "UObject/UnrealType.h"
 
 namespace McpFactory
 {
@@ -36,6 +37,34 @@ namespace McpFactory
 		if (Slot == TEXT("fuel")) return TEXT("mFuelInventory");
 		if (Slot == TEXT("storage")) return TEXT("mStorageInventory");
 		return nullptr;
+	}
+
+	int32 MoveActualStacks(UFGInventoryComponent* Source, UFGInventoryComponent* Destination,
+		TSubclassOf<UFGItemDescriptor> Item, int32 Count)
+	{
+		if (Source == Destination) return 0;
+		const FArrayProperty* Stacks = FindFProperty<FArrayProperty>(Source->GetClass(), TEXT("mInventoryStacks"));
+		if (!Stacks) return 0;
+		const int32 Size = FScriptArrayHelper_InContainer(Stacks, Source).Num();
+		int32 Remaining = Source->GetNumItems(Item);
+		int32 Moved = 0;
+		for (int32 Index = 0; Index < Size && Moved < Count && Remaining > 0; ++Index)
+		{
+			FInventoryStack Stack;
+			if (!Source->GetStackFromIndex(Index, Stack) || Stack.Item.GetItemClass() != Item) continue;
+			Stack.NumItems = FMath::Min(Count - Moved, Stack.NumItems);
+			const int32 Added = Destination->AddStack(Stack, true);
+			if (Added <= 0) continue;
+			Source->RemoveFromIndex(Index, Added, Destination);
+
+			// World crates can destroy themselves immediately when emptied.
+			const int32 After = IsValid(Source) ? Source->GetNumItems(Item) : 0;
+			const int32 Removed = FMath::Clamp(Remaining - After, 0, Added);
+			if (Removed < Added) Destination->Remove(Item, Added - Removed);
+			Moved += Removed;
+			Remaining = After;
+		}
+		return Moved;
 	}
 }
 
@@ -80,9 +109,7 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 
 		UFGInventoryComponent* Source = bToMachine ? Player : Machine;
 		UFGInventoryComponent* Destination = bToMachine ? Machine : Player;
-		const int32 Available = FMath::Min(Count, Source->GetNumItems(Item));
-		const int32 Moved = Available > 0 ? Destination->AddStack(FInventoryStack(Available, Item), true) : 0;
-		if (Moved > 0) Source->Remove(Item, Moved);
+		const int32 Moved = McpFactory::MoveActualStacks(Source, Destination, Item, Count);
 
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("machine"), Factory->GetClass()->GetName());
@@ -215,21 +242,8 @@ FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 
-		// Move actual stacks so stateful equipment keeps its item state.
-		int32 Moved = 0;
 		const int32 Before = Source->GetNumItems(Item);
-		for (int32 Index = 0; Index < Source->GetSizeLinear() && Moved < Count; ++Index)
-		{
-			FInventoryStack Stack;
-			if (!Source->GetStackFromIndex(Index, Stack) || Stack.Item.GetItemClass() != Item) continue;
-			Stack.NumItems = FMath::Min(Count - Moved, Stack.NumItems);
-			const int32 Added = Destination->AddStack(Stack, true);
-			if (Added <= 0) continue;
-			Source->RemoveFromIndex(Index, Added, Destination);
-			Moved += Added;
-			// Emptying a world crate can immediately destroy its actor.
-			if (!IsValid(Source) || Moved == Before) break;
-		}
+		const int32 Moved = McpFactory::MoveActualStacks(Source, Destination, Item, Count);
 		const auto Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("item"), McpInternal::ItemName(Item));
 		Reply->SetNumberField(TEXT("moved"), Moved);
