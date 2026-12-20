@@ -1323,9 +1323,178 @@ def scenario_oil_refinery_packager_fuel_power(client: McpClient, ctx: dict[str, 
     return f"Crude Oil to Plastic and Heavy Oil Residue; unpackaged {cans} Fuel canisters; generated {output_mw:.0f} MW", evidence
 
 
+def fluid_ports(client: McpClient, actor: dict[str, Any], direction: str) -> list[dict[str, Any]]:
+    area = {f"near_{axis}": value for axis, value in actor["at"].items()}
+    nearby = client.call("get_pipe_status", {**area, "radius_m": 2})["buildables"]
+    row = next(entry for entry in nearby if entry["class"] == actor["built"])
+    return [port for port in row["ports"] if port["type"] == direction]
+
+
+def connect_to_pole(client: McpClient, pole: dict[str, Any], actor: dict[str, Any]) -> None:
+    socket = machine_status_at(client, actor["at"], actor["built"])["powerSockets"][0]
+    start = {**pole["at"], "z": pole["at"]["z"] + 10}
+    result = client.call("wire", {
+        **{f"{axis}1": value for axis, value in start.items()},
+        **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 5, "r2": 1,
+    })
+    assert result.get("sameCircuit") and result["b"]["class"] == actor["built"], result
+
+
+def scenario_nuclear_power(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 8})
+    assert client.call("unlock_schematic", {"schematic": "Research_PowerSlugs_2_C"})["purchased"]
+    x, y = -1258.8, 2286.6
+    site = client.call("get_water_sites", {"near_x": x, "near_y": y, "near_z": -31.1, "limit": 1})["sites"][0]
+    assert site["distance_m"] < 2, site
+    ox, oy, oz = -1244.0, 2228.0, -15.5
+    client.call("teleport_player", {"x": ox + 10, "y": oy + 3, "z": oz + 10})
+    time.sleep(2)
+    water = build_with_recipe_cost(client, "Water Extractor", site["x"], site["y"], site["z"])
+    build_platform(client, ox, oy, oz, 9, 7)
+    plant = build_with_recipe_cost(client, "Nuclear Power Plant", ox + 27, oy + 28, oz + 0.6)
+    pole = build_with_recipe_cost(client, "Power Pole Mk.3", ox + 50, oy + 8, oz + 0.6)
+    ensure_items(client, [{"item": "Cable", "count": 150}, {"item": "Copper Sheet", "count": 140}])
+
+    supply, demand = fluid_ports(client, water, "out")[0], fluid_ports(client, plant, "in")[0]
+    pipe_between(client, supply, demand)
+    location = {axis: (supply[axis] + demand[axis]) / 2 for axis in ("x", "y", "z")}
+    pump = build_with_recipe_cost(client, "Pipeline Pump Mk.1", **location)
+    assert any(port["connected"] for port in fluid_ports(client, pump, "out")), pump
+
+    solid = machine_status_at(client, plant["at"], plant["built"])["connections"]
+    load = next(port for port in solid if port["dir"] == "in")
+    waste = next(port for port in solid if port["dir"] == "out")
+    feeder = build_with_recipe_cost(client, "Storage Container", load["cx"], load["cy"] - 16, oz + 0.6)
+    receiver = build_with_recipe_cost(client, "Storage Container", waste["cx"], waste["cy"] + 16, oz + 0.6)
+    belt_from_container(client, feeder, plant)
+    belt_from_container(client, plant, receiver)
+
+    recipe = next(row for row in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+                  if row["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
+    burners = []
+    for dx, dy in ((43, 8), (55, 8), (43, 20), (55, 20)):
+        ensure_items(client, recipe["ingredients"])
+        burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + dx, oy + dy, oz + 0.6)
+        filled = client.call("give_item", {"item": "Solid Biofuel", "count": 100, **{
+            f"storage_{axis}": value for axis, value in burner["at"].items()
+        }})
+        assert filled["target"] == burner["built"] and filled["added"] == 100, filled
+        burners.append(burner)
+    for machine in [*burners, water, pump, plant]:
+        connect_to_pole(client, pole, machine)
+
+    ensure_items(client, [{"item": "Power Shard", "count": 3}])
+    moved = client.call("transfer_machine_item", {**water["at"], "slot": "potential", "item": "Power Shard", "count": 3})
+    assert moved["moved"] == 3, moved
+    clock = client.call("configure_machine", {**water["at"], "clock_percent": 250})
+    assert clock["pendingClockPercent"] == 250, clock
+    filled = client.call("give_item", {"item": "Uranium Fuel Rod", "count": 3, **{
+        f"storage_{axis}": value for axis, value in feeder["at"].items()
+    }})
+    assert filled["target"] == feeder["built"] and filled["added"] == 3, filled
+    pole_pick = {**pole["at"], "z": pole["at"]["z"] + 10}
+    assert not client.call("reset_power_fuse", {**pole_pick, "radius_m": 5})["isTripped"]
+    client.call("teleport_player", {"x": ox + 90, "y": oy - 55, "z": oz + 8})
+
+    deadline = time.monotonic() + 420
+    area = {f"near_{axis}": value for axis, value in receiver["at"].items()}
+    while True:
+        power = client.call("power_check", {"near_x": plant["at"]["x"], "near_y": plant["at"]["y"], "radius_m": 4})
+        watts = next(row["activeProduction"] for row in power["generators"] if row["class"] == plant["built"])
+        storages = client.call("list_storages", {**area, "radius_m": 2, "include_empty": True})["storages"]
+        waste_count = sum(inventory_item_count(storage["items"], "Uranium Waste") for storage in storages)
+        if watts >= 2500 and waste_count > 0:
+            break
+        assert time.monotonic() < deadline, (watts, storages, fluid_ports(client, plant, "in"))
+        time.sleep(3)
+    assert fluid_ports(client, plant, "in")[0]["fluid"] == "Water"
+    ctx["nuclear_power_pole"] = pole
+    evidence = client.save_capture("nuclear_power", {
+        "mode": "perspective", "x": ox + 72, "y": oy - 42, "z": oz + 46, "yaw": 127, "pitch": -24,
+    })
+    return f"{watts:.0f} MW generated and {waste_count} Uranium Waste delivered to storage", evidence
+
+
+def scenario_tier9_quantum_and_portals(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    tier = client.call("list_schematics", {"type": "milestone", "tier": 9})["schematics"]
+    assert tier and all(item["purchased"] for item in tier), tier
+    tree = client.call("get_mam_status", {"tree": "Alien Technology"})["trees"][0]
+    augmentation = next(node for node in tree["nodes"] if node["name"] == "Alien Power Augmenter")
+    assert client.call("unlock_schematic", {"schematic": augmentation["schematicClass"]})["purchased"]
+
+    nuclear = ctx["nuclear_power_pole"]
+    start = nuclear["at"]
+    ox, oy, oz = start["x"] + 75, start["y"] + 48, start["z"] - 0.5
+    client.call("teleport_player", {"x": ox - 14, "y": oy - 14, "z": oz + 12})
+    time.sleep(2)
+    build_platform(client, ox, oy, oz, 12, 8)
+
+    def place(name: str, x: int, y: int, yaw: int = 0) -> dict[str, Any]:
+        return build_with_recipe_cost(client, name, ox + x, oy + y, oz + 0.6, yaw=yaw, flat_z=oz + 0.51)
+
+    pole = place("Power Pole Mk.3", 5, 8)
+    endpoints = [{**item["at"], "z": item["at"]["z"] + 10} for item in (nuclear, pole)]
+    ensure_items(client, [{"item": "Cable", "count": 100}, {"item": "Copper Sheet", "count": 120}])
+    joined = client.call("wire", {**{f"{key}{index}": value for index, at in enumerate(endpoints, 1)
+                     for key, value in at.items()}, "r1": 4, "r2": 4})
+    assert joined["sameCircuit"], joined
+
+    accelerator = place("Particle Accelerator", 25, 19)
+    converter = place("Converter", 9, 44)
+    encoder = place("Quantum Encoder", 30, 44)
+    augmenter = place("Alien Power Augmenter", 64, 40)
+    main = place("Main Portal", 48, 12)
+    satellite = place("Satellite Portal", 74, 12)
+    for actor in (accelerator, converter, encoder, augmenter, main, satellite):
+        connect_to_pole(client, pole, actor)
+    assert not client.call("reset_power_fuse", {**endpoints[1], "radius_m": 4})["isTripped"]
+
+    for actor, product, recipe_id in (
+        (accelerator, "Nuclear Pasta", "Recipe_SpaceElevatorPart_9_C"),
+        (converter, "Excited Photonic Matter", "Recipe_QuantumEnergy_C"),
+        (encoder, "Neural-Quantum Processor", "Recipe_TemporalProcessor_C"),
+    ):
+        selected = client.call("set_recipe", {**actor["at"], "recipe": recipe_id})
+        assert selected["recipe"] == recipe_id, selected
+        recipe = next(row for row in client.call("list_recipes", {"item": product})["items"] if row["recipe"] == recipe_id)
+        for item in recipe["ingredients"]:
+            if item["item"] == "Excited Photonic Matter":
+                continue
+            ensure_items(client, [item])
+            transfer = client.call("transfer_machine_item", {**actor["at"], "slot": "input", **item})
+            assert transfer["moved"] == item["count"], transfer
+
+    pipe_between(client, fluid_ports(client, converter, "out")[0], fluid_ports(client, encoder, "in")[0])
+    pair = client.call("link_portals", {**{f"main_{k}": v for k, v in main["at"].items()},
+                                      **{f"satellite_{k}": v for k, v in satellite["at"].items()}})
+    assert pair["linked"], pair
+    repeated = client.call("link_portals", {**{f"main_{k}": v for k, v in main["at"].items()},
+                                          **{f"satellite_{k}": v for k, v in satellite["at"].items()}})
+    assert repeated["alreadyLinked"] and repeated["linked"], repeated
+    deadline = time.monotonic() + 200
+    while True:
+        pasta = machine_status_at(client, accelerator["at"], accelerator["built"])
+        quantum = machine_status_at(client, encoder["at"], encoder["built"])
+        boost = client.call("power_check", {"near_x": augmenter["at"]["x"], "near_y": augmenter["at"]["y"], "radius_m": 5})
+        production = [row for row in boost["generators"] if row["class"] == augmenter["built"]]
+        if (inventory_item_count(pasta["outputInventory"], "Nuclear Pasta") > 0
+                and inventory_item_count(quantum["outputInventory"], "Neural-Quantum Processor") > 0
+                and any(row["activeProduction"] > 0 for row in production)):
+            break
+        assert time.monotonic() < deadline, (pasta, quantum, boost)
+        time.sleep(3)
+    assert fluid_ports(client, encoder, "in")[0]["fluid"] == "Excited Photonic Matter"
+    evidence = client.save_capture("tier9_quantum_and_portals", {
+        "mode": "perspective", "x": ox - 22, "y": oy - 30, "z": oz + 44, "yaw": 41, "pitch": -23,
+    })
+    return "Produced Nuclear Pasta and Neural-Quantum Processor; verified the active Augmenter and reciprocal portal link", evidence
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
+    "scenario_nuclear_power": scenario_nuclear_power,
+    "scenario_tier9_quantum_and_portals": scenario_tier9_quantum_and_portals,
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
     "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,

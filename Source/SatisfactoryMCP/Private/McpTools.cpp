@@ -3599,13 +3599,19 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
 	)json";
+	static const TCHAR* ToolsJsonQuantum = LR"json(
+	,{"name":"link_portals","description":"Link the powered Main and Satellite Portal at the supplied coordinates using the game's normal pairing rules. Existing links to other portals are preserved.","inputSchema":{"type":"object","properties":{"main_x":{"type":"number"},"main_y":{"type":"number"},"main_z":{"type":"number"},"satellite_x":{"type":"number"},"satellite_y":{"type":"number"},"satellite_z":{"type":"number"}},"required":["main_x","main_y","main_z","satellite_x","satellite_y","satellite_z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonQuantum) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
+
+	if (ToolName == TEXT("link_portals"))
+		return ToolLinkPortals(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{
