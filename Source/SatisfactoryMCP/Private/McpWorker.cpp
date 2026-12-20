@@ -218,7 +218,7 @@ bool AMcpWorker::AddAsRepresentation()
 {
 	ResolveMarkerTexture();
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
-	if (!Manager || !MarkerTexture || WorkerName.IsEmpty()) return false;
+	if (!Manager || !MarkerTexture || !MarkerMaterial || WorkerName.IsEmpty()) return false;
 	bMarker = Manager->FindActorRepresentation(this) != nullptr
 		|| Manager->CreateAndAddNewRepresentation(this, false, UMcpWorkerRepresentation::StaticClass()) != nullptr;
 	return bMarker;
@@ -240,6 +240,18 @@ bool AMcpWorker::RemoveAsRepresentation()
 void AMcpWorker::RefreshAppearance(AFGCharacterPlayer* Pioneer)
 {
 	if (!Pioneer) return;
+	if (!MarkerMaterial)
+	{
+		MarkerMaterial = Pioneer->GetActorRepresentationCompassMaterial();
+		if (!MarkerMaterial)
+		{
+			if (auto* Manager = AFGActorRepresentationManager::Get(GetWorld()))
+			{
+				if (auto* Representation = Manager->FindActorRepresentation(Pioneer))
+					MarkerMaterial = Representation->GetRepresentationCompassMaterial();
+			}
+		}
+	}
 	if (!Mesh->GetSkeletalMeshAsset())
 	{
 		USkeletalMeshComponent* Source = Pioneer->GetMesh3P();
@@ -421,6 +433,7 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 		auto Marker = McpInternal::WorkerPosition(Representation->GetActorLocation());
 		Marker->SetStringField(TEXT("name"), Representation->GetRepresentationText().ToString());
 		Marker->SetStringField(TEXT("icon"), GetNameSafe(Representation->GetRepresentationTexture()));
+		Marker->SetStringField(TEXT("compassMaterial"), GetNameSafe(Representation->GetRepresentationCompassMaterial()));
 		Marker->SetBoolField(TEXT("shownOnMap"), Representation->GetShouldShowOnMap());
 		Marker->SetBoolField(TEXT("shownInCompass"), Representation->GetShouldShowInCompass());
 		Reply->SetObjectField(TEXT("marker"), Marker);

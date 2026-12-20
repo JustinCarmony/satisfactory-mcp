@@ -23,6 +23,7 @@ class WorkerScenario(Scenario):
             row["hasPioneerMesh"] and row["hasPioneerHelmet"] and row["pioneerAnimation"] != "None"
             and row["hasMapMarker"] and row["marker"]["shownInCompass"]
             and row["marker"]["name"] == name and row["marker"]["icon"] not in ("", "None")
+            and row["marker"]["compassMaterial"] not in ("", "None")
             and distance(row, row["marker"]) < 0.10
             for name, row in rows.items()
         )

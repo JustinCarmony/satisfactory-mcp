@@ -72,7 +72,7 @@ public:
 	virtual FVector GetRealActorLocation() override { return GetActorLocation(); }
 	virtual FRotator GetRealActorRotation() override { return GetActorRotation(); }
 	virtual UTexture2D* GetActorRepresentationTexture() override { return MarkerTexture; }
-	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override { return nullptr; }
+	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override { return MarkerMaterial; }
 	virtual FText GetActorRepresentationText() override { return FText::FromString(WorkerName); }
 	virtual FLinearColor GetActorRepresentationColor() override { return FLinearColor(0.1f, 0.8f, 1.0f); }
 	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Default; }
@@ -104,6 +104,8 @@ private:
 	TObjectPtr<UFGInventoryComponent> Items;
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> MarkerTexture;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> MarkerMaterial;
 
 	UPROPERTY(SaveGame)
 	FString WorkerName;
