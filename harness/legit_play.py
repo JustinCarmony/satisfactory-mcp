@@ -134,7 +134,12 @@ class Scenario:
         for node in nodes[:10]:
             for offset in ((1.5, 0), (-1.5, 0), (0, 1.5), (0, -1.5), (0, 0)):
                 try:
-                    self.teleport({**xyz(node), "x": node["x"] + offset[0], "y": node["y"] + offset[1]})
+                    point = {**xyz(node), "x": node["x"] + offset[0], "y": node["y"] + offset[1]}
+                    if ore == "Limestone":
+                        ground = self.call("get_ground_z", {"x": point["x"], "y": point["y"]}).get("groundZ_m")
+                        if ground is not None and abs(ground - node["z"]) < 4:
+                            point["z"] = ground
+                    self.teleport(point, height=1.0 if ore == "Limestone" else 1.2)
                     before = self.inventory()[ore]
                     while before < needed:
                         amount = {"Impure": 1, "Normal": 2, "Pure": 3}[node["purity"]]
