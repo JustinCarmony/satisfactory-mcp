@@ -274,5 +274,187 @@ class AttemptMutationLogTest(unittest.TestCase):
             run.attempt, run.attempt_file = {"id": "abc", "node": "iron_viaduct_plates"}, attempt_file
             run.mutate("configure_machine", {"x": 1, "standby": True})
             self.assertEqual(campaign.read_json(attempt_file)["mutations"], [
-                {"tool": "configure_machine", "args": {"x": 1, "standby": True}},
+                {"tool": "configure_machine", "args": {"x": 1, "standby": True},
+                 "result": client_class.return_value.call.return_value},
             ])
+
+
+def actor(x, built="Build_StorageContainerMk1_C"):
+    return {"at": campaign.point(x, 0.0, -36.5), "built": built}
+
+
+PART_ASSEMBLY_COST = {"Cable": 200, "Iron Rod": 200, "Screws": 500, "Iron Plate": 300}
+PART_ASSEMBLY_LOG = {
+    "iron_viaduct_plates": {"buffer": actor(1.0)},
+    "iron_viaduct_rods": {"buffer": actor(2.0)},
+    "iron_viaduct": {"buffer": actor(3.0), "constructor": actor(4.0, "Build_ConstructorMk1_C")},
+    "copper_pavilion": {"cableBuffer": actor(5.0)},
+}
+
+
+def cost_rows(costs):
+    return [{"item": item, "count": count} for item, count in costs.items()]
+
+
+class PartAssemblyLaunchTest(unittest.TestCase):
+    """A launched milestone reports its full native cost as remaining; that is not a failed payment."""
+
+    def run_payment(self, paid, after):
+        run = campaign.FactoryRun.__new__(campaign.FactoryRun)
+        run.log = PART_ASSEMBLY_LOG
+        run.mutate = Mock(side_effect=lambda tool, args: (
+            {"isActive": True} if tool == "select_milestone" else paid))
+        run.viewport = Mock(return_value="screenshots/part_assembly.jpg")
+        run.save = Mock(return_value="factory_first_part_assembly")
+        run.client = Mock()
+        with (patch.object(campaign, "part_assembly_plan", return_value=(PART_ASSEMBLY_COST, [])),
+              patch.object(campaign, "inv_counts", side_effect=[dict(PART_ASSEMBLY_COST), after]),
+              patch.object(campaign, "part_assembly_schematic", return_value={"purchased": True})):
+            return run, run.part_assembly()
+
+    def launched(self, **changes):
+        return {
+            "ok": True, "class": campaign.PART_ASSEMBLY, "fromPlayerInventory": True, "isPaidOff": True,
+            "purchased": True, "launched": True, "shipAtTradingPost": False, "timeUntilShipReturn": 360.0,
+            "refundedItems": 0, "remainingCost": cost_rows(PART_ASSEMBLY_COST), **changes,
+        }
+
+    def test_full_post_launch_remaining_cost_passes_with_exact_debits(self):
+        run, outcome = self.run_payment(self.launched(), {})
+        self.assertEqual(outcome["costs"], PART_ASSEMBLY_COST)
+        self.assertEqual(outcome["freighterReturnSeconds"], 360.0)
+        run.save.assert_called_once_with("factory_first_part_assembly")
+
+    def test_refunds_or_a_docked_freighter_fail(self):
+        for changes in ({"refundedItems": 5}, {"shipAtTradingPost": True}, {"launched": False}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(campaign.McpError, "did not complete"):
+                self.run_payment(self.launched(**changes), {})
+
+    def test_inexact_debit_fails(self):
+        with self.assertRaisesRegex(campaign.McpError, "debits did not match"):
+            self.run_payment(self.launched(), {"Screws": 1})
+
+
+class PartAssemblyReconcileTest(unittest.TestCase):
+    """A held Part Assembly attempt that already launched is reconciled forward, never paid again."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.attempt_file = pathlib.Path(directory.name) / "attempt.json"
+        log = PART_ASSEMBLY_LOG
+
+        def take(source, item, count, slot="storage"):
+            return {"tool": "transfer_machine_item", "args": {
+                **source["at"], "radius_m": 1, "slot": slot, "item": item, "count": count, "to_machine": False,
+            }}
+        self.attempt = {
+            "id": "ef796c1a00000000", "node": "part_assembly", "worldId": 3,
+            "recoverySave": "factory_first_before_part_assembly_ef796c1a",
+            "mutations": [
+                {"tool": "save_game", "args": {"name": "factory_first_before_part_assembly_ef796c1a"}},
+                take(log["copper_pavilion"]["cableBuffer"], "Cable", 138),
+                take(log["iron_viaduct"]["constructor"], "Iron Rod", 94, "input"),
+                take(log["iron_viaduct_rods"]["buffer"], "Iron Rod", 106),
+                take(log["iron_viaduct"]["buffer"], "Screws", 500),
+                take(log["iron_viaduct_plates"]["buffer"], "Iron Plate", 298),
+                {"tool": "select_milestone", "args": {"schematic": campaign.PART_ASSEMBLY}},
+                {"tool": "submit_milestone", "args": {
+                    "schematic": campaign.PART_ASSEMBLY, "from_player_inventory": True, "launch": True}},
+            ],
+        }
+        campaign.write_json(self.attempt_file, self.attempt)
+        self.milestone = {
+            "class": campaign.PART_ASSEMBLY, "purchased": True, "isPaidOff": False,
+            "cost": cost_rows(PART_ASSEMBLY_COST), "remainingCost": cost_rows(PART_ASSEMBLY_COST),
+            "paidOffCost": [],
+        }
+        self.hub = {"activeSchematic": None, "isShipAtTradingPost": False}
+        self.inventory = {"Wire": 12}
+        self.run = Mock(log=log, world_id=3)
+        self.run.viewport.return_value = "screenshots/part_assembly.jpg"
+        self.run.save.return_value = "factory_first_part_assembly"
+        replies = {
+            "list_schematics": lambda: {"schematics": [self.milestone]},
+            "get_progression": lambda: {"hub": self.hub},
+        }
+        self.run.client.call.side_effect = lambda tool, *args: replies[tool]()
+
+    def reconcile(self, **options):
+        with patch.object(campaign, "inv_counts", side_effect=lambda client: self.inventory):
+            return campaign.reconcile_attempt(self.run, self.attempt, self.attempt_file, **options)
+
+    def assert_refused(self, message):
+        with self.assertRaisesRegex(campaign.McpError, message):
+            self.reconcile()
+        self.assertTrue(self.attempt_file.exists())
+        self.run.save.assert_not_called()
+        self.run.record.assert_not_called()
+        self.run.mutate.assert_not_called()
+
+    def test_launched_payment_is_recorded_without_paying_again(self):
+        outcome = self.reconcile()
+        self.assertEqual(outcome["costs"], PART_ASSEMBLY_COST)
+        self.assertEqual(outcome["withdrawals"], {
+            "storage": {"Cable": 138, "Iron Rod": 106, "Screws": 500, "Iron Plate": 298},
+            "screwConstructorInput": {"Iron Rod": 94},
+        })
+        self.assertTrue(outcome["reconciled"])
+        self.assertEqual(outcome["attemptId"], self.attempt["id"])
+        self.run.save.assert_called_once_with("factory_first_part_assembly")
+        self.run.record.assert_called_once_with("part_assembly", outcome)
+        self.run.mutate.assert_not_called()
+        self.assertEqual(self.run.attempt_file, self.attempt_file)
+        self.assertFalse(self.attempt_file.exists())
+        nodes = campaign.parse_capabilities(campaign.GRAPH)
+        receipts = {node["id"]: {"session": campaign.SESSION} for node in nodes if node["id"] != "part_assembly"}
+        receipts["part_assembly"] = {"session": campaign.SESSION, "attemptId": outcome["attemptId"]}
+        self.assertIsNone(campaign.campaign_status(nodes, receipts, self.attempt, False)["interruption"])
+
+    def test_check_only_changes_nothing(self):
+        evidence = self.reconcile(check_only=True)
+        self.assertEqual(evidence["reconciledFrom"], self.attempt["id"])
+        self.run.viewport.assert_not_called()
+        self.run.save.assert_not_called()
+        self.run.record.assert_not_called()
+        self.assertTrue(self.attempt_file.exists())
+
+    def test_unpurchased_milestone_points_to_the_recovery_save(self):
+        self.milestone["purchased"] = False
+        self.assert_refused("restore the recovery save")
+
+    def test_materials_back_in_inventory_leave_the_debit_unproven(self):
+        self.inventory = {"Screws": 3}
+        self.assert_refused("exact debit is unproven")
+
+    def test_selected_milestone_is_refused(self):
+        self.hub["activeSchematic"] = {"class": campaign.PART_ASSEMBLY}
+        self.assert_refused("still has Part Assembly selected")
+
+    def test_other_world_is_refused(self):
+        self.run.world_id = 4
+        self.assert_refused("world 4 is loaded")
+
+    def test_unexpected_mutation_logs_are_refused(self):
+        cases = {
+            "grant": lambda m: m.insert(1, {"tool": "give_item", "args": {"item": "Screws", "count": 500}}),
+            "no submit": lambda m: m.pop(),
+            "no launch": lambda m: m[-1]["args"].update(launch=False),
+            "foreign source": lambda m: m[1]["args"].update(x=99.0),
+            "deposit": lambda m: m[2]["args"].update(to_machine=True),
+            "after submit": lambda m: m.append({"tool": "build", "args": {}}),
+        }
+        original = campaign.json.loads(campaign.json.dumps(self.attempt))
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.attempt = campaign.json.loads(campaign.json.dumps(original))
+                change(self.attempt["mutations"])
+                self.assert_refused("not a Part Assembly payment|outside the recorded factory buffers")
+
+    def test_over_withdrawal_is_refused(self):
+        self.attempt["mutations"][4]["args"]["count"] = 501
+        self.assert_refused("do not fit the native Part Assembly cost")
+
+    def test_unreconcilable_nodes_are_refused(self):
+        self.attempt["node"] = "stocktake"
+        self.assert_refused("no forward reconciliation")
