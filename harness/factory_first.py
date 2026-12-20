@@ -666,14 +666,24 @@ def courtyard_rotor_batch_plan(run):
     return courtyard_batch_plan(run, batch["item"], batch["before"], batch["target"], batch["feed"])
 
 
-def courtyard_batch_allowance(feed, recipe):
-    """Seconds for one mixed Mk.1 belt to carry the whole feed, finish its last craft and deliver it.
+def courtyard_batch_allowance(feed, recipe, crafts):
+    """A conservative bound for one mixed Mk.1 belt to carry the whole feed, craft it and deliver it.
 
     One hopper feeds the Assembler over one belt, so the hopper may send every Screw before the first
-    Plate (live: 84 Screws went ahead of the Plates and the first output missed a 90 s window).
+    Plate (live: 84 Screws went ahead of the Plates and the first output missed a 90 s window). Then
+    every craft can run after the conveying, so the bound counts them all.
     """
     conveying = sum(feed.values()) / BELT_ITEMS_PER_SECOND
-    return math.ceil(conveying + COURTYARD_CYCLE_SECONDS[recipe] + COURTYARD_BATCH_TRANSIT_SECONDS)
+    crafting = crafts * COURTYARD_CYCLE_SECONDS[recipe]
+    return math.ceil(conveying + crafting + COURTYARD_BATCH_TRANSIT_SECONDS)
+
+
+def storage_items(run, store):
+    area = {f"near_{axis}": value for axis, value in store["at"].items()}
+    rows = run.client.call("list_storages", {**area, "radius_m": 2, "include_empty": True})["storages"]
+    if len(rows) != 1 or rows[0]["class"] != store["built"]:
+        raise McpError(f"The recorded storage is unavailable at {store['at']}")
+    return rows[0]["items"]
 
 
 def verify_courtyard_batch(run, courtyard, feed, item, target, recipe, timeout):
@@ -688,8 +698,8 @@ def verify_courtyard_batch(run, courtyard, feed, item, target, recipe, timeout):
         status = machine_status_at(run.client, machine["at"], machine["built"])
         if status["recipe"] != recipe:
             raise McpError(f"The Courtyard Assembler changed recipe during the batch: {status}")
-        left = {ingredient: storage_count(run, hopper, ingredient) for ingredient in feed}
-        drained = (not any(left.values()) and not status["isProducing"]
+        left = storage_items(run, hopper)
+        drained = (not left and not status["isProducing"]
                    and not status["inputInventory"] and not status["outputInventory"])
         if have == target and drained:
             return have
@@ -718,7 +728,7 @@ def load_courtyard_batch(run, plan, checkpoint, recipe=None):
         if reply["machine"] != hopper["built"] or reply["moved"] != count:
             raise McpError(f"The Courtyard hopper did not accept {count} {ingredient}: {reply}")
     recipe = recipe or COURTYARD_RECIPE
-    allowance = courtyard_batch_allowance(feed, recipe)
+    allowance = courtyard_batch_allowance(feed, recipe, target - before)
     output = verify_courtyard_batch(run, courtyard, feed, item, target, recipe, allowance)
     return {
         "summary": f"Loaded native Viaduct materials and verified the drained batch at {target} {item} in native storage",
@@ -1945,11 +1955,14 @@ def _courtyard_batch_hold(run, attempt):
             f"{[row.get('tool') for row in mutations]}"
         )
     saved = mutations[0].get("result") or {}
-    if saved.get("ok") is not True or saved.get("sessionName") != SESSION:
+    if (saved.get("ok") is not True or saved.get("sessionName") != SESSION
+            or saved.get("saveName") != attempt["recoverySave"]):
         raise McpError(f"The held recovery save has no successful native reply: {saved}")
     rows = mutations[1:]
     if batch.get("setRecipe"):
-        if (rows[0].get("result") or {}).get("recipeSet") is not True:
+        switched = rows[0].get("result") or {}
+        if (switched.get("recipeSet") is not True or switched.get("recipe") != batch["recipe"]
+                or switched.get("machine") != machine["built"]):
             raise McpError(f"The held recipe switch has no successful native reply: {rows[0]}")
         rows = rows[1:]
     for (item, count), taken, given in zip(batch["feed"].items(), rows[::2], rows[1::2]):
