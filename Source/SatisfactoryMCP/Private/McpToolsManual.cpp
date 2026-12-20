@@ -62,32 +62,35 @@ namespace
 			|| Hit.GetActor() == Target || (Hit.GetActor() && Hit.GetActor() == Target->GetAttachParentActor());
 	}
 
+	bool CanReachCollision(AFGCharacterPlayer* Player, AActor* Actor)
+	{
+		if (!IsValid(Player) || !IsValid(Actor)) return false;
+		const FVector From = Eyes(Player);
+		TArray<UPrimitiveComponent*> Components;
+		Actor->GetComponents(Components);
+		for (const UPrimitiveComponent* Component : Components)
+		{
+			FVector Surface;
+			if (Component->GetClosestPointOnCollision(From, Surface) > 0.0f && CanReach(Player, Actor, Surface))
+				return true;
+			FHitResult Hit;
+			const FCollisionQueryParams Trace(SCENE_QUERY_STAT(McpManualSurface), true, Player);
+			if (Component->LineTraceComponent(Hit, From, Component->Bounds.Origin, Trace)
+				&& CanReach(Player, Actor, Hit.ImpactPoint)) return true;
+		}
+		return false;
+	}
+
 	bool CanReachNode(AFGCharacterPlayer* Player, AFGResourceNode* Node)
 	{
 		if (!IsValid(Player) || !IsValid(Node)) return false;
 		const FVector Center = Node->GetActorLocation() + FVector(0, 0, 30.0);
 		if (CanReach(Player, Node, Center)) return true;
 
-		// Some placed nodes have a separate world mesh. Use its collision surface
-		// instead of checking only the buried origin of the resource actor.
+		// Some placed nodes have a separate world mesh over the buried actor origin.
 		const FSoftObjectProperty* MeshField = FindFProperty<FSoftObjectProperty>(Node->GetClass(), TEXT("mMeshActor"));
 		AActor* Mesh = MeshField ? Cast<AActor>(MeshField->GetPropertyValue_InContainer(Node).Get()) : nullptr;
-		if (Mesh && CanReach(Player, Mesh, Center)) return true;
-
-		const FVector From = Eyes(Player);
-		for (AActor* Owner : {static_cast<AActor*>(Node), Mesh})
-		{
-			if (!IsValid(Owner)) continue;
-			TArray<UPrimitiveComponent*> Components;
-			Owner->GetComponents(Components);
-			for (const UPrimitiveComponent* Component : Components)
-			{
-				FVector Surface;
-				if (Component->GetClosestPointOnCollision(From, Surface) > 0.0f && CanReach(Player, Owner, Surface))
-					return true;
-			}
-		}
-		return false;
+		return CanReach(Player, Mesh, Center) || CanReachCollision(Player, Node) || CanReachCollision(Player, Mesh);
 	}
 
 	template<typename T>
@@ -195,7 +198,7 @@ namespace
 		const double Now = World->GetTimeSeconds();
 		const bool bCanReach = Job.Kind == EManualJob::Mine
 			? CanReachNode(Player, Cast<AFGResourceNode>(Target))
-			: CanReach(Player, Target, Job.At);
+			: CanReach(Player, Target, Job.At) || CanReachCollision(Player, Target);
 		if (!bCanReach || IsPlayerBusy(Player, Bench))
 		{
 			Job.State = TEXT("waiting");
@@ -318,12 +321,13 @@ namespace
 				for (TActorIterator<AFGBuildable> It(World); It; ++It)
 				{
 					TArray<UFGWorkBench*> Benches;
-					It->GetComponents(Benches);
+					It->GetComponents(Benches, true);
 					for (UFGWorkBench* Bench : Benches)
 					{
 						const FVector Location = Bench->GetComponentLocation();
-						const double Distance = FVector::DistSquared(Location, At);
-						if (Distance > Best || !CanReach(Player, *It, Location)) continue;
+						const double Distance = FMath::Min(FVector::DistSquared(Location, At), FVector::DistSquared(It->GetActorLocation(), At));
+						AActor* Owner = Bench->GetOwner();
+						if (Distance > Best || (!CanReach(Player, Owner, Location) && !CanReachCollision(Player, Owner))) continue;
 						TArray<TSubclassOf<UFGRecipe>> Recipes;
 						Manager->GetAvailableRecipesForProducer(Bench->GetClass(), Recipes);
 						for (const auto Recipe : Recipes)
@@ -332,7 +336,7 @@ namespace
 							if (!Recipe->GetName().Equals(Query, ESearchCase::IgnoreCase)
 								&& !Default->GetDisplayName().ToString().Equals(Query, ESearchCase::IgnoreCase)) continue;
 							Best = Distance;
-							Next.Target = *It;
+							Next.Target = Owner;
 							Next.Bench = Bench;
 							Next.At = Location;
 							Next.Recipe = Recipe.Get();
@@ -478,6 +482,23 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 				Reply->SetObjectField(TEXT("startingPod"), Point(Pod->GetActorLocation()));
 			if (AFGItemPickup* Pickup = NearActor<AFGItemPickup>(World, From, McpInternal::ReflectFloatField(Player, TEXT("mUseDistance"))))
 				Reply->SetObjectField(TEXT("pickup"), Point(Pickup->GetActorLocation()));
+			TArray<TSharedPtr<FJsonValue>> Workbenches;
+			for (TActorIterator<AFGBuildable> It(World); It; ++It)
+			{
+				if (FVector::DistSquared(It->GetActorLocation(), From) > FMath::Square(1000.0)) continue;
+				TArray<UFGWorkBench*> Benches;
+				It->GetComponents(Benches, true);
+				for (const UFGWorkBench* Bench : Benches)
+				{
+					const FVector Location = Bench->GetComponentLocation();
+					auto Info = Point(Location);
+					Info->SetStringField(TEXT("producer"), Bench->GetClass()->GetName());
+					Info->SetBoolField(TEXT("reachable"),
+						CanReach(Player, Bench->GetOwner(), Location) || CanReachCollision(Player, Bench->GetOwner()));
+					Workbenches.Add(MakeShared<FJsonValueObject>(Info));
+				}
+			}
+			Reply->SetArrayField(TEXT("workbenches"), Workbenches);
 			AFGFoliageRemovalSubsystem* Foliage = AFGFoliageRemovalSubsystem::Get(World);
 			UHierarchicalInstancedStaticMeshComponent* Component = nullptr;
 			int32 Id = INDEX_NONE;
