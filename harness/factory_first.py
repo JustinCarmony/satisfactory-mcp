@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute verified opening steps in the Factory First session and write game receipts."""
+"""Advance the Factory First campaign and write checkpointed game receipts."""
 
 import argparse
 import base64
@@ -12,6 +12,7 @@ import pathlib
 import sys
 import tempfile
 import time
+import uuid
 from zoneinfo import ZoneInfo
 
 from runner import McpClient, McpError, ground_z, inv_counts, inventory_item_count, machine_status_at, parse_capabilities, topo_sort
@@ -19,6 +20,8 @@ from runner import McpClient, McpError, ground_z, inv_counts, inventory_item_cou
 SESSION = "MCP Factory First"
 CLEAN = "factory_first_clean"
 GRAPH = pathlib.Path(__file__).with_name("factory_first_capabilities.yaml")
+STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "satisfactory-factory-first"
+STARTER_NODES = {"landing", "site_survey", "starter_supply"}
 KIT = {
     "Iron Plate": 550, "Iron Rod": 400, "Wire": 400, "Cable": 120, "Concrete": 450,
     "Reinforced Iron Plate": 20, "Rotor": 4, "Portable Miner": 3, "Iron Ore": 20,
@@ -48,26 +51,73 @@ def write_json(path, data):
         temporary.unlink(missing_ok=True)
 
 
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def campaign_status(nodes, receipts, attempt, paused):
+    ordered = topo_sort(nodes, {node["id"] for node in nodes})
+    passed = {key for key, row in receipts.items() if row.get("session") == SESSION}
+    unresolved = attempt if attempt and receipts.get(attempt["node"], {}).get("attemptId") != attempt["id"] else None
+    remaining = [node for node in ordered if node["id"] not in passed]
+    ready = [node for node in remaining if set(node["prerequisites"]) <= passed]
+    implemented = [node["id"] for node in ready if node["status"] == "implemented" and node["id"] not in STARTER_NODES]
+    opening_missing = sorted(STARTER_NODES - passed)
+    return {
+        "verified": [node["id"] for node in ordered if node["id"] in passed],
+        "openingReceiptsMissing": opening_missing,
+        "ready": implemented,
+        "readyForImplementation": [node["id"] for node in ready if node["status"] == "planned"],
+        "waitingFor": {
+            node["id"]: [dep for dep in node["prerequisites"] if dep not in passed]
+            for node in remaining if node not in ready
+        },
+        "paused": paused,
+        "interruption": unresolved,
+        "next": implemented[0] if implemented and not (unresolved or paused or opening_missing) else None,
+        "complete": not remaining,
+    }
+
+
 class FactoryRun:
-    def __init__(self, journal_dir):
+    def __init__(self, journal_dir, *, unattended=False):
         self.client = McpClient()
         self.directory = journal_dir
         self.state_file = self.directory / "game-receipts.json"
-        self.log = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        self.log = read_json(self.state_file)
+        self.player_pose = None
+        self.unattended = unattended
         self.world_id = self.guard()["worldId"]
+        if unattended:
+            self.player_pose = self.idle_pose()
+            time.sleep(2)
+            self.check_takeover()
 
     def guard(self):
         info = self.client.call("get_game_info")
         if info.get("sessionName") != SESSION or not info.get("hasPawn") or info.get("inMainMenu"):
             raise McpError(f"Load the playable {SESSION} session first: {info}")
-        if info.get("worldId") != getattr(self, "world_id", info.get("worldId")):
+        if not info.get("worldId") or info["worldId"] != getattr(self, "world_id", info["worldId"]):
             raise McpError(f"The world changed during the run: {info}")
         return info
+
+    def idle_pose(self):
+        state = self.client.call("get_player_state", timeout=8)
+        if any(abs(speed) > 1 for speed in state["velocityCmPerSec"].values()):
+            raise McpError("The player is moving")
+        return state["positionMeters"], state["yawDegrees"]
+
+    def check_takeover(self):
+        if self.unattended and (STATE_DIR / "pause").exists():
+            raise McpError("The campaign is paused by the local pause file")
+        if self.player_pose is not None and self.idle_pose() != self.player_pose:
+            raise McpError("The player moved or turned during the run")
 
     def mutate(self, tool, args):
         if tool not in MUTATIONS:
             raise McpError(f"This operation is outside the Factory First build loop: {tool}")
         self.guard()
+        self.check_takeover()
         return self.client.call(tool, args)
 
     def phase_one_open(self):
@@ -77,6 +127,8 @@ class FactoryRun:
             raise McpError("External Biomass is limited to the opening supply and the period before Phase 1 launches")
 
     def supply_item(self, item, count, storage=None):
+        if self.unattended:
+            raise McpError("External inventory grants require a manual run")
         self.phase_one_open()
         args = {"item": item, "count": count}
         if storage:
@@ -101,6 +153,7 @@ class FactoryRun:
 
     def viewport(self, name):
         self.guard()
+        self.check_takeover()
         data, images, is_error = self.client.call_raw("screenshot", {
             "format": "jpeg", "quality": 84, "max_width": 1280,
         })
@@ -117,16 +170,18 @@ class FactoryRun:
             "worldId": self.world_id,
             **result,
         }
-        write_json(self.state_file, self.log)
         if result.get("screenshot") and result.get("save"):
+            photos = [result["screenshot"], *result.get("additionalScreenshots", [])]
             with (self.directory / "journal.md").open("a", encoding="utf-8") as journal:
                 stamp = self.log[node]["recordedAt"]
                 title = node.replace("_", " ").capitalize()
                 journal.write(
                     f"\n## {title} · {stamp}\n\n{result['summary']}. "
-                    f"Saved as `{result['save']}`.\n\n"
-                    f"![Live game viewport]({result['screenshot']})\n"
+                    f"Saved as `{result['save']}`.\n"
                 )
+                for photo in photos:
+                    journal.write(f"\n![Live game viewport]({photo})\n")
+        write_json(self.state_file, self.log)
         print(f"{node} PASS  {result.get('summary', '')}", flush=True)
 
     def record_attempt(self, node, error):
@@ -141,6 +196,33 @@ class FactoryRun:
             journal.write(f"The live check stopped with this result.\n\n```text\n{error}\n```\n")
             if viewport:
                 journal.write(f"\n![Live viewport at the interruption]({viewport})\n")
+
+    def stocktake(self):
+        quarry = self.log["concrete_quarry"]
+        copper = self.log["copper_pavilion"]
+        buffers = {
+            "Concrete": [quarry["buffer"]],
+            "Wire": [copper["wireBuffer"]],
+            "Cable": [copper["cableBuffer"]],
+            FUEL: self.log["starter_supply"]["fuelContainers"],
+        }
+        stored = {}
+        for item, containers in buffers.items():
+            stored[item] = sum(storage_count(self, store, item) for store in containers)
+        if min(stored["Concrete"], stored["Cable"], stored[FUEL]) <= 0:
+            raise McpError(f"The opening factories or starter fuel need attention: {stored}")
+        inventory = inv_counts(self.client)
+        return {
+            "summary": (
+                f"Counted {stored['Concrete']} machine-made Concrete, {stored['Cable']} Cable, "
+                f"{stored['Wire']} buffered Wire and {stored[FUEL]} reserve Biomass. "
+                f"The player holds {inventory.get('Wire', 0)} Wire for the Iron Viaduct"
+            ),
+            "stored": stored,
+            "inventory": inventory,
+            "save": self.save("factory_first_stocktake"),
+            "screenshot": self.viewport("13-opening-stocktake"),
+        }
 
     def landing(self):
         self.guard()
@@ -310,6 +392,14 @@ def wait_for_storage(run, store, item, minimum, timeout):
         time.sleep(2)
 
 
+def storage_count(run, store, item):
+    area = {f"near_{axis}": value for axis, value in store["at"].items()}
+    rows = run.client.call("list_storages", {**area, "radius_m": 2, "include_empty": True})["storages"]
+    if len(rows) != 1 or rows[0]["class"] != store["built"]:
+        raise McpError(f"The recorded {item} buffer is unavailable at {store['at']}")
+    return inventory_item_count(rows[0]["items"], item)
+
+
 
 def build_concrete_quarry(run):
     limestone = run.log["site_survey"]["resources"]["Limestone"][0]
@@ -424,43 +514,106 @@ def build_copper_pavilion(run):
 
 
 
+def run_step(run, node, attempt_file=None):
+    name = node["id"]
+    scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
+    if scenario is None:
+        raise McpError(f"The council or live verification has not prepared {name} yet")
+    attempt = {}
+    if attempt_file is not None:
+        attempt_id = uuid.uuid4().hex
+        attempt = {
+            "id": attempt_id,
+            "node": name,
+            "worldId": run.world_id,
+            "startedAt": datetime.now(ZoneInfo("America/Denver")).isoformat(timespec="seconds"),
+            "recoverySave": f"factory_first_before_{name}_{attempt_id[:8]}",
+        }
+        write_json(attempt_file, attempt)
+    try:
+        if attempt:
+            run.save(attempt["recoverySave"])
+        outcome = scenario()
+        if attempt:
+            if not outcome.get("screenshot") or not outcome.get("save"):
+                raise McpError("Scheduled steps must produce a save and a viewport screenshot")
+            run.guard()
+            run.check_takeover()
+            outcome["attemptId"] = attempt["id"]
+        run.record(name, outcome)
+    except Exception as error:
+        run.record_attempt(name, error)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--journal-dir", type=pathlib.Path, required=True)
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--node", action="append")
     operation.add_argument("--add-biomass", type=int)
+    operation.add_argument("--status", action="store_true", help="read the graph and private journal without contacting the game")
+    operation.add_argument("--next", action="store_true", help="run at most one verified-ready step, with unattended guards")
+    operation.add_argument("--acknowledge-interruption", metavar="NODE",
+                           help="release the hold after inspecting and recovering the named attempt")
     args = parser.parse_args()
+    nodes = parse_capabilities(GRAPH)
+    attempt_file = STATE_DIR / "attempt.json"
+    pause_file = STATE_DIR / "pause"
+    if args.status:
+        if not args.journal_dir.is_dir():
+            raise McpError(f"Journal directory is missing: {args.journal_dir}")
+        status = campaign_status(nodes, read_json(args.journal_dir / "game-receipts.json"),
+                                 read_json(attempt_file), pause_file.exists())
+        print(json.dumps(status, indent=2))
+        return
+
     args.journal_dir.mkdir(parents=True, exist_ok=True)
     (args.journal_dir / "screenshots").mkdir(exist_ok=True)
     lock_path = pathlib.Path(tempfile.gettempdir()) / f"satisfactory-factory-first-{os.getuid()}.lock"
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receipts = read_json(args.journal_dir / "game-receipts.json")
+        status = campaign_status(nodes, receipts, read_json(attempt_file), pause_file.exists())
+        interruption = status["interruption"]
+        if args.acknowledge_interruption is not None:
+            if not interruption or interruption["node"] != args.acknowledge_interruption:
+                raise McpError("The named step has no unresolved attempt in this journal")
+            attempt_file.unlink()
+            print(f"Released the inspected hold for {args.acknowledge_interruption}")
+            return
+        if interruption:
+            raise McpError(f"Inspect the unfinished attempt or find its saved receipt before continuing: {interruption}")
+        if args.next:
+            if status["paused"]:
+                raise McpError(f"Campaign paused by {pause_file}")
+            if status["openingReceiptsMissing"]:
+                raise McpError(f"Complete the opening steps manually: {status['openingReceiptsMissing']}")
+            if not status["next"]:
+                print(json.dumps(status, indent=2))
+                return
+            run = FactoryRun(args.journal_dir, unattended=True)
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            node = next(node for node in nodes if node["id"] == status["next"])
+            run_step(run, node, attempt_file)
+            return
+
         run = FactoryRun(args.journal_dir)
         if args.add_biomass is not None:
             run.add_biomass(args.add_biomass)
             return
-        nodes = parse_capabilities(GRAPH)
         known = {node["id"] for node in nodes}
         if set(args.node) - known:
             raise McpError(f"Unknown Factory First nodes: {sorted(set(args.node) - known)}")
         for node in topo_sort(nodes, set(args.node)):
             if node["id"] in run.log:
                 continue
-            scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
-            if scenario is None:
-                raise McpError(f"The council or live verification has not prepared {node['id']} yet")
-            try:
-                outcome = scenario()
-            except (McpError, OSError, AssertionError) as error:
-                run.record_attempt(node["id"], error)
-                raise
-            run.record(node["id"], outcome)
+            run_step(run, node)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (McpError, BlockingIOError) as exc:
+    except (McpError, OSError, ValueError) as exc:
         print(f"Factory First paused: {exc}", file=sys.stderr)
         raise SystemExit(1)

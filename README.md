@@ -65,6 +65,33 @@ Source/SatisfactoryMCP/
   Private/SatisfactoryMCPModule.cpp — starts the server at game startup
 ```
 
+## Factory First campaign
+
+`harness/factory_first_capabilities.yaml` tracks the production and
+progression dependencies. The Python harness uses a separate journal checkout
+for saves, verified receipts, and live viewport screenshots.
+
+```bash
+python3 harness/factory_first.py --journal-dir PATH --status
+python3 harness/factory_first.py --journal-dir PATH --next
+```
+
+`--status` reads the graph and journal offline. `--next` runs up to one
+implemented, dependency-ready step in the loaded `MCP Factory First` world.
+Use the same host and OS user for each run. The runner serializes game access,
+checks for changes to the active world and player pose, and saves a recovery
+checkpoint before each scheduled step. Stand still while a step runs and use
+the pause file or scheduler control before taking over. Pose checks detect
+movement or turns reported by the game.
+
+Publish the journal receipt before handing off to a new checkout. Until the
+receipt is present, the local attempt holds subsequent runs. If a run stops
+partway, `--status` identifies the attempt and recovery save. Inspect the
+journal and game, then reconcile or restore the campaign before releasing the
+hold with `--acknowledge-interruption NODE`. To pause unattended game changes,
+create `satisfactory-factory-first/pause` under `$XDG_STATE_HOME` or
+`~/.local/state`. Remove that file when ready to resume.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
