@@ -1,0 +1,89 @@
+# Factory First opening and first independent power supply, in dependency order.
+nodes:
+  - id: landing
+    wave: 1
+    prerequisites: []
+    scenario: landing
+    proves: The selected Grass Fields session is a new playable world with a separate clean save.
+    status: implemented
+    evidence: ""
+
+  - id: site_survey
+    wave: 1
+    prerequisites: [landing]
+    scenario: site_survey
+    proves: Record actual early resource nodes and grade around the landing, including one coal option.
+    status: implemented
+    evidence: ""
+
+  - id: starter_supply
+    wave: 1
+    prerequisites: [landing]
+    scenario: starter_supply
+    proves: Record the one-time building inventory and two containers holding 5000 Biomass.
+    status: implemented
+    evidence: ""
+
+  - id: hub_and_logistics
+    wave: 1
+    prerequisites: [starter_supply]
+    scenario: hub_and_logistics
+    proves: Build the HUB and pay for Base Building and Logistics from the starter inventory.
+    status: implemented
+    evidence: ""
+
+  - id: concrete_quarry
+    wave: 1
+    prerequisites: [site_survey, hub_and_logistics]
+    scenario: concrete_quarry
+    proves: A terraced quarry places machine-made Concrete into a storage buffer.
+    status: implemented
+    evidence: ""
+
+  - id: iron_viaduct
+    wave: 1
+    prerequisites: [concrete_quarry]
+    scenario: iron_viaduct
+    proves: A straight, layered iron line produces Iron Plates, Iron Rods, and Screws.
+    status: planned
+    evidence: ""
+
+  - id: copper_pavilion
+    wave: 1
+    prerequisites: [concrete_quarry]
+    scenario: copper_pavilion
+    proves: A courtyard routes copper around the perimeter and fills Wire and Cable buffers.
+    status: planned
+    evidence: ""
+
+  - id: part_assembly
+    wave: 1
+    prerequisites: [iron_viaduct, copper_pavilion]
+    scenario: part_assembly
+    proves: Pay Part Assembly with the outputs of the starter factories.
+    status: planned
+    evidence: ""
+
+  - id: smart_plating_courtyard
+    wave: 1
+    prerequisites: [part_assembly]
+    scenario: smart_plating_courtyard
+    proves: Two separate assembly wings deliver Rotors and Reinforced Iron Plate to the Smart Plating assembler.
+    status: planned
+    evidence: ""
+
+  - id: phase_one_launch
+    wave: 1
+    prerequisites: [smart_plating_courtyard]
+    scenario: phase_one_launch
+    proves: Verify the reserve for Coal Power, deliver 50 factory-made Smart Plating by belt, and launch.
+    status: planned
+    evidence: ""
+
+  - id: coal_transition
+    wave: 2
+    prerequisites: [phase_one_launch]
+    scenario: coal_transition
+    proves: The starter district runs with native coal power and consumes no additional Biomass.
+    status: planned
+    evidence: ""

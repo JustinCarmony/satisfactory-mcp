@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Execute verified opening steps in the Factory First session and write game receipts."""
+
+import argparse
+import base64
+from datetime import datetime
+import fcntl
+import json
+import math
+import pathlib
+import sys
+import tempfile
+import time
+from zoneinfo import ZoneInfo
+
+from runner import McpClient, McpError, ground_z, inv_counts, inventory_item_count, machine_status_at, parse_capabilities, topo_sort
+
+SESSION = "MCP Factory First"
+CLEAN = "factory_first_clean"
+GRAPH = pathlib.Path(__file__).with_name("factory_first_capabilities.yaml")
+KIT = {
+    "Iron Plate": 550, "Iron Rod": 400, "Wire": 400, "Cable": 120, "Concrete": 450,
+    "Reinforced Iron Plate": 20, "Rotor": 4, "Portable Miner": 3, "Iron Ore": 20,
+}
+FUEL = "Biomass"
+FUEL_PER_CONTAINER = 2500
+HUB = (-776.0, 2202.0)
+CACHE_SITES = ((-800.0, 2179.0), (-790.0, 2179.0))
+MUTATIONS = {
+    "build", "build_belt", "wire", "transfer_machine_item", "set_recipe", "reset_power_fuse",
+    "select_milestone", "submit_milestone", "save_game",
+}
+
+
+def point(x, y, z):
+    return {"x": x, "y": y, "z": z}
+
+
+def write_json(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as file:
+        json.dump(data, file, indent=2)
+        file.write("\n")
+        temporary = pathlib.Path(file.name)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class FactoryRun:
+    def __init__(self, journal_dir):
+        self.client = McpClient()
+        self.directory = journal_dir
+        self.state_file = self.directory / "game-receipts.json"
+        self.log = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        self.world_id = self.guard()["worldId"]
+
+    def guard(self):
+        info = self.client.call("get_game_info")
+        if info.get("sessionName") != SESSION or not info.get("hasPawn") or info.get("inMainMenu"):
+            raise McpError(f"Load the playable {SESSION} session first: {info}")
+        if info.get("worldId") != getattr(self, "world_id", info.get("worldId")):
+            raise McpError(f"The world changed during the run: {info}")
+        return info
+
+    def mutate(self, tool, args):
+        if tool not in MUTATIONS:
+            raise McpError(f"This operation is outside the Factory First build loop: {tool}")
+        self.guard()
+        return self.client.call(tool, args)
+
+    def phase_one_open(self):
+        self.guard()
+        phase = self.client.call("get_progression")["phase"]
+        if phase["currentIndex"] != 0 or phase["targetIndex"] != 1:
+            raise McpError("External Biomass is limited to the opening supply and the period before Phase 1 launches")
+
+    def supply_item(self, item, count, storage=None):
+        self.phase_one_open()
+        args = {"item": item, "count": count}
+        if storage:
+            args.update({f"storage_{axis}": value for axis, value in storage["at"].items()})
+        result = self.client.call("give_item", args)
+        if result["added"] != count or (storage and result["target"] != storage["built"]):
+            raise McpError(f"Could not place the full starter grant: {result}")
+
+    def place(self, name, x, y, z=None, **options):
+        if z is None:
+            z = ground_z(self.client, x, y) + 0.3
+        built = self.mutate("build", {"query": name, **point(x, y, z), **options})
+        if "built" not in built:
+            raise McpError(f"The game did not build {name}: {built}")
+        return built
+
+    def save(self, checkpoint):
+        result = self.mutate("save_game", {"name": checkpoint})
+        if not result["ok"] or result["sessionName"] != SESSION:
+            raise McpError(f"Could not save {checkpoint}: {result}")
+        return checkpoint
+
+    def viewport(self, name):
+        self.guard()
+        data, images, is_error = self.client.call_raw("screenshot", {
+            "format": "jpeg", "quality": 84, "max_width": 1280,
+        })
+        if is_error or not images or data.get("source") != "viewport":
+            raise McpError(f"The live viewport screenshot was unavailable: {data}")
+        relative = pathlib.Path("screenshots") / f"{name}.jpg"
+        (self.directory / relative).write_bytes(base64.b64decode(images[0]["data"]))
+        return relative.as_posix()
+
+    def record(self, node, result):
+        self.log[node] = {
+            "recordedAt": datetime.now(ZoneInfo("America/Denver")).isoformat(timespec="seconds"),
+            "session": SESSION,
+            "worldId": self.world_id,
+            **result,
+        }
+        write_json(self.state_file, self.log)
+        print(f"{node} PASS  {result.get('summary', '')}", flush=True)
+
+    def landing(self):
+        self.guard()
+        saves = self.client.call("list_saves", {"session": SESSION, "limit": 100})["saves"]
+        if not any(row["saveName"] == CLEAN and row["sessionName"] == SESSION for row in saves):
+            raise McpError(f"The clean baseline {CLEAN} is missing")
+        self.phase_one_open()
+        return {"summary": "Clean Grass Fields checkpoint verified", "save": CLEAN,
+                "startingInventory": inv_counts(self.client)}
+
+    def site_survey(self):
+        position = self.client.call("get_player_state")["positionMeters"]
+        nodes = {}
+        for item in ("Iron Ore", "Copper Ore", "Limestone", "Coal"):
+            result = self.client.call("get_resource_nodes", {"resource": item, "limit": 2000})
+            ranked = sorted(
+                (row for row in result["nodes"] if not row["isDeposit"]),
+                key=lambda row: math.hypot(row["x"] - position["x"], row["y"] - position["y"]),
+            )
+            if not ranked:
+                raise McpError(f"No {item} nodes were visible to the survey")
+            nodes[item] = ranked[:4]
+        return {"summary": "Located iron, copper, limestone and coal", "position": position, "resources": nodes}
+
+    def starter_supply(self):
+        self.phase_one_open()
+        starting = self.log["landing"]["startingInventory"]
+        if inv_counts(self.client) != starting:
+            raise McpError("Inventory differs from the clean checkpoint. Restore the clean save before retrying the initial grant.")
+        existing = self.client.call("list_buildables", {"limit": 1})["totalBuildables"]
+        if existing:
+            raise McpError(f"The opening supply must start with no existing buildables: {existing}")
+        additions = {item: max(0, amount - starting.get(item, 0)) for item, amount in KIT.items()}
+        for item, count in additions.items():
+            if count:
+                self.supply_item(item, count)
+        after = inv_counts(self.client)
+        if any(after.get(item, 0) < count for item, count in KIT.items()):
+            raise McpError(f"The target starter inventory is incomplete: {after}")
+        supply = []
+        for x, y in CACHE_SITES:
+            cache = self.place("Storage Container", x, y)
+            self.supply_item(FUEL, FUEL_PER_CONTAINER, cache)
+            supply.append(cache)
+
+        for cache in supply:
+            args = {f"near_{axis}": value for axis, value in cache["at"].items()}
+            rows = self.client.call("list_storages", {**args, "radius_m": 2, "include_empty": True})["storages"]
+            stored = sum(inventory_item_count(row["items"], FUEL) for row in rows)
+            if stored != FUEL_PER_CONTAINER:
+                raise McpError(f"Unexpected Biomass count at {cache['at']}: {stored}")
+        checkpoint = self.save("factory_first_supplied")
+        return {
+            "summary": "Starter inventory and two containers with 5,000 Biomass verified",
+            "save": checkpoint, "starterAdditions": additions, "biomass": 2 * FUEL_PER_CONTAINER,
+            "fuelContainers": supply, "screenshot": self.viewport("02-starter-supply"),
+        }
+
+    def hub_and_logistics(self):
+        hub = self.place("The HUB", *HUB)
+        for target in ("Schematic_1-1_C", "Schematic_1-2_C"):
+            deadline = time.monotonic() + 285
+            while not self.client.call("get_progression")["hub"]["isShipAtTradingPost"]:
+                if time.monotonic() >= deadline:
+                    raise McpError("The HUB freighter did not return in time")
+                time.sleep(4)
+            selected = self.mutate("select_milestone", {"schematic": target})
+            if not selected["isActive"]:
+                raise McpError(f"The HUB did not select {target}: {selected}")
+            paid = self.mutate("submit_milestone", {"schematic": target, "from_player_inventory": True, "launch": True})
+            if not paid["purchased"] or not paid["launched"]:
+                raise McpError(f"The freighter did not complete {target}: {paid}")
+        return {"summary": "Built the HUB and paid for Base Building and Logistics", "hub": hub,
+                "save": self.save("factory_first_logistics"), "screenshot": self.viewport("03-hub-and-logistics")}
+
+    def add_biomass(self, count):
+        self.phase_one_open()
+        if not self.log.get("starter_supply") or not 1 <= count <= 10000:
+            raise McpError("An initial supply receipt and a Biomass count from 1 to 10,000 are required")
+        remaining = count
+        receipts = []
+        for cache in self.log["starter_supply"]["fuelContainers"]:
+            args = {f"near_{axis}": value for axis, value in cache["at"].items()}
+            rows = self.client.call("list_storages", {**args, "radius_m": 2, "include_empty": True})["storages"]
+            if len(rows) != 1:
+                raise McpError(f"The original Biomass container moved or was replaced: {args}")
+            current = inventory_item_count(rows[0]["items"], FUEL)
+            movable = min(remaining, max(0, FUEL_PER_CONTAINER - current))
+            if movable:
+                self.supply_item(FUEL, movable, cache)
+                receipts.append({"storage": cache["at"], "added": movable})
+                remaining -= movable
+        if not receipts:
+            raise McpError("The recorded fuel containers have no reserved capacity")
+        name = datetime.now(ZoneInfo("America/Denver")).strftime("factory_first_biomass_%Y%m%d_%H%M%S_%f")
+        self.record(name, {"summary": f"Added {count - remaining} Biomass", "transfers": receipts, "save": self.save(name)})
+        if remaining:
+            print(f"{remaining} Biomass stayed outside the world because the reserved containers reached their limit")
+
+    def concrete_quarry(self):
+        return build_concrete_quarry(self)
+
+
+def build_concrete_quarry(run):
+    limestone = run.log["site_survey"]["resources"]["Limestone"][0]
+    miner = run.place(
+        "Miner Mk.1", limestone["x"], limestone["y"], limestone["z"],
+        allow_synthetic_node_placement=True,
+    )
+    miner_at = miner["at"]
+    status = machine_status_at(run.client, miner_at, miner["built"])
+    output = next(port for port in status["connections"] if port["dir"] == "out")
+    dx = output["cx"] - miner_at["x"]
+    dy = output["cy"] - miner_at["y"]
+    length = math.hypot(dx, dy)
+    if length < 1:
+        raise McpError(f"The limestone miner's outlet direction is unclear: {output}")
+    # Use the native outlet direction to lay out a compact loading apron beside the quarry.
+    if abs(dx) > abs(dy):
+        along_x, along_y = math.copysign(1, dx), 0
+    else:
+        along_x, along_y = 0, math.copysign(1, dy)
+    side_x, side_y = -along_y, along_x
+
+    def site(along, side):
+        return (
+            output["cx"] + along * along_x + side * side_x,
+            output["cy"] + along * along_y + side * side_y,
+        )
+
+    cells = [site(along, side) for along in (15, 23, 31, 39) for side in (0, 8)]
+    plane = max(ground_z(run.client, *cell) for cell in cells) + 1
+    for x, y in cells:
+        run.place("Foundation (1\u202fm)", x, y, plane, flat_z=plane, grid=8)
+    yaw = math.degrees(math.atan2(along_y, along_x)) - 90
+    quarry = run.place("Constructor", *site(21, 0), plane + 0.6, flat_z=plane + 0.51, yaw=yaw)
+    store = run.place("Storage Container", *site(37, 0), plane + 0.6, flat_z=plane + 0.51, yaw=yaw)
+    burner = run.place("Desc_GeneratorBiomass_Automated_C", *site(28, 8), plane + 0.6, flat_z=plane + 0.51)
+    pole = run.place("Power Pole Mk.1", *site(15, 7), plane + 0.6)
+    recipe = run.mutate("set_recipe", {**quarry["at"], "recipe": "Recipe_Concrete_C"})
+    if recipe["recipe"] != "Recipe_Concrete_C":
+        raise McpError(f"The quarry selected the wrong recipe: {recipe}")
+
+    for source, destination in ((miner, quarry), (quarry, store)):
+        from_status = machine_status_at(run.client, source["at"], source["built"])
+        to_status = machine_status_at(run.client, destination["at"], destination["built"])
+        start = next(port for port in from_status["connections"] if port["dir"] == "out")
+        end = next(port for port in to_status["connections"] if port["dir"] == "in")
+        belt = run.mutate("build_belt", {
+            **{f"from_{axis}": start[f"c{axis}"] for axis in ("x", "y", "z")},
+            **{f"to_{axis}": end[f"c{axis}"] for axis in ("x", "y", "z")},
+            "radius_m": 1, "query": "Conveyor Belt Mk.1",
+        })
+        if belt["from"]["class"] != source["built"] or belt["to"]["class"] != destination["built"]:
+            raise McpError(f"A quarry belt snapped to an unexpected machine: {belt}")
+    anchor = {**pole["at"], "z": pole["at"]["z"] + 5}
+    for machine in (miner, quarry, burner):
+        socket = machine_status_at(run.client, machine["at"], machine["built"])["powerSockets"][0]
+        wire = run.mutate("wire", {
+            **{f"{axis}1": value for axis, value in anchor.items()},
+            **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 5, "r2": 1,
+        })
+        if not wire["sameCircuit"] or wire["b"]["class"] != machine["built"]:
+            raise McpError(f"Quarry wiring did not reach the intended machine: {wire}")
+
+    cache = run.log["starter_supply"]["fuelContainers"][0]
+    take = run.mutate("transfer_machine_item", {
+        **cache["at"], "slot": "storage", "item": FUEL, "count": 40, "to_machine": False,
+    })
+    fuel = run.mutate("transfer_machine_item", {
+        **burner["at"], "slot": "fuel", "item": FUEL, "count": take["moved"],
+    })
+    if fuel["moved"] != 40:
+        raise McpError(f"Could not transfer Biomass from the starter cache into the quarry burner: {fuel}")
+    run.mutate("reset_power_fuse", {**anchor, "radius_m": 5})
+    until = time.monotonic() + 160
+    area = {f"near_{axis}": value for axis, value in store["at"].items()}
+    while True:
+        storage = run.client.call("list_storages", {**area, "radius_m": 2})["storages"]
+        concrete = sum(inventory_item_count(box["items"], "Concrete") for box in storage)
+        if concrete >= 5:
+            break
+        if time.monotonic() >= until:
+            raise McpError(f"No Concrete reached the quarry buffer: {storage}")
+        time.sleep(2)
+    return {"summary": f"Native quarry belt delivered {concrete} Concrete", "buffer": store,
+            "save": run.save("factory_first_quarry"), "screenshot": run.viewport("04-quarry-first-output")}
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--journal-dir", type=pathlib.Path, required=True)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--node", action="append")
+    operation.add_argument("--add-biomass", type=int)
+    args = parser.parse_args()
+    args.journal_dir.mkdir(parents=True, exist_ok=True)
+    (args.journal_dir / "screenshots").mkdir(exist_ok=True)
+    with (args.journal_dir / ".driver.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run = FactoryRun(args.journal_dir)
+        if args.add_biomass is not None:
+            run.add_biomass(args.add_biomass)
+            return
+        nodes = parse_capabilities(GRAPH)
+        known = {node["id"] for node in nodes}
+        if set(args.node) - known:
+            raise McpError(f"Unknown Factory First nodes: {sorted(set(args.node) - known)}")
+        for node in topo_sort(nodes, set(args.node)):
+            if node["id"] in run.log:
+                continue
+            scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
+            if scenario is None:
+                raise McpError(f"The council or live verification has not prepared {node['id']} yet")
+            run.record(node["id"], scenario())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (McpError, BlockingIOError) as exc:
+        print(f"Factory First paused: {exc}", file=sys.stderr)
+        raise SystemExit(1)
