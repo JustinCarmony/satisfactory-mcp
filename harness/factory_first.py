@@ -535,10 +535,7 @@ def courtyard_supply_plan(run, *, repeat=False):
     clear_circuits = []
     for item, burner, fuse, machine, buffer, recipe in circuits:
         actors = (burner["at"], fuse, machine["at"], buffer["at"], *(cache["at"] for cache in caches))
-        courtyard_occupied = (item == "Reinforced Iron Plate"
-                              and -586 <= player["x"] <= -542 and 2358 <= player["y"] <= 2418)
-        if courtyard_occupied or any(math.hypot(player["x"] - actor["x"], player["y"] - actor["y"]) < 12
-                                     for actor in actors):
+        if any(player_near_actor(player, actor) for actor in actors):
             if repeat:
                 continue
             raise McpError(f"Yielding while the player is near the {item} circuit or starter reserve")
@@ -625,12 +622,19 @@ def restore_courtyard_supply(run, plan, *, checkpoint="courtyard_supply_restored
     }
 
 
+def player_near_actor(player, actor):
+    return math.hypot(player["x"] - actor["x"], player["y"] - actor["y"]) < 12
+
+
 def courtyard_batch_plan(run, output, expected, target, feed):
     courtyard = run.log["courtyard_reinforced_plates"]
-    courtyard_player_clear(run)
     hopper = courtyard["hopper"]
     buffer = courtyard["buffer"]
     machine = courtyard["assembler"]
+    player = run.client.call("get_player_state")["positionMeters"]
+    targets = (hopper, machine) if output == "Rotor" else (hopper,)
+    if any(player_near_actor(player, target["at"]) for target in targets):
+        raise McpError("Yielding while the player is near a Courtyard batch target")
     for item, count in expected.items():
         have = storage_count(run, buffer, item)
         if have != count:
@@ -640,10 +644,8 @@ def courtyard_batch_plan(run, output, expected, target, feed):
             or status["isProducing"] or status["inputInventory"] or status["outputInventory"]):
         raise McpError(f"The Courtyard Assembler is not empty, powered and ready: {status}")
     sources = courtyard_buffers(run)
-    player = run.client.call("get_player_state")["positionMeters"]
     for item, count in feed.items():
-        source = sources[item]["at"]
-        if math.hypot(player["x"] - source["x"], player["y"] - source["y"]) < 12:
+        if player_near_actor(player, sources[item]["at"]):
             raise McpError(f"Yielding while the player is near the {item} buffer")
         have = storage_count(run, sources[item], item)
         if have < count:

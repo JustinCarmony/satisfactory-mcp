@@ -44,6 +44,29 @@ class CampaignBurnerRefillTest(unittest.TestCase):
         self.assertEqual(receipt["circuits"]["Cable"]["bufferAfter"], 53)
 
 
+class CourtyardBatchClearanceTest(unittest.TestCase):
+    def test_plate_feed_checks_the_hopper_without_reserving_the_entire_courtyard(self):
+        run = Mock()
+        hopper = {"at": campaign.point(-564, 2372, -37)}
+        assembler = {"at": campaign.point(-562, 2387, -37), "built": "Build_AssemblerMk1_C"}
+        output = {"at": campaign.point(-562, 2401, -37)}
+        run.log = {"courtyard_reinforced_plates": {"hopper": hopper, "assembler": assembler, "buffer": output}}
+        run.client.call.return_value = {"positionMeters": campaign.point(-543.56, 2370.57, -38.3)}
+        sources = {"Iron Plate": {"at": campaign.point(-548, 2330, -37)},
+                   "Screws": {"at": campaign.point(-508, 2375, -37)}}
+        status = {"recipe": campaign.COURTYARD_RECIPE, "isPaused": False, "hasPower": True,
+                  "isProducing": False, "inputInventory": [], "outputInventory": []}
+        with (patch.object(campaign, "storage_count", side_effect=[1, 42, 84, 0, 0]),
+              patch.object(campaign, "machine_status_at", return_value=status),
+              patch.object(campaign, "courtyard_buffers", return_value=sources)):
+            plan = campaign.courtyard_plate_batch_plan(run)
+        self.assertEqual(plan[2], {"Iron Plate": 42, "Screws": 84})
+
+        run.client.call.return_value = {"positionMeters": hopper["at"]}
+        with self.assertRaisesRegex(campaign.McpError, "near a Courtyard batch target"):
+            campaign.courtyard_plate_batch_plan(run)
+
+
 class CampaignDispatchTest(unittest.TestCase):
     def test_courtyard_supply_and_plate_batch_dispatch_without_factory_run_methods(self):
         for name, preflight in (
