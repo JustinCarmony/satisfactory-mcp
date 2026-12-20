@@ -25,6 +25,7 @@ namespace McpInternal
 	struct FWallet
 	{
 		FString Mode;
+		FString WorkerName;
 		FVector StorageAt = FVector::ZeroVector;
 		double RadiusCm = 300.0;
 		UFGInventoryComponent* Inventory = nullptr;
@@ -102,3 +103,9 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolInitializeStartingInventory();
 FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args);
 bool StartingInventoryGranted(UWorld* World);
+
+FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolListWorkers();
+FMcpToolResult ToolDespawnWorker(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolWorkerMove(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolSetWorkerStatus(const TSharedPtr<FJsonObject>& Args);

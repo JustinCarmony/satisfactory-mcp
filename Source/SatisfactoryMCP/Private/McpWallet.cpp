@@ -1,4 +1,5 @@
 #include "McpToolsInternal.h"
+#include "McpWorker.h"
 
 #include "Buildables/FGBuildableStorage.h"
 #include "EngineUtils.h"
@@ -24,9 +25,8 @@ namespace McpInternal
 			AActor* Anchor = Wallet.Inventory ? Wallet.Inventory->GetOwner() : Wallet.Depot;
 			if (!Anchor) return;
 			UWorld* World = Anchor->GetWorld();
-			AFGCharacterPlayer* Player = LocalCharacter(World);
 			AFGCrate* Crate = nullptr;
-			const FVector Location = Player ? Player->GetActorLocation() : Anchor->GetActorLocation();
+			const FVector Location = Anchor->GetActorLocation();
 			AFGItemPickup_Spawnable::SpawnInventoryCrate(World, {Remainder}, Location, {Anchor}, Crate);
 			if (!Crate) UE_LOG(LogTemp, Error, TEXT("SatisfactoryMCP: could not return %d wallet items"), Remainder.NumItems);
 		}
@@ -53,11 +53,14 @@ namespace McpInternal
 
 	bool FWallet::Read(const TSharedPtr<FJsonObject>& Args, const TCHAR* Field, const TCHAR* Default)
 	{
-		Mode = Default;
+		if (!ReadWorkerName(Args, WorkerName)) return false;
+		Mode = WorkerName.IsEmpty() ? Default : TEXT("worker");
 		if (Args->HasField(Field) && !Args->TryGetStringField(Field, Mode)) return false;
+		if (!WorkerName.IsEmpty() && (Mode == TEXT("player") || Mode == TEXT("none"))) return false;
 		const bool bStorageFields = Args->HasField(TEXT("storage_x")) || Args->HasField(TEXT("storage_y"))
 			|| Args->HasField(TEXT("storage_z")) || Args->HasField(TEXT("storage_radius_m"));
 		if (Mode == TEXT("none")) return !bStorageFields && FCString::Strcmp(Default, TEXT("none")) == 0;
+		if (Mode == TEXT("worker")) return !bStorageFields && !WorkerName.IsEmpty();
 		if (Mode != TEXT("storage")) return !bStorageFields && (Mode == TEXT("player") || Mode == TEXT("depot"));
 		double Radius = 3.0;
 		if (!Args->TryGetNumberField(TEXT("storage_x"), StorageAt.X)
@@ -72,6 +75,16 @@ namespace McpInternal
 	bool FWallet::Resolve(UWorld* World)
 	{
 		if (Mode == TEXT("none")) return true;
+		if (!WorkerName.IsEmpty())
+		{
+			AMcpWorker* Worker = FindWorker(World, WorkerName);
+			if (!Worker) return false;
+			if (Mode == TEXT("worker"))
+			{
+				Inventory = Worker->GetItems();
+				return true;
+			}
+		}
 		if (Mode == TEXT("player"))
 		{
 			Inventory = Cast<UFGInventoryComponent>(ReflectObjectField(LocalCharacter(World), TEXT("mInventory")));

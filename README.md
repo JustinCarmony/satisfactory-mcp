@@ -8,6 +8,7 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 |---|---|
 | Recon | `get_game_info`, `get_player_state`, `get_buildables_summary`, `find_buildables`, `get_machine_status`, `get_ground_z`, `power_check`, `get_resource_nodes`, `list_recipes`, `list_storages`, `get_pipe_status`, `get_water_sites` |
 | Building | `build`, `build_many`, `build_belt`, `build_pipe`, `wire`, `dismantle`, `spawn_buildable`, `construct_test`, `move_buildable`, `lightweight_list`, `lightweight_convert`, `lightweight_remove` |
+| Worker bodies | `spawn_worker`, `list_workers`, `worker_move`, `set_worker_status`, `despawn_worker` |
 | Manual work | `hand_mine`, `hand_craft`, `gather`, `initialize_starting_inventory`, `teleport_player` |
 | Factory operation | `set_recipe`, `configure_machine`, `reset_power_fuse`, `transfer_items`, `transfer_machine_item`, `get_player_inventory`, `give_item` |
 | Progression | `get_progression`, `list_schematics`, `select_milestone`, `submit_milestone`, `get_space_elevator`, `submit_space_elevator`, `get_mam_status`, `start_mam_research`, `claim_mam_research`, `unlock_schematic`, `unlock_mam_tree`, `set_phase` |
@@ -18,11 +19,33 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 ### Manual work and onboarding
 
 - `new_game(session_name, starting_location?, skip_onboarding: false)` starts with the native drop-pod sequence. The vanilla game map supplies node purity. `gather(kind: "survey")` reports nearby targets, including the starting pod. Dismantle the pod for its native Iron Ore refund. Mine any balance of the HUB recipe cost, then build `Build_Hub_C` and pay the six Tier 0 upgrades. [Official Satisfactory Wiki](https://satisfactory.wiki.gg/wiki/Drop-pod)
-- `hand_mine(x, y, z, cycles?, action?)` targets a nearby node or deposit and extracts into the pioneer inventory. A cycle uses the live resource miner's `mMiningCycleDuration` and the node's native extraction yield. Vanilla yields per cycle are 1 Impure, 2 Normal, 3 Pure, and up to 6 from a deposit. [Official Satisfactory Wiki](https://satisfactory.wiki.gg/wiki/Resource_Node)
-- `hand_craft(x, y, z, recipe, cycles?, action?)` crafts from the pioneer inventory at a reachable Crafting Bench or Equipment Workshop. Use an exact recipe display name or class. The mod uses the unlocked producer list, manual recipe duration, bench speed, and the game's input and output checks. Live checks measured 0.75 seconds for Iron Ingot, 0.25 seconds for Iron Rod, and 2.5 seconds for Portable Miner at an Equipment Workshop. [Official Satisfactory Wiki](https://satisfactory.wiki.gg/wiki/Crafting_Bench)
-- Both tools accept `action: "start"` (default), `"status"`, or `"cancel"`. A start accepts 1–1,000 cycles and the other actions take no target. One job runs at a time. Timers use game time, give no credit before the first cycle, and wait while the pioneer is out of reach or the bench is occupied.
-- `gather(x, y, z, kind?, charge_from?)` uses nearby world targets. Kinds are `pickup` (default, including slugs and crash-site debris loot), `foliage`, `crash_site` (opens a pod and moves its loot), and `survey` (no coordinates needed). The survey reports nearby workbench component coordinates and which ones are reachable. Item costs to open crash pods come from the selected wallet. Native power requirements still apply.
+- `hand_mine(x, y, z, cycles?, action?, worker?)` targets a nearby node or deposit and extracts into the active body’s inventory. A cycle uses the live resource miner's `mMiningCycleDuration` and the node's native extraction yield. Vanilla yields per cycle are 1 Impure, 2 Normal, 3 Pure, and up to 6 from a deposit. [Official Satisfactory Wiki](https://satisfactory.wiki.gg/wiki/Resource_Node)
+- `hand_craft(x, y, z, recipe, cycles?, action?, worker?)` crafts from the active body’s inventory at a reachable Crafting Bench or Equipment Workshop. Use an exact recipe display name or class. The mod uses the unlocked producer list, manual recipe duration, bench speed, and the game's input and output checks. Live checks measured 0.75 seconds for Iron Ingot, 0.25 seconds for Iron Rod, and 2.5 seconds for Portable Miner at an Equipment Workshop. [Official Satisfactory Wiki](https://satisfactory.wiki.gg/wiki/Crafting_Bench)
+- Both tools accept `action: "start"` (default), `"status"`, or `"cancel"`. A start accepts 1–1,000 cycles and the other actions take no target. Each body runs one job at a time. Two crafting jobs require distinct benches. Timers use game time, give no credit before the first cycle, and wait while the body is out of reach or the bench is occupied.
+- `gather(x, y, z, kind?, charge_from?, worker?, action?)` uses nearby world targets. Kinds are `pickup` (default, including slugs and crash-site debris loot), `foliage`, `crash_site` (opens a pod and moves its loot), and `survey` (no coordinates needed). The survey reports nearby workbench component coordinates and which ones are reachable. Item costs to open crash pods come from the selected wallet. Native power requirements still apply. Use `action: "status"` or `"cancel"` for a timed worker pickup.
 - `initialize_starting_inventory()` creates a nearby crate with 100 Iron Ore, 50 Copper Ore, 50 Limestone, 100 Leaves, and 25 Wood. The reply lists the contents and crate coordinates. The grant flag lives in the save and appears as `startingInventoryUsed` in `get_game_info`. The optional kit counts as a cheat. The same tool reports `modBuildTime` from the loaded binary to help confirm which build the game is running.
+
+### Worker bodies
+
+Workers are single-player stand-ins. Each has the pioneer’s third-person mesh,
+an overhead name and task label, a map and compass marker, and an empty
+24-slot inventory. Hostile creatures ignore workers. The save keeps each
+worker’s name, position, inventory, and custom status. Reloaded workers start
+idle.
+
+| Tool | Arguments and behavior |
+|---|---|
+| `spawn_worker` | `name, x?, y?, z?`. Creates one of up to five workers. Supply all three coordinates in meters at capsule-center height, or omit them to spawn on ground near the pioneer. Names are case-insensitive. |
+| `list_workers` | Returns positions, inventories, statuses, tasks, and whether the mesh and map marker are active. |
+| `worker_move` | `worker, x?, y?, z?, mode?, action?`. Use `action: "start"` with all three coordinates, then `"status"` or `"cancel"` with just `worker`. Reports `state`, `travelSeconds`, and `runSpeedMps`. The default `walk` follows the ground in a straight line at the pioneer's configured sprint speed. `jump` relocates instantly to the exact capsule-center coordinates. |
+| `set_worker_status` | `worker, text`. Sets a single line of up to 80 characters. The active job supplies its own label until it ends. |
+| `despawn_worker` | `name, storage_x, storage_y, storage_z, storage_radius_m?`. Removes an idle worker after its entire inventory fits in the selected storage container. |
+
+Walking stops at walls, steep ground, or gaps. It has no pathfinding, climbing,
+swimming, or door interaction. Use waypoints or `mode: "jump"` for those
+routes. Supply `worker: "name"` to `hand_mine`, `hand_craft`, and `gather`
+to use that worker’s own reach and inventory. Omit `worker` to operate the
+pioneer.
 
 ### Payment, refunds, and transfers
 
@@ -35,7 +58,12 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 | `player` | The pioneer inventory. Default for paid actions other than `wire`. |
 | `storage` | Container near `storage_x/y/z`, within `storage_radius_m` (default 3 m). |
 | `depot` | The unlocked Dimensional Depot. |
-| `none` | Legacy free `wire` only. It is marked as a cheat and remains the default for that tool. |
+| `worker` | Inventory of the named `worker`. The default whenever a worker is supplied. |
+| `none` | Legacy free `wire` only. Marked as a cheat and the default for wiring without a worker. |
+
+A named worker can select its own inventory, storage, or Depot. Use
+`charge_from: "worker"` or `refund_to: "worker"` together with `worker: "name"`
+to make the choice explicit. Calls with a named worker reject the player wallet.
 
 Construction uses world coordinates in meters, with no requirement to aim the
 player camera. Native placement, connection, and availability checks still
@@ -45,9 +73,12 @@ the first build. Each placement then reports its own result. `dry_run: true`
 checks placement and affordability.
 
 `transfer_items(from, to, item, count?)` accepts endpoints with
-`x/y/z`, `slot`, and optional `radius_m`. Move storage or crate items to storage,
-factory input, or generator fuel, and move factory output to storage. The reply
-reports how many items fit and both remaining counts.
+`x/y/z`, `slot`, and optional `radius_m`, or a worker endpoint written as
+`{"slot":"worker","worker":"name"}`. Move storage, crate, or worker items to
+storage, a worker, factory input, or generator fuel. Factory output can go to
+storage or a worker. The reply reports how many items fit and the counts in
+both inventories. `transfer_machine_item`, `withdraw_depot`, and
+`claim_sink_coupons` also accept `worker: "name"`.
 
 `list_recipes` returns `craftDurationSeconds`, `producers` with class and
 machine `basePowerMW`, `alternate`, and `unlocked` for non-buildable recipes.
@@ -60,7 +91,9 @@ Recipe duration is the nominal machine production cycle at 100% clock speed.
 `[CHEAT]`. `_meta["satisfactory-mcp/cheatArguments"]` maps conditional cheat
 arguments to the cheat value (`equals`) and the value used when omitted
 (`default`). For example, paid wiring explicitly supplies
-`charge_from: "player"`, `"storage"`, or `"depot"`.
+`charge_from: "player"`, `"storage"`, `"depot"`, or `"worker"`. For tools
+with conditional defaults, `defaultWhenPresent` maps a companion argument to
+the default used when that argument is supplied.
 
 ### Live acceptance harness
 
@@ -75,6 +108,13 @@ Use `logistics` with a fixture containing `source`, `destination`, `machine`, an
 `fuel_machine` coordinates, input, output, and fuel item names, and an optional
 `count`. It checks storage-to-storage, storage-to-input, storage-to-fuel,
 and output-to-storage against stocked inventories.
+
+Run `python3 harness/worker_bodies.py bodies --fixture <json>` in `MCP Loop Test`
+with two `mining_bodies`, two `nodes`, two `crafting_bodies`, two `benches`,
+and a ground-level `walk_target`. It checks concurrent jobs, movement,
+pioneer isolation, and save/reload. Use `actions` with an ordered list of
+`tool`, `args`, and `expect` entries for additional worker gather, wallet,
+transfer, and despawn checks against the resulting workers.
 
 ## Security
 
