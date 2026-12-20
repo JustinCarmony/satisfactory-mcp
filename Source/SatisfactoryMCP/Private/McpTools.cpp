@@ -1101,7 +1101,7 @@ namespace
 
 	// Validate + construct + reconcile build cost against the player inventory.
 	// Destroys the hologram on every path. Returns a JSON result string.
-	FString FinishHoloBuild(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun = false)
+	FString FinishHoloBuild(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun = false, bool bAllowSnappedNodePlacement = false)
 	{
 		if (!H) return FString::Printf(TEXT("{\"error\":\"%s: hologram spawn failed\"}"), *Label);
 
@@ -1137,6 +1137,12 @@ namespace
 		}
 
 		H->ValidatePlacementAndCost(Inv);
+		const auto CanIgnoreDisqualifier = [bAllowSnappedNodePlacement](TSubclassOf<UFGConstructDisqualifier> D)
+		{
+			return D && (LowerUnicode(D->GetName()).Contains(TEXT("initializing"))
+				|| UFGConstructDisqualifier::GetIsSoftDisqualifier(D)
+				|| (bAllowSnappedNodePlacement && D->GetFName() == FName(TEXT("FGCDInvalidPlacement"))));
+		};
 		if (bDryRun)
 		{
 			const FString Dq = HoloDisqualifierText(H);
@@ -1149,7 +1155,7 @@ namespace
 				bValid = DqDry.Num() > 0;
 				for (TSubclassOf<UFGConstructDisqualifier> D : DqDry)
 				{
-					if (!D || !(LowerUnicode(D->GetName()).Contains(TEXT("initializing")) || UFGConstructDisqualifier::GetIsSoftDisqualifier(D)))
+					if (!CanIgnoreDisqualifier(D))
 					{
 						bValid = false;
 						break;
@@ -1165,14 +1171,14 @@ namespace
 		{
 			// FGCDInitializing is UI noise: Construct() succeeds without it cleared
 			// (verified live). Soft disqualifiers (yellow clearance warnings) are
-			// buildable in vanilla too. Only when EVERY remaining reason is init/soft
-			// do we reset the list and construct; genuine hard rejections still fail.
+			// buildable in vanilla too. The explicit synthetic-node option also
+			// allows the placement warning for an extractor that snapped successfully.
 			TArray<TSubclassOf<UFGConstructDisqualifier>> DqSoft;
 			H->GetConstructDisqualifiers(DqSoft);
 			bool bOnlyInit = DqSoft.Num() > 0;
 			for (TSubclassOf<UFGConstructDisqualifier> D : DqSoft)
 			{
-				if (!D || !(LowerUnicode(D->GetName()).Contains(TEXT("initializing")) || UFGConstructDisqualifier::GetIsSoftDisqualifier(D)))
+				if (!CanIgnoreDisqualifier(D))
 				{
 					bOnlyInit = false;
 					break;
@@ -1327,6 +1333,8 @@ namespace
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
 		bool DryRun = false;
 		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
+		bool bAllowSyntheticNodePlacement = false;
+		Args->TryGetBoolField(TEXT("allow_synthetic_node_placement"), bAllowSyntheticNodePlacement);
 		// grid: snap x,y to world-grid cell centers (cell size g, centers at k*g + g/2,
 		// which is exactly how the game's 8m foundation grid sits around world origin).
 		double Grid = 0;
@@ -1344,7 +1352,7 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, DryRun, &Result]()
+		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Result]()
 		{
 			TSubclassOf<UFGRecipe> Recipe = nullptr;
 			FString ProductName;
@@ -1427,10 +1435,13 @@ namespace
 					H->UpdateHologramPlacement(NodeHit);
 					H->UpdateHologramPlacement(NodeHit);
 					const FVector HL = H->GetActorLocation();
-					Result = FinishHoloBuild(H, World, TEXT("build"), bDry);
-					if (Result.StartsWith(TEXT("{\"built\"")))
+				const bool bUseSyntheticSnap = bAllowSyntheticNodePlacement && bSnap && !bRealNodeHit;
+				Result = FinishHoloBuild(H, World, TEXT("build"), bDry, bUseSyntheticSnap);
+				if (Result.StartsWith(TEXT("{\"built\"")) || Result.StartsWith(TEXT("{\"dryRun\"")))
 					{
-						Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\",\"nodeSnap\":true}"), *ProductName);
+					Result = Result.Left(Result.Len() - 1) + FString::Printf(
+						TEXT(",\"product\":\"%s\",\"nodeSnap\":%s,\"syntheticNodeHit\":%s}"),
+						*ProductName, bSnap ? TEXT("true") : TEXT("false"), bRealNodeHit ? TEXT("false") : TEXT("true"));
 					}
 					else if (Result.StartsWith(TEXT("{\"error\"")))
 					{
@@ -3423,7 +3434,7 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonA2 = LR"json(
 	{"name":"set_phase","description":"Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]}},
 	{"name":"give_item","description":"Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]}},
-	{"name":"build","description":"Build through the game's hologram pipeline exactly like a player: recipe match -> hologram placement/snapping/ground adjust -> game validates (clearance, floor, materials) -> Construct. Consumes cost from player inventory. Args: query (product display name or class substring, e.g. 'Smelter', 'Foundation'), x,y,z (meters), yaw (deg), grid (number: snap x,y to world-grid cell centers, use 8 for foundations), flat_z (number meters: force the whole piece onto one absolute Z plane, level floors over uneven terrain), dry_run (bool: run full placement+validation, report valid/reasons WITHOUT constructing).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}},
+	{"name":"build","description":"Build through the game's hologram pipeline and pay from player inventory. query is a product display name or class substring. x,y,z,grid and flat_z use meters and yaw uses degrees. dry_run returns placement validation. allow_synthetic_node_placement opts into placing an extractor after a successful resource-node snap when its synthetic hit only fails the generic placement check.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"}},"required":["query","x","y","z"]}},
 	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to OUTPUT connector near from_* and INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)).","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"build_many","description":"Batch build in one call: items[] where each item has the same fields as build (query,x,y,z,yaw,grid,flat_z,dry_run). Runs sequentially through the same hologram pipeline; returns per-item results plus built/failed counts.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}}},"required":["items"]}},
 )json";

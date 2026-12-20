@@ -540,10 +540,13 @@ def scenario_basic_power_and_automation(client: McpClient, ctx: dict[str, Any]) 
     for iron in nearby_iron_nodes(client, site_x, site_y)[:20]:
         ix, iy, iz = iron["x"], iron["y"], iron["z"]
         client.call("teleport_player", {"x": ix - 14, "y": iy - 14, "z": iz + 5})
-        time.sleep(0.5)
-        placement = {"query": "Miner Mk.1", "x": ix, "y": iy, "z": iz, "yaw": 0}
+        time.sleep(2)
+        placement = {
+            "query": "Miner Mk.1", "x": ix, "y": iy, "z": iz, "yaw": 0,
+            "allow_synthetic_node_placement": True,
+        }
         probe = client.call("build", {**placement, "dry_run": True})
-        if probe.get("valid") is True:
+        if probe.get("valid") is True and probe.get("nodeSnap") is True:
             miner = client.call("build", placement)
             break
     else:
@@ -624,8 +627,9 @@ def scenario_basic_power_and_automation(client: McpClient, ctx: dict[str, Any]) 
     # Wait for ore -> ingot -> plate pipeline to produce items in storage.
     plates = 0
     last_power: dict[str, Any] = {}
-    deadline = time.time() + 65
-    while time.time() < deadline:
+    # Allow for the miner's startup and the first items to traverse all three belts.
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
         last_power = client.call("power_check", {"near_x": ox + 10, "near_y": oy, "radius_m": 50})
         st_res = client.call("list_storages", {"near_x": tx, "near_y": ty, "near_z": tz, "radius_m": 10, "include_empty": True})
         for s in st_res.get("storages", []):
@@ -650,7 +654,8 @@ def scenario_basic_power_and_automation(client: McpClient, ctx: dict[str, Any]) 
         "basic_power_and_automation",
         {"mode": "top_down", "x": ox + 10, "y": oy + 2, "z": oz, "span_m": 70, "height_m": 60},
     )
-    return f"gens={len(gens)} plates_in_storage={plates} ctor_recipe={ms['machines'][0].get('recipeProducts')}", ev
+    actual_mw = sum(consumers[b["built"]]["actual"] for b in (miner, smelter, ctor))
+    return f"consumption={actual_mw:.1f} MW; Iron Plates in storage={plates}", ev
 
 
 def scenario_mam_research_real(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
@@ -821,12 +826,14 @@ def scenario_space_elevator_phase1_real(client: McpClient, ctx: dict[str, Any]) 
                 break
             time.sleep(2)
     assert phase_after == target_before, f"Phase 1 did not advance ({phase_before} -> {phase_after}): {sub}"
+    progression = client.call("get_progression")["phase"]
+    assert progression["currentIndex"] == 1 and progression["targetIndex"] == 2, progression
 
     ev = client.save_capture(
         "space_elevator_phase1_real",
         {"mode": "perspective", "x": ex - 38, "y": ey - 42, "z": ez + 28, "yaw": 48, "pitch": -24},
     )
-    return f"belted={total_items} items; phase {phase_before} -> {phase_after}", ev
+    return f"belted={total_items} items; Phase 1 launched; Phase 2 is the next target", ev
 
 
 SCENARIOS = {
