@@ -2068,6 +2068,8 @@ namespace
 		}
 		double Radius = 50.0;
 		Args->TryGetNumberField(TEXT("radius_m"), Radius);
+		bool bIncludeInventory = false;
+		Args->TryGetBoolField(TEXT("include_inventory"), bIncludeInventory);
 		FString ClassFilter;
 		Args->TryGetStringField(TEXT("class"), ClassFilter);
 		int32 Limit = 15;
@@ -2080,7 +2082,7 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, NX, NY, NZ, Radius, &ClassFilter, Limit, &Result]()
+		RunOnGameThread([&World, NX, NY, NZ, Radius, &ClassFilter, Limit, bIncludeInventory, &Result]()
 		{
 			const FVector Center(NX * 100.0, NY * 100.0, NZ * 100.0);
 			const FString F = LowerUnicode(ClassFilter);
@@ -2103,6 +2105,34 @@ namespace
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
 				J->SetNumberField(TEXT("y"), Loc.Y / 100.0);
 				J->SetNumberField(TEXT("z"), Loc.Z / 100.0);
+
+				J->SetBoolField(TEXT("hasPower"), McpInternal::ReflectBoolField(M, TEXT("mHasPower")));
+				J->SetBoolField(TEXT("isProducing"), McpInternal::ReflectBoolField(M, TEXT("mIsProducing")));
+				J->SetBoolField(TEXT("isPaused"), McpInternal::ReflectBoolField(M, TEXT("mIsProductionPaused")));
+				float Progress = 0.f;
+				if (UFunction* Function = M->FindFunction(TEXT("GetProductionProgress")))
+				{
+					M->ProcessEvent(Function, &Progress);
+				}
+				J->SetNumberField(TEXT("productionProgress"), Progress);
+				if (const AActor* Resource = Cast<AActor>(ReflectObjectField(M, TEXT("mExtractableResource"))))
+				{
+					J->SetStringField(TEXT("resourceNodeClass"), Resource->GetClass()->GetName());
+				}
+				if (bIncludeInventory)
+				{
+					const auto AddInventory = [&J, M](const TCHAR* Field, const TCHAR* Key)
+					{
+						if (UFGInventoryComponent* Inventory = Cast<UFGInventoryComponent>(ReflectObjectField(M, Field)))
+						{
+							TArray<FInventoryStack> Stacks;
+							Inventory->GetInventoryStacks(Stacks, false);
+							J->SetArrayField(Key, StacksToJson(Stacks));
+						}
+					};
+					AddInventory(TEXT("mInputInventory"), TEXT("inputInventory"));
+					AddInventory(TEXT("mOutputInventory"), TEXT("outputInventory"));
+				}
 
 				if (AFGBuildableManufacturer* Manu = Cast<AFGBuildableManufacturer>(M))
 				{
@@ -3392,7 +3422,7 @@ FString FMcpTools::GetToolsListJson()
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
 	{"name":"wire","description":"Run a power line like a player: wire hologram snaps between the power connector near x1,y1,z1 and the one near x2,y2,z2 (machine<->pole or pole<->pole), then verifies both ends share one power circuit. Args: x1,y1,z1,x2,y2,z2 (meters), r1,r2 search radius m.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"}},"required":["x1","y1","z1","x2","y2","z2"]}},
-	{"name":"get_machine_status","description":"Factories near point: class, location, current recipe products, connections (in/out, connected, item on output). Args: near_x,near_y,near_z,radius_m (default 50), class substring filter, limit (default 15).","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
+	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"power_check","description":"Power diagnostics near point: generators (canStart, capacity MW) and consumers actual vs target consumption MW (0 actual = unpowered or idle). Args: near_x,near_y,radius_m.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number"}},"required":["near_x","near_y"]}},
 	{"name":"dismantle","description":"Dismantle nearest buildable to x,y,z within radius_m (optional name substring filter). Args: x,y,z,radius_m,name,apply (default true; false = preview target only),force (hard-destroy if the game event leaves the actor alive).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"}},"required":["x","y","z"]}}
 ])json";
