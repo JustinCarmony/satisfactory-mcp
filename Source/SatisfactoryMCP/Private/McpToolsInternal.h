@@ -36,10 +36,13 @@ namespace McpInternal
 		bool CanPay(const TArray<FItemAmount>& Cost) const;
 		bool Debit(const TArray<FItemAmount>& Cost) const;
 		int32 Credit(const FInventoryStack& Stack) const;
+		void Refund(const TArray<FItemAmount>& Cost) const;
 		int32 Count(TSubclassOf<UFGItemDescriptor> Item) const;
 	};
 
 	AFGCharacterPlayer* LocalCharacter(UWorld* World);
+	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
+		TFunctionRef<void(UFGInventoryComponent*)> Action, AActor* RequiredOwner);
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
 		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action, bool bRequirePlayerOwner = false);
 	TArray<FItemAmount> MergeAmounts(const TArray<FItemAmount>& Cost);

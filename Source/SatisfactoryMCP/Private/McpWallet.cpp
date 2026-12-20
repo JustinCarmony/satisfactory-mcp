@@ -26,7 +26,8 @@ namespace McpInternal
 			if (!Anchor) return;
 			UWorld* World = Anchor->GetWorld();
 			AFGCrate* Crate = nullptr;
-			const FVector Location = Anchor->GetActorLocation();
+			const AFGCharacterPlayer* Player = Wallet.WorkerName.IsEmpty() ? LocalCharacter(World) : nullptr;
+			const FVector Location = Player ? Player->GetActorLocation() : Anchor->GetActorLocation();
 			AFGItemPickup_Spawnable::SpawnInventoryCrate(World, {Remainder}, Location, {Anchor}, Crate);
 			if (!Crate) UE_LOG(LogTemp, Error, TEXT("SatisfactoryMCP: could not return %d wallet items"), Remainder.NumItems);
 		}
@@ -172,13 +173,18 @@ namespace McpInternal
 			const int32 Removed = Before - Count(Line.ItemClass);
 			if (Removed > 0) Paid.Emplace(Line.ItemClass, Removed);
 			if (Removed == Line.Amount) continue;
-			for (const FItemAmount& Refund : Paid) Restore(*this, FInventoryStack(Refund.Amount, Refund.ItemClass));
+			Refund(Paid);
 			return false;
 		}
 		return true;
 	}
 
-	static bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
+	void FWallet::Refund(const TArray<FItemAmount>& Cost) const
+	{
+		for (const FItemAmount& Line : Cost) Restore(*this, FInventoryStack(Line.Amount, Line.ItemClass));
+	}
+
+	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
 		TFunctionRef<void(UFGInventoryComponent*)> Action, AActor* RequiredOwner)
 	{
 		if (!Wallet.CanPay(Cost)) return false;
@@ -214,7 +220,7 @@ namespace McpInternal
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
 		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action, bool bRequirePlayerOwner)
 	{
-		if (!Player) return false;
+		if (!Player || !Wallet.WorkerName.IsEmpty()) return false;
 		const FObjectPropertyBase* Field = FindFProperty<FObjectPropertyBase>(Player->GetClass(), TEXT("mInventory"));
 		if (!Field) return false;
 		return WithWalletInventory(World, Wallet, Cost, [&](UFGInventoryComponent* Payment)

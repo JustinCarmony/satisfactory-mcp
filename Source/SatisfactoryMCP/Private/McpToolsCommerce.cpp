@@ -158,16 +158,24 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Purchase[0]);
 		const int32 Before = Wallet.Count(Coupon);
 		bool bPurchased = false;
-		// Native shop checkout uses the inventory's player owner to grant the
-		// schematic. Other wallets pay through a temporary player-owned component.
-		if (!bAlreadyPurchased && !McpInternal::WithPlayerWallet(World, McpInternal::LocalCharacter(World),
-			Wallet, {FItemAmount(Coupon, Cost)}, [&](UFGInventoryComponent* Payment)
+		// Native checkout needs a player-owned component. Its payment
+		// argument can refer to the temporary component without rebinding the pawn.
+		if (!bAlreadyPurchased)
 		{
-			bPurchased = Shop->PurchaseResourceSinkSchematics(Payment, Purchase);
-		}, true))
-		{
-			Result = {true, TEXT("{\"error\":\"selected wallet cannot cover the full coupon cost\"}")};
-			return;
+			AFGCharacterPlayer* Pioneer = McpInternal::LocalCharacter(World);
+			const auto Checkout = [&](UFGInventoryComponent* Payment)
+			{
+				bPurchased = Shop->PurchaseResourceSinkSchematics(Payment, Purchase);
+			};
+			const TArray<FItemAmount> CouponCost{FItemAmount(Coupon, Cost)};
+			const bool bPaymentAvailable = Pioneer && (Wallet.WorkerName.IsEmpty()
+				? McpInternal::WithPlayerWallet(World, Pioneer, Wallet, CouponCost, Checkout, true)
+				: McpInternal::WithWalletInventory(World, Wallet, CouponCost, Checkout, Pioneer));
+			if (!bPaymentAvailable)
+			{
+				Result = {true, TEXT("{\"error\":\"selected wallet cannot cover the full coupon cost\"}")};
+				return;
+			}
 		}
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("schematic"), Purchase[0]->GetName());

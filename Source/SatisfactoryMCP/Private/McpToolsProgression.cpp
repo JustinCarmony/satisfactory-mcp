@@ -648,7 +648,7 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 	Args->TryGetBoolField(TEXT("launch"), bLaunch);
 
 	McpInternal::FWallet Wallet;
-	if (!Wallet.Read(Args) || (!bFromInv && Args->HasField(TEXT("charge_from"))))
+	if (!Wallet.Read(Args) || (!bFromInv && (Args->HasField(TEXT("charge_from")) || !Wallet.WorkerName.IsEmpty())))
 		return {true, TEXT("{\"error\":\"invalid or conflicting payment source\"}")};
 
 	UWorld* World = McpInternal::GetGameWorld();
@@ -838,7 +838,7 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 	Args->TryGetBoolField(TEXT("complete_final"), bCompleteFinal);
 
 	McpInternal::FWallet Wallet;
-	if (!Wallet.Read(Args) || (!bFromInv && Args->HasField(TEXT("charge_from"))))
+	if (!Wallet.Read(Args) || (!bFromInv && (Args->HasField(TEXT("charge_from")) || !Wallet.WorkerName.IsEmpty())))
 		return {true, TEXT("{\"error\":\"invalid or conflicting payment source\"}")};
 
 	UWorld* World = McpInternal::GetGameWorld();
@@ -1054,6 +1054,17 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
 
+namespace
+{
+	// The inventory-paying entry point accepts only a controller. The native
+	// timer entry point is protected and takes the same research arguments.
+	class FMcpWorkerResearchAccess : public AFGResearchManager
+	{
+	public:
+		static auto Starter() { return &FMcpWorkerResearchAccess::StartResearch; }
+	};
+}
+
 FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 {
 	FString Query;
@@ -1156,7 +1167,18 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 
-		if (!McpInternal::WithPlayerWallet(World, Char, Wallet, Cost, [&](UFGInventoryComponent* Payment)
+		if (!Wallet.WorkerName.IsEmpty())
+		{
+			if (!McpInternal::ReflectBoolField(RM, TEXT("mIsActivated"))
+				|| (MatchedT && !RM->IsResesearchTreeUnlocked(MatchedT)) || !Wallet.Debit(Cost))
+			{
+				Result = TEXT("{\"error\":\"research tree or worker payment unavailable\"}");
+				return;
+			}
+			(RM->*FMcpWorkerResearchAccess::Starter())(FGPC, MatchedS, MatchedT);
+			if (!RM->IsResearchBeingConducted(MatchedS) && !RM->IsResearchComplete(MatchedS)) Wallet.Refund(Cost);
+		}
+		else if (!McpInternal::WithPlayerWallet(World, Char, Wallet, Cost, [&](UFGInventoryComponent* Payment)
 		{
 			if (RM->CanAffordResearch(Payment, MatchedS)) RM->InitiateResearch(FGPC, MatchedS, MatchedT);
 		}))

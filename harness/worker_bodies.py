@@ -56,7 +56,7 @@ class WorkerScenario(Scenario):
         expected = starts[0]["secondsPerCycle"] * cycles
         rows = self.until(statuses, lambda latest: all(r["state"] == "completed" for r in latest), timeout=expected + 15)
         elapsed = self.info()["worldTimeSeconds"] - since
-        check(all(row["completedCycles"] == cycles for row in rows) and elapsed + 0.1 >= expected, rows, elapsed)
+        check(all(row["completedCycles"] == cycles for row in rows) and expected - 0.1 <= elapsed <= expected + 1.5, rows, elapsed)
         return {"elapsedWorldSeconds": elapsed, "jobs": rows}
 
     def bodies(self, mining_bodies, nodes, crafting_bodies, benches, walk_target, ore="Iron Ore", ingot="Iron Ingot"):
@@ -80,7 +80,7 @@ class WorkerScenario(Scenario):
         walked = self.until(lambda: self.call("worker_move", {"worker": NAMES[0], "action": "status"}),
                             lambda row: row["state"] != "running", timeout=20)
         check(walked["state"] == "arrived" and walked["travelSeconds"] > 0
-              and distance({**walked, "z": walk_target["z"]}, walk_target) <= 0.04, walked)
+              and distance(walked, walk_target) <= 0.25, walked)
         for name, point in zip(NAMES, crafting_bodies, strict=True):
             self.jump(name, point)
         crafting = self.parallel("hand_craft", benches, 5, recipe="Recipe_IngotIron_C")

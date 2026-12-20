@@ -260,7 +260,7 @@ void AMcpWorker::AdvanceMove(float DeltaSeconds)
 		const double Distance = Offset.Size();
 		if (Distance <= 1.0)
 		{
-			const bool bCorrectFloor = FMath::Abs(From.Z - MoveTarget.Z) <= WorkerHalfHeight + 20.0;
+			const bool bCorrectFloor = FMath::Abs(From.Z - MoveTarget.Z) <= 25.0;
 			StopMove(bCorrectFloor ? TEXT("arrived") : TEXT("blocked"),
 				bCorrectFloor ? TEXT("") : TEXT("destination is on another elevation"));
 			return;

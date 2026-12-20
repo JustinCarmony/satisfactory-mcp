@@ -42,7 +42,7 @@ idle.
 | `despawn_worker` | `name, storage_x, storage_y, storage_z, storage_radius_m?`. Removes an idle worker after its entire inventory fits in the selected storage container. |
 
 Walking stops at walls, steep ground, or gaps. It has no pathfinding, climbing,
-swimming, or door interaction. Use waypoints or `mode: "jump"` for those
+swimming, or door interaction. Use waypoints at capsule-center height or `mode: "jump"` for those
 routes. Supply `worker: "name"` to `hand_mine`, `hand_craft`, and `gather`
 to use that worker’s own reach and inventory. Omit `worker` to operate the
 pioneer.

@@ -77,7 +77,8 @@ namespace
 		const float Reach = Body.Reach();
 		if (Reach <= 0.0f || FVector::DistSquared(From, At) > FMath::Square(Reach)) return false;
 		FHitResult Hit;
-		const FCollisionQueryParams Trace(SCENE_QUERY_STAT(McpManualUse), true, Body.Actor());
+		FCollisionQueryParams Trace(SCENE_QUERY_STAT(McpManualUse), true, Body.Actor());
+		if (Body.Worker && Body.Player) Trace.AddIgnoredActor(Body.Player);
 		return !Body.Actor()->GetWorld()->LineTraceSingleByChannel(Hit, From, At, ECC_Visibility, Trace)
 			|| Hit.GetActor() == Target || (Hit.GetActor() && Hit.GetActor() == Target->GetAttachParentActor());
 	}
@@ -250,7 +251,8 @@ namespace
 		UWorld* World = Job.World.Get();
 		AActor* Target = Job.Target.Get();
 		UFGWorkBench* Bench = Job.Bench.Get();
-		const FManualBody Body{Cast<AFGCharacterPlayer>(Job.Body.Get()), Cast<AMcpWorker>(Job.Body.Get())};
+		AMcpWorker* Worker = Cast<AMcpWorker>(Job.Body.Get());
+		const FManualBody Body{Worker && World ? McpInternal::LocalCharacter(World) : Cast<AFGCharacterPlayer>(Job.Body.Get()), Worker};
 		UFGInventoryComponent* Items = Body.Items();
 		if (!World || !Items || !Target || (!Body.Worker && Body.Player != McpInternal::LocalCharacter(World)))
 		{
@@ -270,53 +272,72 @@ namespace
 		}
 		Job.State = TEXT("running");
 		Job.Reason.Reset();
-		if (Now - Job.CycleStarted < Job.Duration) return;
-
-		if (Job.Kind == EManualJob::Mine)
+		while (Now - Job.CycleStarted >= Job.Duration)
 		{
-			AFGResourceNode* Node = Cast<AFGResourceNode>(Target);
-			if (!Node || !Node->HasAnyResources())
+			if (Job.Kind == EManualJob::Mine)
 			{
-				FinishJob(Job, TEXT("stopped"), TEXT("resource depleted"));
+				AFGResourceNode* Node = Cast<AFGResourceNode>(Target);
+				if (!Node || !Node->HasAnyResources())
+				{
+					FinishJob(Job, TEXT("stopped"), TEXT("resource depleted"));
+					return;
+				}
+				const TSubclassOf<UFGItemDescriptor> Item(Node->GetResourceClass().Get());
+				AFGResourceDeposit* Deposit = Body.Worker ? Cast<AFGResourceDeposit>(Node) : nullptr;
+				const int32 Yield = Deposit ? McpInternal::ReflectIntField(Deposit, TEXT("mMineAmount")) : Node->GetNumResourcesPerExtract();
+				if (!Item || Yield <= 0 || !Items->HasEnoughSpaceForStack(FInventoryStack(Yield, Item)))
+				{
+					FinishJob(Job, TEXT("stopped"), TEXT("inventory has no room for the mining yield"));
+					return;
+				}
+				const int32 Before = Items->GetNumItems(Item);
+				if (Body.Worker)
+				{
+					const int32 Extracted = Node->ExtractResource(Yield);
+					if (Extracted > 0) Items->AddStack(FInventoryStack(Extracted, Item));
+					if (Deposit && !Node->HasAnyResources() && !McpInternal::ReflectBoolField(Deposit, TEXT("mIsEmptied")))
+					{
+						if (const auto* Empty = FindFProperty<FBoolProperty>(Deposit->GetClass(), TEXT("mIsEmptied")))
+							Empty->SetPropertyValue_InContainer(Deposit, true);
+						if (UFunction* Depleted = Deposit->FindFunction(TEXT("Multicast_PlayDepletedEffect")))
+							Deposit->ProcessEvent(Depleted, nullptr);
+					}
+				}
+				else Node->ExtractResourceAndGiveToPlayer(Body.Player, Yield);
+				const int32 Collected = Items->GetNumItems(Item) - Before;
+				if (Collected <= 0)
+				{
+					FinishJob(Job, TEXT("stopped"), TEXT("no resources extracted"));
+					return;
+				}
+				Job.Collected += Collected;
+			}
+			else if (Job.Kind == EManualJob::Craft)
+			{
+				const TSubclassOf<UFGRecipe> Recipe(Job.Recipe.Get());
+				if (!CompleteCraft(World, Bench, Recipe, Items))
+				{
+					FinishJob(Job, TEXT("stopped"), TEXT("missing ingredients or room for the craft"));
+					return;
+				}
+			}
+			else
+			{
+				FInventoryStack Picked;
+				if (!WorkerPickup(CastChecked<AFGItemPickup>(Target), Items, Picked))
+				{
+					FinishJob(Job, TEXT("stopped"), TEXT("pickup unavailable or inventory full"));
+					return;
+				}
+				Job.Collected = Picked.NumItems;
+			}
+			Job.CycleStarted += Job.Duration;
+			if (++Job.Completed == Job.Count)
+			{
+				FinishJob(Job, TEXT("completed"));
 				return;
 			}
-			const TSubclassOf<UFGItemDescriptor> Item(Node->GetResourceClass().Get());
-			const int32 Yield = Node->GetNumResourcesPerExtract();
-			if (!Item || Yield <= 0 || !Items->HasEnoughSpaceForStack(FInventoryStack(Yield, Item)))
-			{
-				FinishJob(Job, TEXT("stopped"), TEXT("inventory has no room for the mining yield"));
-				return;
-			}
-			const int32 Before = Items->GetNumItems(Item);
-			if (Body.Worker)
-			{
-				const int32 Extracted = Node->ExtractResource(Yield);
-				if (Extracted > 0) Items->AddStack(FInventoryStack(Extracted, Item));
-			}
-			else Node->ExtractResourceAndGiveToPlayer(Body.Player, Yield);
-			Job.Collected += Items->GetNumItems(Item) - Before;
 		}
-		else if (Job.Kind == EManualJob::Craft)
-		{
-			const TSubclassOf<UFGRecipe> Recipe(Job.Recipe.Get());
-			if (!CompleteCraft(World, Bench, Recipe, Items))
-			{
-				FinishJob(Job, TEXT("stopped"), TEXT("missing ingredients or room for the craft"));
-				return;
-			}
-		}
-		else
-		{
-			FInventoryStack Picked;
-			if (!WorkerPickup(CastChecked<AFGItemPickup>(Target), Items, Picked))
-			{
-				FinishJob(Job, TEXT("stopped"), TEXT("pickup unavailable or inventory full"));
-				return;
-			}
-			Job.Collected = Picked.NumItems;
-		}
-		Job.CycleStarted = Now;
-		if (++Job.Completed == Job.Count) FinishJob(Job, TEXT("completed"));
 	}
 
 	void StartManualJob(FManualJob&& Next, const TCHAR* Task)
@@ -406,7 +427,7 @@ namespace
 			}
 			if ((Worker && Worker->IsBusy()) || (Current && Current->Timer.IsValid()))
 			{
-				Result = McpManualError(TEXT("the body already has an active job"));
+				Result = McpManualError(TEXT("a hand mining or crafting job is already active for this body"));
 				return;
 			}
 			FManualJob Next;
@@ -680,8 +701,10 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 				|| !CanReachFoliage(Body, Component, Id, Location)) return;
 			if (Worker)
 			{
+				UStaticMesh* Mesh = Component->GetStaticMesh();
+				if (!Mesh) return;
 				const auto* Data = Cast<UFGFoliageResourceUserData>(
-					Component->GetStaticMesh()->GetAssetUserDataOfClass(UFGFoliageResourceUserData::StaticClass()));
+					Mesh->GetAssetUserDataOfClass(UFGFoliageResourceUserData::StaticClass()));
 				const auto* Drops = Data ? FindFProperty<FArrayProperty>(Data->GetClass(), TEXT("mPickupItems")) : nullptr;
 				if (!Drops) return;
 				const auto& Table = *Drops->ContainerPtrToValuePtr<TArray<FItemDropWithChance>>(Data);
@@ -797,14 +820,29 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			{
 				const FStructProperty* CostField = FindFProperty<FStructProperty>(Pod->GetClass(), TEXT("mUnlockCost"));
 				if (!CostField) return;
-				const auto& Unlock = *CostField->ContainerPtrToValuePtr<FFGDropPodUnlockCost>(Pod);
+				auto& Unlock = *CostField->ContainerPtrToValuePtr<FFGDropPodUnlockCost>(Pod);
+				const bool bItemCost = Unlock.CostType == EFGDropPodUnlockCostType::Item;
 				TArray<FItemAmount> Cost;
-				if (Unlock.CostType == EFGDropPodUnlockCostType::Item) Cost.Add(Unlock.ItemCost);
+				if (bItemCost) Cost.Add(Unlock.ItemCost);
 				bool bOpened = false;
-				if (!Wallet.Resolve(World) || !McpInternal::WithPlayerWallet(World, Player, Wallet, Cost, [&](UFGInventoryComponent*)
+				if (!Wallet.Resolve(World)) return;
+				if (Worker && Player && Wallet.Debit(Cost))
 				{
+					// The item cost is already paid. Run the native pod opening
+					// and loot path without substituting the pioneer’s inventory.
+					const TGuardValue<EFGDropPodUnlockCostType> CostType(Unlock.CostType,
+						bItemCost ? EFGDropPodUnlockCostType::None : Unlock.CostType);
 					bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
-				}) || !bOpened)
+					if (!bOpened) Wallet.Refund(Cost);
+				}
+				else if (!Worker)
+				{
+					McpInternal::WithPlayerWallet(World, Player, Wallet, Cost, [&](UFGInventoryComponent*)
+					{
+						bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
+					});
+				}
+				if (!bOpened)
 				{
 					Result = McpManualError(TEXT("crash site power or item requirement is unmet"));
 					return;
