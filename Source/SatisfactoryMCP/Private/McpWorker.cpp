@@ -1,10 +1,16 @@
 #include "McpWorker.h"
 #include "McpToolsInternal.h"
 
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Animation/Skeleton.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Components/WorldPartitionStreamingSourceComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "EngineUtils.h"
 #include "FGActorRepresentationManager.h"
 #include "FGCharacterPlayer.h"
@@ -23,6 +29,43 @@ namespace
 	constexpr double WorkerStepDown = 64.0;
 	constexpr double WorkerFootClearance = 3.0;
 	constexpr double WorkerMaxStepDistance = 25.0;
+
+	UAnimSequence* FindPioneerIdle(const USkeletalMesh* BodyMesh)
+	{
+		const USkeleton* Skeleton = BodyMesh->GetSkeleton();
+		if (!Skeleton) return nullptr;
+
+		const FString SkeletonPath = Skeleton->GetPathName();
+		const auto& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		TArray<FAssetData> Sequences;
+		Registry.GetAssetsByClass(UAnimSequence::StaticClass()->GetClassPathName(), Sequences);
+		Sequences.RemoveAll([&](const FAssetData& Asset)
+		{
+			const FString Name = Asset.AssetName.ToString();
+			FString AssetSkeleton;
+			return !Name.Contains(TEXT("Idle")) || !Asset.GetTagValue(TEXT("Skeleton"), AssetSkeleton)
+				|| !AssetSkeleton.Contains(SkeletonPath);
+		});
+		// The base idle has fewer qualifiers than the equipment and action idles.
+		Sequences.Sort([](const FAssetData& Left, const FAssetData& Right)
+		{
+			const FString LeftName = Left.AssetName.ToString();
+			const FString RightName = Right.AssetName.ToString();
+			return LeftName.Len() == RightName.Len() ? LeftName < RightName : LeftName.Len() < RightName.Len();
+		});
+		for (const FAssetData& Asset : Sequences)
+		{
+			if (auto* Animation = Cast<UAnimSequence>(Asset.GetAsset())) return Animation;
+		}
+		return nullptr;
+	}
+
+	template <typename MeshComponent>
+	void CopyWorkerMaterials(MeshComponent* Target, const MeshComponent* Source)
+	{
+		for (int32 Index = 0; Index < Source->GetNumMaterials(); ++Index)
+			Target->SetMaterial(Index, Source->GetMaterial(Index));
+	}
 
 	FMcpToolResult WorkerError(const FString& Message)
 	{
@@ -72,6 +115,10 @@ AMcpWorker::AMcpWorker()
 	Mesh->SetupAttachment(Body);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Helmet = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("PioneerHelmet"));
+	Helmet->SetupAttachment(Mesh);
+	Helmet->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
 	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("WorkerLabel"));
 	Label->SetupAttachment(Body);
 	Label->SetRelativeLocation(FVector(0, 0, WorkerHalfHeight + 42.0));
@@ -172,7 +219,8 @@ bool AMcpWorker::AddAsRepresentation()
 	ResolveMarkerTexture();
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
 	if (!Manager || !MarkerTexture || WorkerName.IsEmpty()) return false;
-	bMarker = Manager->FindActorRepresentation(this) != nullptr || Manager->CreateAndAddNewRepresentation(this) != nullptr;
+	bMarker = Manager->FindActorRepresentation(this) != nullptr
+		|| Manager->CreateAndAddNewRepresentation(this, false, UMcpWorkerRepresentation::StaticClass()) != nullptr;
 	return bMarker;
 }
 
@@ -199,11 +247,20 @@ void AMcpWorker::RefreshAppearance(AFGCharacterPlayer* Pioneer)
 		{
 			Mesh->SetSkeletalMeshAsset(Source->GetSkeletalMeshAsset());
 			Mesh->SetRelativeTransform(Source->GetComponentTransform().GetRelativeTransform(Pioneer->GetActorTransform()));
-			for (int32 Index = 0; Index < Source->GetNumMaterials(); ++Index)
-			{
-				UMaterialInterface* Material = Source->GetMaterial(Index);
-				Mesh->SetMaterial(Index, Material);
-			}
+			CopyWorkerMaterials(Mesh.Get(), Source);
+			if (auto* Idle = FindPioneerIdle(Source->GetSkeletalMeshAsset()))
+				Mesh->PlayAnimation(Idle, true);
+		}
+	}
+	if (!Helmet->GetStaticMesh() && Mesh->GetSkeletalMeshAsset())
+	{
+		const auto* Source = Cast<UStaticMeshComponent>(McpInternal::ReflectObjectField(Pioneer, TEXT("mHelmetMesh")));
+		if (Source && Source->GetStaticMesh())
+		{
+			Helmet->SetStaticMesh(Source->GetStaticMesh());
+			Helmet->AttachToComponent(Mesh, FAttachmentTransformRules::KeepRelativeTransform, Source->GetAttachSocketName());
+			Helmet->SetRelativeTransform(Source->GetRelativeTransform());
+			CopyWorkerMaterials(Helmet.Get(), Source);
 		}
 	}
 }
@@ -248,7 +305,7 @@ void AMcpWorker::RefreshLabel()
 void AMcpWorker::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if ((!bMarker || !Mesh->GetSkeletalMeshAsset()) && GetWorld()->GetTimeSeconds() >= NextAppearanceAttempt)
+	if ((!bMarker || !Mesh->GetSkeletalMeshAsset() || !Helmet->GetStaticMesh()) && GetWorld()->GetTimeSeconds() >= NextAppearanceAttempt)
 	{
 		NextAppearanceAttempt = GetWorld()->GetTimeSeconds() + 1.0;
 		RefreshAppearance(McpInternal::LocalCharacter(GetWorld()));
@@ -353,6 +410,9 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 	Reply->SetStringField(TEXT("task"), Task);
 	Reply->SetStringField(TEXT("status"), Status);
 	Reply->SetBoolField(TEXT("hasPioneerMesh"), Mesh->GetSkeletalMeshAsset() != nullptr);
+	Reply->SetBoolField(TEXT("hasPioneerHelmet"), Helmet->GetStaticMesh() != nullptr);
+	const auto* Animation = Mesh->GetSingleNodeInstance();
+	Reply->SetStringField(TEXT("pioneerAnimation"), GetNameSafe(Animation ? Animation->GetCurrentAsset() : nullptr));
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
 	auto* Representation = Manager && bMarker ? Manager->FindActorRepresentation(this) : nullptr;
 	Reply->SetBoolField(TEXT("hasMapMarker"), Representation && Representation->GetShouldShowOnMap());

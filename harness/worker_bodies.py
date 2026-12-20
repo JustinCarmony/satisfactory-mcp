@@ -20,7 +20,8 @@ class WorkerScenario(Scenario):
 
     def visible(self, rows):
         return len(rows) == len(NAMES) and all(
-            row["hasPioneerMesh"] and row["hasMapMarker"] and row["marker"]["shownInCompass"]
+            row["hasPioneerMesh"] and row["hasPioneerHelmet"] and row["pioneerAnimation"] != "None"
+            and row["hasMapMarker"] and row["marker"]["shownInCompass"]
             and row["marker"]["name"] == name and row["marker"]["icon"] not in ("", "None")
             and distance(row, row["marker"]) < 0.10
             for name, row in rows.items()
