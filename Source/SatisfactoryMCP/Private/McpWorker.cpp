@@ -240,9 +240,11 @@ void AMcpWorker::StartMove(const FVector& Destination, bool bJump)
 	MoveState = TEXT("running");
 	if (bJump)
 	{
-		const bool bMoved = SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics);
-		if (bMoved) UpdateRepresentation();
-		StopMove(bMoved ? TEXT("arrived") : TEXT("blocked"));
+		SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics);
+		const bool bArrived = GetActorLocation().Equals(Destination, 0.1);
+		if (bArrived) UpdateRepresentation();
+		StopMove(bArrived ? TEXT("arrived") : TEXT("blocked"),
+			bArrived ? TEXT("") : TEXT("could not relocate to the requested point"));
 		return;
 	}
 	SetTask(TEXT("Walking"));
