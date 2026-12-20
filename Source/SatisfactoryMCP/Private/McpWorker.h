@@ -16,16 +16,6 @@ class UWorldPartitionStreamingSourceComponent;
 class FJsonObject;
 
 UCLASS()
-class UMcpWorkerRepresentation : public UFGActorRepresentation
-{
-	GENERATED_BODY()
-
-public:
-	virtual bool NeedsDynamicCompassRepresentationScale() const override { return true; }
-	virtual float CalculateCompassRepresentationScale(APlayerController*, float) const override { return 0.55f; }
-};
-
-UCLASS()
 class AMcpWorker : public AActor, public IFGSaveInterface, public IFGActorRepresentationInterface
 {
 	GENERATED_BODY()

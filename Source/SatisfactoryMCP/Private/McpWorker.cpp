@@ -43,15 +43,8 @@ namespace
 		{
 			const FString Name = Asset.AssetName.ToString();
 			FString AssetSkeleton;
-			return !Name.Contains(TEXT("Idle")) || !Asset.GetTagValue(TEXT("Skeleton"), AssetSkeleton)
+			return Name != TEXT("Idle_01") || !Asset.GetTagValue(TEXT("Skeleton"), AssetSkeleton)
 				|| !AssetSkeleton.Contains(SkeletonPath);
-		});
-		// The base idle has fewer qualifiers than the equipment and action idles.
-		Sequences.Sort([](const FAssetData& Left, const FAssetData& Right)
-		{
-			const FString LeftName = Left.AssetName.ToString();
-			const FString RightName = Right.AssetName.ToString();
-			return LeftName.Len() == RightName.Len() ? LeftName < RightName : LeftName.Len() < RightName.Len();
 		});
 		for (const FAssetData& Asset : Sequences)
 		{
@@ -220,7 +213,7 @@ bool AMcpWorker::AddAsRepresentation()
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
 	if (!Manager || !MarkerTexture || !MarkerMaterial || WorkerName.IsEmpty()) return false;
 	bMarker = Manager->FindActorRepresentation(this) != nullptr
-		|| Manager->CreateAndAddNewRepresentation(this, false, UMcpWorkerRepresentation::StaticClass()) != nullptr;
+		|| Manager->CreateAndAddNewRepresentation(this) != nullptr;
 	return bMarker;
 }
 
