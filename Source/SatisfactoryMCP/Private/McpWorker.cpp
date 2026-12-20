@@ -380,23 +380,30 @@ FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args)
 			Result = WorkerError(TEXT("this save already has five workers"));
 			return;
 		}
-		if (!bExplicit)
-		{
-			const double Radians = Count * (2.0 * PI / WorkerLimit);
-			At = Pioneer->GetActorLocation() + FVector(FMath::Cos(Radians), FMath::Sin(Radians), 0) * 190.0;
-			if (!WorkerGround(World, nullptr, At, 150.0, 200.0))
-			{
-				Result = WorkerError(TEXT("no nearby ground for the worker; supply x,y,z"));
-				return;
-			}
-		}
 		FActorSpawnParameters Params;
 		Params.OverrideLevel = World->PersistentLevel;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
-		AMcpWorker* Worker = World->SpawnActor<AMcpWorker>(At, FRotator::ZeroRotator, Params);
+		AMcpWorker* Worker = nullptr;
+		if (bExplicit) Worker = World->SpawnActor<AMcpWorker>(At, FRotator::ZeroRotator, Params);
+		else
+		{
+			TArray<FVector> Occupied;
+			for (TActorIterator<AMcpWorker> It(World); It; ++It) Occupied.Add(It->GetActorLocation());
+			for (int32 Sample = 0; Sample < 16 && !Worker; ++Sample)
+			{
+				const double Radians = (Sample % 8) * (2.0 * PI / 8.0);
+				const double Radius = Sample < 8 ? 190.0 : 340.0;
+				At = Pioneer->GetActorLocation() + FVector(FMath::Cos(Radians), FMath::Sin(Radians), 0) * Radius;
+				if (!WorkerGround(World, nullptr, At, 100.0, 150.0)) continue;
+				if (Occupied.ContainsByPredicate([&](const FVector& Position) { return FVector::DistSquared(Position, At) < FMath::Square(100.0); }))
+					continue;
+				Worker = World->SpawnActor<AMcpWorker>(At, FRotator::ZeroRotator, Params);
+			}
+		}
 		if (!Worker)
 		{
-			Result = WorkerError(TEXT("worker spawn point is obstructed"));
+			Result = WorkerError(bExplicit ? TEXT("worker spawn point is obstructed")
+				: TEXT("no clear ground near the pioneer; supply x,y,z"));
 			return;
 		}
 		Worker->Initialize(Name, Pioneer);

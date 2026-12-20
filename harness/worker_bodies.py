@@ -66,14 +66,17 @@ class WorkerScenario(Scenario):
         check(all(row["completedCycles"] == cycles for row in rows) and expected - 0.1 <= elapsed <= expected + 1.5, rows, elapsed)
         return {"elapsedWorldSeconds": elapsed, "jobs": rows}
 
-    def bodies(self, mining_bodies, nodes, crafting_bodies, benches, walk_target, ore="Iron Ore", ingot="Iron Ingot"):
+    def bodies(self, mining_bodies, nodes, crafting_bodies, benches, walk_target, ore="Iron Ore", ingot="Iron Ingot",
+               spawn_positions=None):
         build = self.bind()
         self.call("save_game", {"name": "mcp_loop_before_worker_bodies"})
         original = self.pioneer()
         check(not self.workers(), "Start with a test save that has no workers")
-        for name, at in zip(NAMES, mining_bodies, strict=True):
+        for name, at in zip(NAMES, spawn_positions or mining_bodies, strict=True):
             result = self.call("spawn_worker", {"name": name, **xyz(at)})
             check(not result["inventory"] and result["name"] == name, result)
+        for name, point in zip(NAMES, mining_bodies, strict=True):
+            self.jump(name, point)
         labels = self.until(self.workers, self.visible, timeout=10)
         check(self.call("spawn_worker", {"name": NAMES[0].lower()}, allow_error=True).get("error"))
         check(distance(mining_bodies[0], original[1]) > 8 and distance(crafting_bodies[0], original[1]) > 8)
