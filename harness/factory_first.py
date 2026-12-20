@@ -1815,13 +1815,13 @@ def reconcile_attempt(run, attempt, attempt_file, *, check_only=False):
 
 def run_step(run, node, attempt_file=None):
     name = node["id"]
-    scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
-    if name == "courtyard_reinforced_plates" and node["status"] == "implemented":
+    if node["status"] != "implemented":
+        raise McpError(f"The council or live verification has not prepared {name} yet")
+    scenario = getattr(run, node["scenario"], None)
+    if name == "courtyard_reinforced_plates":
         plan = courtyard_plates_preflight(run)
         scenario = lambda: build_courtyard_plates(run, plan)
-    if scenario is None:
-        raise McpError(f"The council or live verification has not prepared {name} yet")
-    if name == "bootstrap_courtyard_plates":
+    elif name == "bootstrap_courtyard_plates":
         plan = courtyard_plate_batch_plan(run)
         scenario = lambda: bootstrap_courtyard_plates(run, plan)
     elif name == "restore_courtyard_supply":
@@ -1833,6 +1833,8 @@ def run_step(run, node, attempt_file=None):
         courtyard_wire_preflight(run)
     elif name == "part_assembly":
         part_assembly_plan(run)
+    if scenario is None:
+        raise McpError(f"The council or live verification has not prepared {name} yet")
     if attempt_file is not None:
         run.check_takeover()
     attempt = {}

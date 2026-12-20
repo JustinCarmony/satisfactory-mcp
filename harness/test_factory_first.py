@@ -26,6 +26,22 @@ class CampaignBurnerRefillTest(unittest.TestCase):
         self.assertEqual(refund["slot"], "storage")
 
 
+class CampaignDispatchTest(unittest.TestCase):
+    def test_courtyard_supply_and_plate_batch_dispatch_without_factory_run_methods(self):
+        for name, preflight in (
+            ("restore_courtyard_supply", "courtyard_supply_plan"),
+            ("bootstrap_courtyard_plates", "courtyard_plate_batch_plan"),
+        ):
+            with self.subTest(name=name):
+                run = Mock(spec=campaign.FactoryRun)
+                node = {"id": name, "status": "implemented", "scenario": name}
+                with patch.object(campaign, preflight) as prepare, patch.object(campaign, name) as execute:
+                    campaign.run_step(run, node)
+                prepare.assert_called_once_with(run)
+                execute.assert_called_once_with(run, prepare.return_value)
+                run.record.assert_called_once_with(name, execute.return_value)
+
+
 class ContinuousCampaignTest(unittest.TestCase):
     def setUp(self):
         self.nodes = campaign.parse_capabilities(campaign.GRAPH)
