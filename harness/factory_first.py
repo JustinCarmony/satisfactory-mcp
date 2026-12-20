@@ -129,6 +129,19 @@ class FactoryRun:
                 )
         print(f"{node} PASS  {result.get('summary', '')}", flush=True)
 
+    def record_attempt(self, node, error):
+        stamp = datetime.now(ZoneInfo("America/Denver"))
+        image_name = f"attempt-{stamp:%Y%m%d-%H%M%S}-{node}"
+        try:
+            viewport = self.viewport(image_name)
+        except (McpError, OSError):
+            viewport = None
+        with (self.directory / "journal.md").open("a", encoding="utf-8") as journal:
+            journal.write(f"\n## {node.replace('_', ' ').capitalize()} paused · {stamp.isoformat(timespec='seconds')}\n\n")
+            journal.write(f"The live check stopped with this result.\n\n```text\n{error}\n```\n")
+            if viewport:
+                journal.write(f"\n![Live viewport at the interruption]({viewport})\n")
+
     def landing(self):
         self.guard()
         saves = self.client.call("list_saves", {"session": SESSION, "limit": 100})["saves"]
@@ -263,15 +276,20 @@ def build_concrete_quarry(run):
             output["cy"] + along * along_y + side * side_y,
         )
 
-    cells = [site(along, side) for along in (15, 23, 31, 39) for side in (0, 8)]
-    plane = max(ground_z(run.client, *cell) for cell in cells) + 1
-    for x, y in cells:
-        run.place("Foundation (1\u202fm)", x, y, plane, flat_z=plane, grid=8)
+    upper_deck = [site(along, side) for along in (15, 23) for side in (0, 8)]
+    loading_apron = [site(along, side) for along in (31, 39) for side in (0, 8)]
+    upper_ground = max(ground_z(run.client, *cell) for cell in upper_deck)
+    lower_ground = max(ground_z(run.client, *cell) for cell in loading_apron)
+    apron = max(lower_ground + 1, upper_ground - 1)
+    deck = apron + 2
+    for cells, height in ((upper_deck, deck), (loading_apron, apron)):
+        for x, y in cells:
+            run.place("Foundation (1\u202fm)", x, y, height, flat_z=height, grid=8)
     yaw = math.degrees(math.atan2(along_y, along_x)) - 90
-    quarry = run.place("Constructor", *site(21, 0), plane + 0.6, flat_z=plane + 0.51, yaw=yaw)
-    store = run.place("Storage Container", *site(37, 0), plane + 0.6, flat_z=plane + 0.51, yaw=yaw)
-    burner = run.place("Desc_GeneratorBiomass_Automated_C", *site(28, 8), plane + 0.6, flat_z=plane + 0.51)
-    pole = run.place("Power Pole Mk.1", *site(15, 7), plane + 0.6)
+    quarry = run.place("Constructor", *site(17, 4), deck + 0.6, flat_z=deck + 0.51, yaw=yaw)
+    store = run.place("Storage Container", *site(34, 4), apron + 0.6, flat_z=apron + 0.51, yaw=yaw)
+    burner = run.place("Desc_GeneratorBiomass_Automated_C", *site(31, 11), apron + 0.6, flat_z=apron + 0.51)
+    pole = run.place("Power Pole Mk.1", *site(13, 11), deck + 0.6)
     recipe = run.mutate("set_recipe", {**quarry["at"], "recipe": "Recipe_Concrete_C"})
     if recipe["recipe"] != "Recipe_Concrete_C":
         raise McpError(f"The quarry selected the wrong recipe: {recipe}")
@@ -349,7 +367,12 @@ def main():
             scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
             if scenario is None:
                 raise McpError(f"The council or live verification has not prepared {node['id']} yet")
-            run.record(node["id"], scenario())
+            try:
+                outcome = scenario()
+            except (McpError, OSError, AssertionError) as error:
+                run.record_attempt(node["id"], error)
+                raise
+            run.record(node["id"], outcome)
 
 
 if __name__ == "__main__":
