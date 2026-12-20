@@ -974,84 +974,43 @@ namespace
 				return;
 			}
 			UFGInventoryComponent* TargetInv = nullptr;
-			auto PropInv=[&](AActor* A,const TCHAR* Name)->UFGInventoryComponent*
-			{
-				for (TFieldIterator<FObjectProperty> Pit(A->GetClass()); Pit; ++Pit)
-				{
-					if (FCString::Stricmp(*Pit->GetName(), Name) == 0)
-					{
-						UObject* V = Pit->GetObjectPropertyValue(A);
-						return Cast<UFGInventoryComponent>(V);
-					}
-				}
-				return nullptr;
-			};
 			if (bStorage)
 			{
 				const FVector Center(NX * 100.0, NY * 100.0, NZ * 100.0);
-				// fuel generators within 15 m win over storages at any distance
+				double GeneratorDistance = FMath::Square(3000.0);
+				UFGInventoryComponent* GeneratorInventory = nullptr;
 				for (TActorIterator<AFGBuildableGeneratorFuel> It(World); It; ++It)
 				{
-					if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-					const float D = FVector::Dist((*It)->GetActorLocation(), Center);
-					if (D < 1500.f)
+					if (!IsValid(*It)) continue;
+					const double Distance = FVector::DistSquared(It->GetActorLocation(), Center);
+					if (Distance >= GeneratorDistance) continue;
+					if (UFGInventoryComponent* Fuel = Cast<UFGInventoryComponent>(
+						ReflectObjectField(*It, TEXT("mFuelInventory"))))
 					{
-						TargetInv = (*It)->GetFuelInventory();
-						if (!TargetInv) TargetInv = PropInv(*It, TEXT("mFuelInventory"));
-						if (!TargetInv)
-						{
-							TArray<UFGInventoryComponent*> Invs;
-							(*It)->GetComponents<UFGInventoryComponent>(Invs);
-							for (UFGInventoryComponent* I : Invs)
-							{
-								if (I) { TargetInv = I; break; }
-							}
-						}
-						if (TargetInv) break;
+						GeneratorDistance = Distance;
+						GeneratorInventory = Fuel;
 					}
 				}
-			}
-			if (bStorage)
-			{
-				if (!TargetInv)
+
+				double StorageDistance = TNumericLimits<double>::Max();
+				for (TActorIterator<AFGBuildableStorage> It(World); It; ++It)
 				{
-					const FVector Center(NX * 100.0, NY * 100.0, NZ * 100.0);
-					float BestDist = TNumericLimits<float>::Max();
-					for (TActorIterator<AFGBuildableStorage> It(World); It; ++It)
-					{
-						if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-						const float D = FVector::Dist((*It)->GetActorLocation(), Center);
-						UFGInventoryComponent* SI = StorageInventoryOf(*It);
-						if (!SI) SI = PropInv(*It, TEXT("mInventory"));
-						if (D < BestDist && SI)
-						{
-							BestDist = D;
-							TargetInv = SI;
-						}
-					}
-					if (!TargetInv)
-					{
-						// generators: fill the fuel inventory when pointing at one
-						for (TActorIterator<AFGBuildableGeneratorFuel> It(World); It; ++It)
-						{
-							if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-							const float D = FVector::Dist((*It)->GetActorLocation(), Center);
-							if (D < 3000.f && (*It)->GetFuelInventory())
-							{
-								TargetInv = (*It)->GetFuelInventory();
-								break;
-							}
-						}
-					}
-					if (!TargetInv)
-					{
-						APlayerController* PC0 = World->GetFirstPlayerController();
-						AFGCharacterPlayer* Ch0 = PC0 ? Cast<AFGCharacterPlayer>(PC0->GetPawn()) : nullptr;
-						if (Ch0) TargetInv = Ch0->GetInventory(); // fell back to player inventory, caller can move it via UI/belt
-					}
+					if (!IsValid(*It)) continue;
+					const double Distance = FVector::DistSquared(It->GetActorLocation(), Center);
+					if (Distance >= StorageDistance) continue;
+					UFGInventoryComponent* Storage = StorageInventoryOf(*It);
+					if (!Storage) Storage = Cast<UFGInventoryComponent>(ReflectObjectField(*It, TEXT("mInventory")));
+					if (!Storage) continue;
+					StorageDistance = Distance;
+					TargetInv = Storage;
+				}
+				if (GeneratorInventory && (!TargetInv ||
+					(GeneratorDistance <= FMath::Square(1500.0) && GeneratorDistance <= StorageDistance)))
+				{
+					TargetInv = GeneratorInventory;
 				}
 			}
-			else
+			if (!TargetInv)
 			{
 				APlayerController* PC = World->GetFirstPlayerController();
 				AFGCharacterPlayer* Char = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
