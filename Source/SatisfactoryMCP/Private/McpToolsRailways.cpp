@@ -4,6 +4,7 @@
 #include "Buildables/FGBuildableTrainPlatform.h"
 #include "Buildables/FGBuildableTrainPlatformCargo.h"
 #include "Engine/World.h"
+#include "Components/PrimitiveComponent.h"
 #include "EngineUtils.h"
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
@@ -67,7 +68,7 @@ namespace McpRailways
 		if (Best)
 		{
 			FHitResult Hit = McpInternal::MakePointHit(Best->GetComponentLocation(), Best->GetOwner(), FVector::UpVector);
-			Hit.Component = Best;
+			Hit.Component = Best->GetOwner()->FindComponentByClass<UPrimitiveComponent>();
 			return Hit;
 		}
 		FHitResult Hit;
