@@ -2035,9 +2035,20 @@ namespace
 					CompA ? *AInfo : TEXT("null"), CompB ? *BInfo : TEXT("null"));
 				return;
 			}
+			// A direct line between the two connectors means the call is a repeat: report it and
+			// never charge or spawn again. Circuit identity alone misses unpowered circuits.
+			bool bDirectlyWired = false;
+			for (TActorIterator<AFGBuildableWire> It(World); It && !bDirectlyWired; ++It)
+			{
+				AFGBuildableWire* Existing = *It;
+				if (!IsValid(Existing)) continue;
+				UFGCircuitConnectionComponent* C0 = Existing->GetConnection(0);
+				UFGCircuitConnectionComponent* C1 = Existing->GetConnection(1);
+				bDirectlyWired = (C0 == CompA && C1 == CompB) || (C0 == CompB && C1 == CompA);
+			}
 			UObject* CircA = CircuitOf(CompA);
 			UObject* CircB = CircuitOf(CompB);
-			if (CircA && CircA == CircB)
+			if (bDirectlyWired || (CircA && CircA == CircB))
 			{
 				Result = FString::Printf(TEXT("{\"alreadyConnected\":true,\"a\":%s,\"b\":%s,\"chargedFrom\":\"none\",\"charged\":[]}"), *AInfo, *BInfo);
 				return;
