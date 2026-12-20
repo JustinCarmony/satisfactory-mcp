@@ -54,8 +54,8 @@ nodes:
     prerequisites: [session_new_game]
     tools: [build, wire, list_recipes, get_player_inventory, list_storages, transfer_machine_item, capture_view]
     scenario: scenario_wire_payment
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/wire_payment.jpg | player and storage each paid 1 Cable; empty sources, duplicate, and free calls verified"
 
   - id: mam_research_real
     wave: 1
