@@ -151,9 +151,9 @@ nodes:
     wave: 3
     proves: Build Truck Stations (load/unload) and Tractor/Truck, configure fuel and autopilot route, and verify cargo transfer.
     prerequisites: [space_elevator_phase1_real]
-    tools: [build]
+    tools: [build, wire, get_truck_station, stock_truck_transport, build_vehicle_path, set_truck_route]
     scenario: scenario_wheeled_vehicles_e2e
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: trains_e2e

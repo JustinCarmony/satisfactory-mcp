@@ -80,3 +80,7 @@ FMcpToolResult ToolDronePortStatus(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolPairDronePorts(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolStockDronePort(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolLinkPortals(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolTruckStation(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolStockTruckTransport(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolSetTruckRoute(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBuildVehiclePath(const TSharedPtr<FJsonObject>& Args);

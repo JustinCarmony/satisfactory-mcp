@@ -3690,8 +3690,14 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonQuantum = LR"json(
 	,{"name":"link_portals","description":"Link the powered Main and Satellite Portal at the supplied coordinates using the game's normal pairing rules. Existing links to other portals are preserved.","inputSchema":{"type":"object","properties":{"main_x":{"type":"number"},"main_y":{"type":"number"},"main_z":{"type":"number"},"satellite_x":{"type":"number"},"satellite_y":{"type":"number"},"satellite_z":{"type":"number"}},"required":["main_x","main_y","main_z","satellite_x","satellite_y","satellite_z"]}}
 	)json";
+	static const TCHAR* ToolsJsonTrucks = LR"json(
+	,{"name":"get_truck_station","description":"Read truck-station cargo, fuel, and native path waypoint. Set load=true or load=false to change the mode.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"load":{"type":"boolean"}},"required":["x","y","z"]}},
+	{"name":"stock_truck_transport","description":"Transfer player inventory to truck-station cargo or fuel, or to a truck's fuel slot.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"target":{"type":"string","enum":["station","truck"]},"slot":{"type":"string","enum":["cargo","fuel"]},"item":{"type":"string"},"count":{"type":"integer"}},"required":["x","y","z","target","slot","item","count"]}},
+	{"name":"set_truck_route","description":"Read route and autopilot status by vehicle id or nearby coordinates. Optionally replace waypoints by their native IDs, and enable or disable autopilot.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"id":{"type":"string"},"waypoints":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}}}},
+	{"name":"build_vehicle_path","description":"Place a native vehicle path segment between two locations or nearby existing nodes. Query defaults to Tractor Vehicle Path.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + FString(ToolsJsonQuantum) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + FString(ToolsJsonQuantum) + FString(ToolsJsonTrucks) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3706,6 +3712,14 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 		return ToolStockDronePort(Args);
 	if (ToolName == TEXT("link_portals"))
 		return ToolLinkPortals(Args);
+	if (ToolName == TEXT("get_truck_station"))
+		return ToolTruckStation(Args);
+	if (ToolName == TEXT("stock_truck_transport"))
+		return ToolStockTruckTransport(Args);
+	if (ToolName == TEXT("set_truck_route"))
+		return ToolSetTruckRoute(Args);
+	if (ToolName == TEXT("build_vehicle_path"))
+		return ToolBuildVehiclePath(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{
