@@ -31,6 +31,7 @@ class CampaignDispatchTest(unittest.TestCase):
         for name, preflight in (
             ("restore_courtyard_supply", "courtyard_supply_plan"),
             ("bootstrap_courtyard_plates", "courtyard_plate_batch_plan"),
+            ("bootstrap_courtyard_rotors", "courtyard_rotor_batch_plan"),
         ):
             with self.subTest(name=name):
                 run = Mock(spec=campaign.FactoryRun)
