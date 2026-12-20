@@ -3696,8 +3696,12 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"set_truck_route","description":"Read route and autopilot status by vehicle id or nearby coordinates. Optionally replace waypoints by their native IDs, and enable or disable autopilot.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"id":{"type":"string"},"waypoints":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}}}},
 	{"name":"build_vehicle_path","description":"Place a native vehicle path segment between two locations or nearby existing nodes. Query defaults to Tractor Vehicle Path.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}}
 	)json";
+	static const TCHAR* ToolsJsonTrack = LR"json(
+	,{"name":"build_railway","description":"Build a Railway between two coordinates using the native hologram and snapping to nearby rail connections.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"get_rail_platform","description":"Read Train Station or Freight Platform rail connections and cargo. Optionally change freight load mode and transfer player inventory to the freight platform.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"load":{"type":"boolean"},"item":{"type":"string"},"count":{"type":"integer"}},"required":["x","y","z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + FString(ToolsJsonQuantum) + FString(ToolsJsonTrucks) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + FString(ToolsJsonQuantum) + FString(ToolsJsonTrucks) + FString(ToolsJsonTrack) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3720,6 +3724,10 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 		return ToolSetTruckRoute(Args);
 	if (ToolName == TEXT("build_vehicle_path"))
 		return ToolBuildVehiclePath(Args);
+	if (ToolName == TEXT("build_railway"))
+		return ToolBuildRailway(Args);
+	if (ToolName == TEXT("get_rail_platform"))
+		return ToolRailPlatform(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{

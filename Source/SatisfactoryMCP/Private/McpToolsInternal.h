@@ -84,3 +84,5 @@ FMcpToolResult ToolTruckStation(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolStockTruckTransport(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolSetTruckRoute(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuildVehiclePath(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBuildRailway(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolRailPlatform(const TSharedPtr<FJsonObject>& Args);

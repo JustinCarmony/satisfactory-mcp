@@ -160,9 +160,9 @@ nodes:
     wave: 3
     proves: Build Railroad Track loop/line, Train Stations, Freight Platforms (solid + fluid), Locomotive + Freight Cars, configure timetable and self-driving, and verify cargo transfer.
     prerequisites: [oil_refinery_packager_fuel_power]
-    tools: [list_trains, set_train_timetable, set_train_self_driving]
+    tools: [build, build_railway, get_rail_platform, list_trains, set_train_timetable, get_pipe_status]
     scenario: scenario_trains_e2e
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: drones_e2e

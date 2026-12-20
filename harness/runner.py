@@ -1994,6 +1994,134 @@ def scenario_wheeled_vehicles_e2e(client: McpClient, ctx: dict[str, Any]) -> tup
     return f"Autopilot transferred all {count} Iron Plate between the two Truck Stations", capture
 
 
+def scenario_trains_e2e(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 7})
+    pos = ctx["player_pos"]
+    ox, oy, _ = find_clear_flat_origin(client, pos["x"] + 340, pos["y"] + 350)
+    samples = [ground_z(client, ox + x, oy + y) for x in (0, 50, 100, 150) for y in (0, 42, 84)]
+    oz = max(samples) + 2.5
+    client.call("teleport_player", {"x": ox - 10, "y": oy - 10, "z": oz + 7})
+    time.sleep(2)
+    # The two stations are parallel. The return track connects their opposite ends.
+    for y in (oy, oy + 88):
+        build_platform(client, ox, y, oz, 12, 4)
+
+    def place(name: str, x: float, y: float, **kwargs: Any) -> dict[str, Any]:
+        return build_with_recipe_cost(client, name, x, y, oz + 0.6, **kwargs)
+
+    def connect_end(parent: dict[str, Any], name: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        status = client.call("get_rail_platform", parent["at"])
+        tail = next(end for end in status["ends"] if end["typeIndex"] == 0 and not end["platformConnected"])
+        platform = build_with_recipe_cost(client, name, tail["x"], tail["y"], tail["z"])
+        attached = client.call("get_rail_platform", platform["at"])
+        assert any(end["platformConnected"] for end in attached["ends"]), attached
+        assert attached["trackGraph"] == status["trackGraph"], (status, attached)
+        return platform, attached
+
+    source = place("Train Station", ox + 39, oy + 12)
+    destination = place("Train Station", ox + 39, oy + 100, yaw=180, flat_z=oz + 0.51)
+    groups = []
+    for index, station in enumerate((source, destination)):
+        solid, _ = connect_end(station, "Freight Platform")
+        liquid, liquid_state = connect_end(solid, "Fluid Freight Platform")
+        origin = client.call("get_rail_platform", station["at"])
+        front = next(end["rail"] for end in origin["ends"] if not end["platformConnected"])
+        rear = next(end["rail"] for end in liquid_state["ends"] if not end["platformConnected"])
+        for cargo in (solid, liquid):
+            mode = client.call("get_rail_platform", {**cargo["at"], "load": index == 0})
+            assert mode["load"] == (index == 0) and not mode["cargo"], mode
+        direction = ((front["x"] - rear["x"]), (front["y"] - rear["y"]))
+        length = math.hypot(*direction)
+        groups.append((solid, liquid, front, rear, (direction[0] / length, direction[1] / length)))
+
+    def outside(port: dict[str, Any], vector: tuple[float, float], stand_off: int) -> dict[str, float]:
+        return {"x": port["x"] + vector[0] * stand_off, "y": port["y"] + vector[1] * stand_off, "z": port["z"]}
+
+    ensure_items(client, [{"item": "Steel Beam", "count": 200}, {"item": "Steel Pipe", "count": 200}])
+    for start, finish in ((groups[0], groups[1]), (groups[1], groups[0])):
+        front, rear = start[2], finish[3]
+        x2, y2 = finish[4]
+        points = [front, outside(front, start[4], 37), outside(rear, (-x2, -y2), 37), rear]
+        for a, b in zip(points, points[1:]):
+            section = client.call("build_railway", {
+                **{f"from_{axis}": a[axis] for axis in ("x", "y", "z")},
+                **{f"to_{axis}": b[axis] for axis in ("x", "y", "z")},
+            })
+            assert "built" in section, section
+
+    rail_a = client.call("get_rail_platform", source["at"])
+    rail_b = client.call("get_rail_platform", destination["at"])
+    assert rail_a["trackGraph"] >= 0 and rail_a["trackGraph"] == rail_b["trackGraph"], (rail_a, rail_b)
+
+    bio = next(row for row in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+               if row["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
+    ensure_items(client, [{"item": "Cable", "count": 100}, {"item": "Copper Sheet", "count": 100}])
+    pole = place("Power Pole Mk.3", ox + 69, oy + 8)
+    supply = {**pole["at"], "z": pole["at"]["z"] + 10}
+    powered = [source, destination]
+    for dx in (56, 67, 78, 88):
+        ensure_items(client, bio["ingredients"])
+        generator = place("Desc_GeneratorBiomass_Automated_C", ox + dx, oy + 2)
+        fuel = client.call("give_item", {"item": "Solid Biofuel", "count": 150, **{
+            f"storage_{axis}": value for axis, value in generator["at"].items()
+        }})
+        assert fuel["target"] == generator["built"] and fuel["added"] == 150, fuel
+        powered.append(generator)
+    packager = place("Packager", ox + 12, oy + 23)
+    powered.append(packager)
+    for actor in powered:
+        status = machine_status_at(client, actor["at"], actor["built"])
+        socket = status["powerSockets"][0]
+        wire = client.call("wire", {
+            **{f"{axis}1": value for axis, value in supply.items()},
+            **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 4, "r2": 1,
+        })
+        assert wire.get("sameCircuit") or wire.get("alreadyConnected"), wire
+
+    source_solid, source_fluid, rail_start, _, direction = groups[0]
+    dest_solid, dest_fluid, _, _, _ = groups[1]
+    ensure_items(client, [{"item": "Steel Beam", "count": 80}, {"item": "Packaged Water", "count": 30}])
+    filled = client.call("get_rail_platform", {**source_solid["at"], "item": "Steel Beam", "count": 80})
+    assert filled["moved"] == 80, filled
+    assigned = client.call("set_recipe", {**packager["at"], "recipe": "Recipe_UnpackageWater_C"})
+    assert assigned["recipe"] == "Recipe_UnpackageWater_C", assigned
+    moved = client.call("transfer_machine_item", {**packager["at"], "slot": "input", "item": "Packaged Water", "count": 30})
+    assert moved["moved"] == 30, moved
+
+    def pipe_port(actor: dict[str, Any], direction: str) -> dict[str, Any]:
+        args = {f"near_{key}": value for key, value in actor["at"].items()}
+        rows = client.call("get_pipe_status", {**args, "radius_m": 2})["buildables"]
+        return next(port for row in rows if row["class"] == actor["built"]
+                    for port in row["ports"] if port["type"] == direction)
+
+    pipe_between(client, pipe_port(packager, "out"), pipe_port(source_fluid, "in"))
+    for name, distance in (("Electric Locomotive", 24), ("Freight Car", 9), ("Freight Car", -6)):
+        target = outside(rail_start, direction, distance)
+        built = build_with_recipe_cost(client, name, **target)
+        assert "built" in built, built
+    road = client.call("list_trains")["trains"]
+    train = next(row for row in road if len(row["vehicles"]) == 3)
+    timetable = client.call("set_train_timetable", {"train_name": train["name"], "stops": [
+        {**{f"near_{key}": value for key, value in station["at"].items()}, "rule": "once", "duration": 15}
+        for station in (source, destination)
+    ], "self_driving": True})
+    assert timetable["isSelfDriving"], timetable
+    deadline = time.monotonic() + 360
+    while True:
+        solid = client.call("get_rail_platform", dest_solid["at"])
+        fluid = client.call("get_rail_platform", dest_fluid["at"])
+        beams = inventory_item_count(solid["cargo"], "Steel Beam")
+        water = inventory_item_count(fluid["cargo"], "Water")
+        if beams == 80 and water > 0:
+            break
+        assert time.monotonic() < deadline, (solid, fluid, client.call("list_trains"))
+        time.sleep(3)
+    evidence = client.save_capture("trains_e2e", {
+        "mode": "perspective", "x": ox + 58, "y": oy - 52, "z": oz + 54, "yaw": 90, "pitch": -24,
+    })
+    return f"Self-driving freight train delivered {beams} Steel Beam and {water / 1000:g} m³ Water", evidence
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
@@ -2001,6 +2129,7 @@ SCENARIOS = {
     "scenario_nuclear_power": scenario_nuclear_power,
     "scenario_tier9_quantum_and_portals": scenario_tier9_quantum_and_portals,
     "scenario_wheeled_vehicles_e2e": scenario_wheeled_vehicles_e2e,
+    "scenario_trains_e2e": scenario_trains_e2e,
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
     "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,
