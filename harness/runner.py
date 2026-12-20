@@ -10,6 +10,7 @@ import math
 import pathlib
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -173,7 +174,14 @@ def update_capabilities_file(path: pathlib.Path, updates: dict[str, tuple[str, s
             out.append(f'{indent}evidence: "{ev}"')
             continue
         out.append(line)
-    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = pathlib.Path(handle.name)
+        handle.write("\n".join(out) + "\n")
+    try:
+        temporary.chmod(path.stat().st_mode)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def topo_sort(nodes: list[dict[str, Any]], wanted: set[str]) -> list[dict[str, Any]]:
@@ -652,7 +660,7 @@ def scenario_basic_power_and_automation(client: McpClient, ctx: dict[str, Any]) 
     assert ms.get("machines"), "Constructor missing from get_machine_status"
     ev = client.save_capture(
         "basic_power_and_automation",
-        {"mode": "top_down", "x": ox + 10, "y": oy + 2, "z": oz, "span_m": 70, "height_m": 60},
+        {"mode": "top_down", "x": ox + 8, "y": oy + 2, "z": oz, "span_m": 104, "height_m": 70},
     )
     actual_mw = sum(consumers[b["built"]]["actual"] for b in (miner, smelter, ctor))
     return f"consumption={actual_mw:.1f} MW; Iron Plates in storage={plates}", ev
@@ -969,6 +977,235 @@ def scenario_overclock_and_somersloop(client: McpClient, ctx: dict[str, Any]) ->
     return f"150% clock, 2× output; {produced} {output['item']} produced; {normal_mw:.2f} to {actual:.2f} MW", evidence
 
 
+def pipe_between(client: McpClient, source: dict[str, Any], destination: dict[str, Any]) -> dict[str, Any]:
+    result = client.call("build_pipe", {
+        **{f"from_{axis}": source[axis] for axis in ("x", "y", "z")},
+        **{f"to_{axis}": destination[axis] for axis in ("x", "y", "z")},
+        "radius_m": 0.75,
+    })
+    assert "built" in result or result.get("alreadyConnected") is True, result
+    return result
+
+
+def scenario_pipes_and_water_coal_power(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    # This shelf has enough depth for an extractor and room for a shared platform.
+    site = client.call("get_water_sites", {
+        "near_x": -1258.8, "near_y": 2245.6, "near_z": -31.1, "limit": 1,
+    })["sites"][0]
+    assert site["distance_m"] < 2, site
+    client.call("teleport_player", {"x": -1283, "y": 2204, "z": -9.5})
+    time.sleep(2)
+    extractor = build_with_recipe_cost(client, "Water Extractor", site["x"], site["y"], site["z"])
+
+    ox, oy, oz = -1276.0, 2204.0, -15.5
+    build_platform(client, ox, oy, oz, 5, 3)
+    buffer = build_with_recipe_cost(client, "Fluid Buffer", ox + 16, oy + 16, oz + 0.6)
+    coal = build_with_recipe_cost(client, "Coal-Powered Generator", ox + 24, oy + 8, oz + 0.6)
+    area = {"near_x": ox + 16, "near_y": oy + 21, "near_z": oz, "radius_m": 55}
+
+    def read_pipes() -> list[dict[str, Any]]:
+        return client.call("get_pipe_status", area)["buildables"]
+
+    def pipe_actor(state: list[dict[str, Any]], built: dict[str, Any]) -> dict[str, Any]:
+        return next(b for b in state if b["class"] == built["built"])
+
+    state = read_pipes()
+    source = next(p for p in pipe_actor(state, extractor)["ports"] if p["type"] == "out")
+    tank_ports = pipe_actor(state, buffer)["ports"]
+    tank_in = max(tank_ports, key=lambda p: p["y"])
+    tank_out = min(tank_ports, key=lambda p: p["y"])
+    coal_in = next(p for p in pipe_actor(state, coal)["ports"] if p["type"] == "in")
+    ensure_items(client, [{"item": "Copper Sheet", "count": 100}])
+    pipe_between(client, source, tank_in)
+    junction = build_with_recipe_cost(client, "Pipeline Junction", -1259.3, 2236, -16)
+    pump = build_with_recipe_cost(client, "Pipeline Pump Mk.1", -1259.3, 2228, -16)
+    pipe_between(client, tank_out, coal_in)
+
+    store_y = oy + 26
+    storage = build_with_recipe_cost(client, "Storage Container", ox, store_y, ground_z(client, ox, store_y) + 0.2)
+    biomass = next(
+        r for r in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+        if r["recipe"] == "Recipe_GeneratorBiomass_Automated_C"
+    )
+    ensure_items(client, biomass["ingredients"])
+    burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox, oy + 8, oz + 0.6)
+    pole = build_with_recipe_cost(client, "Power Pole Mk.1", ox + 8, oy + 6, oz + 0.6)
+    fueled = client.call("give_item", {
+        "item": "Solid Biofuel", "count": 100, **{f"storage_{k}": v for k, v in burner["at"].items()},
+    })
+    assert fueled["target"] == burner["built"] and fueled["added"] == 100, fueled
+
+    machines = {m["class"]: m for m in client.call("get_machine_status", area)["machines"]}
+    belt_out = next(p for p in machines[storage["built"]]["connections"] if p["dir"] == "out")
+    belt_in = next(p for p in machines[coal["built"]]["connections"] if p["dir"] == "in")
+    ensure_items(client, [{"item": "Iron Plate", "count": 150}, {"item": "Cable", "count": 100}])
+    belt = client.call("build_belt", {
+        **{f"from_{k}": belt_out[f"c{k}"] for k in ("x", "y", "z")},
+        **{f"to_{k}": belt_in[f"c{k}"] for k in ("x", "y", "z")},
+        "query": "Conveyor Belt Mk.1",
+        "radius_m": 1,
+    })
+    assert belt["to"]["class"] == coal["built"], belt
+    delivered = client.call("give_item", {
+        "item": "Coal", "count": 100, **{f"storage_{k}": v for k, v in storage["at"].items()},
+    })
+    assert delivered["target"] == storage["built"] and delivered["added"] == 100, delivered
+
+    for actor in (burner, extractor, pump, coal):
+        socket = machines[actor["built"]]["powerSockets"][0]
+        wire = client.call("wire", {
+            **{f"{k}1": v for k, v in pole["at"].items()},
+            **{f"{k}2": socket[f"p{k}"] for k in ("x", "y", "z")},
+            "r1": 8, "r2": 1,
+        })
+        assert wire["sameCircuit"] and wire["b"]["class"] == actor["built"], wire
+
+    deadline = time.monotonic() + 120
+    while True:
+        state = read_pipes()
+        coal_status = machine_status_at(client, coal["at"], coal["built"])
+        tank = pipe_actor(state, buffer)
+        power = client.call("power_check", {"near_x": area["near_x"], "near_y": area["near_y"], "radius_m": 55})
+        output_mw = next(g["activeProduction"] for g in power["generators"] if g["class"] == coal["built"])
+        if coal_status["isProducing"] and tank["contentM3"] > 0 and output_mw >= 75:
+            break
+        assert time.monotonic() < deadline, (coal_status, state)
+        time.sleep(2)
+
+    assert machine_status_at(client, extractor["at"], extractor["built"])["hasPower"]
+    assert machine_status_at(client, pump["at"], pump["built"])["hasPower"]
+    lift = pipe_actor(state, pump)["headLiftM"]
+    flow = max(abs(b.get("flowM3PerMinute", 0)) for b in state if b["class"] == "Build_Pipeline_C")
+    assert output_mw >= 75 and lift > 0 and flow > 0, (output_mw, lift, flow)
+    assert pipe_actor(state, coal)["ports"][0]["fluid"] == "Water", state
+    assert sum(p["connected"] for p in pipe_actor(state, junction)["ports"]) >= 2, state
+    ev = client.save_capture("pipes_and_water_coal_power", {
+        "mode": "perspective", "x": -1293, "y": 2249, "z": 2, "yaw": -35, "pitch": -20,
+    })
+    return f"Coal generated {output_mw:.0f} MW; flow={flow:.1f} m³/min; head lift={lift:.1f} m", ev
+
+
+def scenario_oil_refinery_packager_fuel_power(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 6})
+    pos = ctx["player_pos"]
+    nodes = client.call("get_resource_nodes", {"resource": "Crude Oil", "limit": 2000})["nodes"]
+    oil = min(
+        (node for node in nodes if not node["isDeposit"]),
+        key=lambda node: math.hypot(node["x"] - pos["x"], node["y"] - pos["y"]),
+    )
+    x, y, z = (oil[k] for k in ("x", "y", "z"))
+    client.call("teleport_player", {"x": x + 18, "y": y + 12, "z": z + 8})
+    time.sleep(3)
+    extractor = build_with_recipe_cost(client, "Oil Extractor", x, y, z, allow_synthetic_node_placement=True)
+    source_world = client.call("get_pipe_status", {"near_x": x, "near_y": y, "near_z": z, "radius_m": 6})
+    source = next(p for a in source_world["buildables"] if a["class"] == extractor["built"] for p in a["ports"])
+    sx, sy, sz = (source[k] for k in ("x", "y", "z"))
+    dx, dy = sx - x, sy - y
+    if abs(dx) > abs(dy):
+        dx, dy = math.copysign(1, dx), 0
+    else:
+        dx, dy = 0, math.copysign(1, dy)
+    yaw = math.degrees(math.atan2(-dx, dy))
+
+    def point(along: float, across: float) -> tuple[float, float]:
+        return sx + along * dx + across * dy, sy + along * dy - across * dx
+
+    height_samples = [ground_z(client, *point(u, v)) for u in (20, 44, 68, 92) for v in (-24, 0, 24)]
+    plane = max(sz, min(max(height_samples), sz + 5)) + 1.5
+    corners = [point(u, v) for u in (18, 106) for v in (-32, 32)]
+    left = math.floor(min(p[0] for p in corners) / 8) * 8 + 4
+    right = math.floor(max(p[0] for p in corners) / 8) * 8 + 4
+    bottom = math.floor(min(p[1] for p in corners) / 8) * 8 + 4
+    top = math.floor(max(p[1] for p in corners) / 8) * 8 + 4
+    nx, ny = round((right - left) / 8) + 1, round((top - bottom) / 8) + 1
+    build_platform(client, left, bottom, plane, nx, ny)
+
+    raw = build_with_recipe_cost(client, "Refinery", *point(29, 0), plane + 0.6, yaw=yaw)
+    residual = build_with_recipe_cost(client, "Refinery", *point(56, 0), plane + 0.6, yaw=yaw)
+    packager = build_with_recipe_cost(client, "Packager", *point(84, 19), plane + 0.6, yaw=yaw)
+    generator = build_with_recipe_cost(client, "Fuel-Powered Generator", *point(95, 0), plane + 0.6, yaw=yaw)
+    for actor, recipe in [(raw, "Recipe_Plastic_C"), (residual, "Recipe_ResidualFuel_C"), (packager, "Recipe_UnpackageFuel_C")]:
+        selection = client.call("set_recipe", {**actor["at"], "recipe": recipe})
+        assert selection["recipe"] == recipe, selection
+
+    def pipe_ports(built: dict[str, Any], direction: str) -> list[dict[str, Any]]:
+        at = built["at"]
+        area = {f"near_{k}": v for k, v in at.items()}
+        nearby = client.call("get_pipe_status", {**area, "radius_m": 1})["buildables"]
+        actor = next(a for a in nearby if a["class"] == built["built"])
+        return [p for p in actor["ports"] if p["type"] == direction or p["type"] == "any"]
+
+    ensure_items(client, [{"item": "Copper Sheet", "count": 160}])
+    pipe_between(client, source, pipe_ports(raw, "in")[0])
+    pipe_between(client, pipe_ports(raw, "out")[0], pipe_ports(residual, "in")[0])
+    pipe_between(client, pipe_ports(residual, "out")[0], pipe_ports(generator, "in")[0])
+
+    storage = build_with_recipe_cost(client, "Storage Container", *point(73, 31.5), plane + 0.6)
+    storage_status = machine_status_at(client, storage["at"], storage["built"])
+    packager_status = machine_status_at(client, packager["at"], packager["built"])
+    belt_out = next(p for p in storage_status["connections"] if p["dir"] == "out")
+    belt_in = next(p for p in packager_status["connections"] if p["dir"] == "in")
+    ensure_items(client, [{"item": "Iron Plate", "count": 100}])
+    belt = client.call("build_belt", {
+        **{f"from_{k}": belt_out[f"c{k}"] for k in ("x", "y", "z")},
+        **{f"to_{k}": belt_in[f"c{k}"] for k in ("x", "y", "z")},
+        "radius_m": 1, "query": "Conveyor Belt Mk.1",
+    })
+    assert belt["to"]["class"] == packager["built"], belt
+    fed = client.call("give_item", {
+        "item": "Packaged Fuel", "count": 8, **{f"storage_{k}": v for k, v in storage["at"].items()},
+    })
+    assert fed["target"] == storage["built"] and fed["added"] == 8, fed
+    biomass = next(
+        r for r in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+        if r["recipe"] == "Recipe_GeneratorBiomass_Automated_C"
+    )
+    burners = []
+    for along in (25, 44, 63, 82):
+        ensure_items(client, biomass["ingredients"])
+        burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", *point(along, -24), plane + 0.6)
+        filled = client.call("give_item", {
+            "item": "Solid Biofuel", "count": 100, **{f"storage_{k}": v for k, v in burner["at"].items()},
+        })
+        assert filled["target"] == burner["built"] and filled["added"] == 100, filled
+        burners.append(burner)
+    pole = build_with_recipe_cost(client, "Power Pole Mk.3", *point(51, -14), plane + 0.6)
+    pole_pick = {**pole["at"], "z": pole["at"]["z"] + 10}
+    ensure_items(client, [{"item": "Cable", "count": 200}])
+    for actor in [*burners, extractor, raw, residual, packager, generator]:
+        socket = machine_status_at(client, actor["at"], actor["built"])["powerSockets"][0]
+        wire = client.call("wire", {
+            **{f"{k}1": v for k, v in pole_pick.items()},
+            **{f"{k}2": socket[f"p{k}"] for k in ("x", "y", "z")},
+            "r1": 8, "r2": 1,
+        })
+        assert wire["sameCircuit"] and wire["a"]["class"] == pole["built"] and wire["b"]["class"] == actor["built"], wire
+    fuse = client.call("reset_power_fuse", {**pole_pick, "radius_m": 3})
+    assert not fuse["isTripped"], fuse
+
+    power_area = {"near_x": generator["at"]["x"], "near_y": generator["at"]["y"], "radius_m": 5}
+    deadline = time.monotonic() + 220
+    while True:
+        plastic = machine_status_at(client, raw["at"], raw["built"])
+        unpacked = machine_status_at(client, packager["at"], packager["built"])
+        plastic_count = inventory_item_count(plastic["outputInventory"], "Plastic")
+        cans = inventory_item_count(unpacked["outputInventory"], "Empty Canister")
+        fuel = inventory_item_count(unpacked["outputInventory"], "Fuel")
+        power = client.call("power_check", power_area)
+        output_mw = next(g["activeProduction"] for g in power["generators"] if g["class"] == generator["built"])
+        if plastic_count and cans and fuel and output_mw > 0:
+            break
+        assert time.monotonic() < deadline, (plastic, unpacked, power)
+        time.sleep(2)
+    for actor, fluid in [(raw, "Crude Oil"), (residual, "Heavy Oil Residue"), (generator, "Fuel")]:
+        assert pipe_ports(actor, "in")[0].get("fluid") == fluid, (fluid, pipe_ports(actor, "in"))
+    cx, cy = point(57, 0)
+    evidence = client.save_capture("oil_refinery_packager_fuel_power", {
+        "mode": "top_down", "x": cx, "y": cy, "z": plane, "span_m": 180, "height_m": 90,
+    })
+    return f"Crude Oil to Plastic and Heavy Oil Residue; unpackaged {cans} Fuel canisters; generated {output_mw:.0f} MW", evidence
+
+
 SCENARIOS = {
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
@@ -979,6 +1216,8 @@ SCENARIOS = {
     "scenario_space_elevator_phase1_real": scenario_space_elevator_phase1_real,
     "scenario_machine_inventory_and_recipe": scenario_machine_inventory_and_recipe,
     "scenario_overclock_and_somersloop": scenario_overclock_and_somersloop,
+    "scenario_pipes_and_water_coal_power": scenario_pipes_and_water_coal_power,
+    "scenario_oil_refinery_packager_fuel_power": scenario_oil_refinery_packager_fuel_power,
 }
 
 
@@ -1095,8 +1334,8 @@ def main() -> int:
     print(f"Session ready: {sess['action']} ({sess['save']})")
 
     results: list[tuple[str, str, float, str]] = []
-    updates: dict[str, tuple[str, str]] = {}
     passed: set[str] = set()
+    wrote_results = False
 
     for n in ordered:
         nid = n["id"]
@@ -1117,7 +1356,7 @@ def main() -> int:
             summary, ev = fn(client, ctx)
             elapsed = time.monotonic() - t0
             results.append((nid, "PASS", elapsed, summary))
-            updates[nid] = ("passing", f"{ev} | {summary}")
+            update = ("passing", f"{ev} | {summary}")
             passed.add(nid)
         except Exception as exc:
             elapsed = time.monotonic() - t0
@@ -1125,11 +1364,13 @@ def main() -> int:
             print(f"{nid} failed: {msg}", file=sys.stderr)
             msg = msg[:180]
             results.append((nid, "FAIL", elapsed, msg))
-            updates[nid] = ("failing", msg)
+            update = ("failing", msg)
+        if not args.no_write:
+            update_capabilities_file(CAPABILITIES_PATH, {nid: update})
+            wrote_results = True
 
     print_table(results)
-    if updates and not args.no_write:
-        update_capabilities_file(CAPABILITIES_PATH, updates)
+    if wrote_results:
         print(f"Updated {CAPABILITIES_PATH}")
 
     return 0 if len(passed) == len(ordered) else 1

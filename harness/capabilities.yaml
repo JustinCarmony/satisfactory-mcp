@@ -88,19 +88,19 @@ nodes:
     wave: 2
     proves: Place Water Extractor on water, lay Pipeline + Junction + Pump + Fluid Buffer to Coal Generator, belt Coal, and assert fluid flow, head lift, and MW generation.
     prerequisites: [space_elevator_phase1_real, machine_inventory_and_recipe]
-    tools: [build, build_belt, wire, power_check]
+    tools: [get_water_sites, build, build_pipe, get_pipe_status, build_belt, wire, power_check, configure_machine, get_machine_status, capture_view]
     scenario: scenario_pipes_and_water_coal_power
-    status: missing
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/pipes_and_water_coal_power.jpg | Coal generated 75 MW; flow=284.7 m³/min; head lift=22.0 m"
 
   - id: oil_refinery_packager_fuel_power
     wave: 2
     proves: Place Oil Extractor, pipe Crude Oil to Refinery (Plastic/Rubber + Heavy Oil Residue -> Fuel), run Packager, and power Fuel-Powered Generator.
     prerequisites: [pipes_and_water_coal_power]
-    tools: [build, wire, power_check]
+    tools: [get_resource_nodes, unlock_schematic, build, set_recipe, build_pipe, get_pipe_status, transfer_machine_item, wire, get_machine_status, power_check, capture_view]
     scenario: scenario_oil_refinery_packager_fuel_power
-    status: missing
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/oil_refinery_packager_fuel_power.jpg | Crude Oil to Plastic and Heavy Oil Residue; unpackaged 8 Fuel canisters; generated 250 MW"
 
   - id: awesome_sink_and_shop
     wave: 2
