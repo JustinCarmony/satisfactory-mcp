@@ -1,4 +1,5 @@
 #include "McpToolsInternal.h"
+#include "FGRecipeManager.h"
 
 #include "Buildables/FGBuildable.h"
 #include "EngineUtils.h"
@@ -233,6 +234,8 @@ FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
 	Args->TryGetStringField(TEXT("query"), Query);
 	bool bDryRun = false;
 	Args->TryGetBoolField(TEXT("dry_run"), bDryRun);
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 	FMcpToolResult Result{true, TEXT("{\"error\":\"no active game world\"}")};
 	McpInternal::RunOnGameThread([&]()
 	{
@@ -265,6 +268,12 @@ FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
 		if (!McpInternal::ResolveBuildRecipe(Query, Recipe, Product, Near))
 		{
 			Result = {true, TEXT("{\"error\":\"pipeline recipe not found\"}")};
+			return;
+		}
+		AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
+		if (!Recipes || !Recipes->IsRecipeAvailable(Recipe) || !Wallet.Resolve(World))
+		{
+			Result = {true, TEXT("{\"error\":\"pipeline recipe locked or payment source unavailable\"}")};
 			return;
 		}
 		APlayerController* Controller = World->GetFirstPlayerController();
@@ -309,7 +318,7 @@ FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
 			Result = {true, McpInternal::FinishJson(Error)};
 			return;
 		}
-		const FString Reply = McpInternal::FinishHoloBuild(Pipe, World, TEXT("build_pipe"), bDryRun);
+		const FString Reply = McpInternal::FinishHoloBuild(Pipe, World, TEXT("build_pipe"), bDryRun, Wallet);
 		const UFGPipeConnectionComponent* First = Start->GetPipeConnection();
 		const UFGPipeConnectionComponent* Last = End->GetPipeConnection();
 		if (Reply.StartsWith(TEXT("{\"built\"")) && !(First && Last && First->GetOwner() == Last->GetOwner()))

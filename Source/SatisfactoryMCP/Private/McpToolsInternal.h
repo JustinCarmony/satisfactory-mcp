@@ -11,6 +11,9 @@ class UWorld;
 class UObject;
 class UFGItemDescriptor;
 class UFGRecipe;
+class UFGInventoryComponent;
+class AFGCentralStorageSubsystem;
+class AFGCharacterPlayer;
 class AFGBuildableFactory;
 class AFGHologram;
 class AActor;
@@ -19,12 +22,34 @@ struct FHitResult;
 
 namespace McpInternal
 {
+	struct FWallet
+	{
+		FString Mode;
+		FVector StorageAt = FVector::ZeroVector;
+		double RadiusCm = 300.0;
+		UFGInventoryComponent* Inventory = nullptr;
+		AFGCentralStorageSubsystem* Depot = nullptr;
+
+		bool Read(const TSharedPtr<FJsonObject>& Args, const TCHAR* Field = TEXT("charge_from"), const TCHAR* Default = TEXT("player"));
+		bool Resolve(UWorld* World);
+		bool CanPay(const TArray<FItemAmount>& Cost) const;
+		bool Debit(const TArray<FItemAmount>& Cost) const;
+		int32 Credit(const FInventoryStack& Stack) const;
+		int32 Count(TSubclassOf<UFGItemDescriptor> Item) const;
+	};
+
+	AFGCharacterPlayer* LocalCharacter(UWorld* World);
+	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
+		TFunctionRef<void(UFGInventoryComponent*)> Action);
+	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
+		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action);
+	TArray<FItemAmount> MergeAmounts(const TArray<FItemAmount>& Cost);
 	UWorld* GetGameWorld();
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec = 15.f);
 	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm);
 	bool ResolveBuildRecipe(const FString& Query, TSubclassOf<UFGRecipe>& Recipe, FString& Product, TArray<FString>& Near);
 	FHitResult MakePointHit(const FVector& Position, AActor* Actor, const FVector& Normal);
-	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun);
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet);
 	FString HoloDisqualifierText(AFGHologram* Hologram);
 	AFGWaterVolume* FindWaterVolume(UWorld* World, const FVector& At);
 
@@ -72,3 +97,10 @@ FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetDepotStatus();
 FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolHandMine(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolHandCraft(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolInitializeStartingInventory();
+FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args);
+bool StartingInventoryGranted(UWorld* World);

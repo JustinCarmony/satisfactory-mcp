@@ -647,6 +647,10 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 	bool bLaunch = true;
 	Args->TryGetBoolField(TEXT("launch"), bLaunch);
 
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args) || (!bFromInv && Args->HasField(TEXT("charge_from"))))
+		return {true, TEXT("{\"error\":\"invalid or conflicting payment source\"}")};
+
 	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
@@ -658,7 +662,6 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 
 		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 		AFGCharacterPlayer* Char = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
-		UFGInventoryComponent* Inv = Char ? Char->GetInventory() : nullptr;
 
 		TSubclassOf<UFGSchematic> Target = nullptr;
 		if (!Query.IsEmpty())
@@ -675,72 +678,43 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 			Result = TEXT("{\"error\":\"no target or active schematic\"}");
 			return;
 		}
-		if (bFromInv && !Inv)
+		bool bPurchased = SM->IsSchematicPurchased(Target);
+		if (!bPurchased && bFromInv)
 		{
-			Result = TEXT("{\"error\":\"no player inventory\"}");
+			if (!McpProg::FindTradingPost(World))
+			{
+				Result = TEXT("{\"error\":\"HUB must be built before paying a milestone\"}");
+				return;
+			}
+			if (McpProg::ActiveSchematicOf(SM) != Target && !SM->CanSetAsActiveSchematic(Target))
+			{
+				Result = TEXT("{\"error\":\"milestone unavailable in current progression\"}");
+				return;
+			}
+		}
+		TArray<FItemAmount> Remaining = bPurchased ? TArray<FItemAmount>() : SM->GetRemainingCostFor(Target);
+		const TArray<FItemAmount> Charged = McpInternal::MergeAmounts(Remaining);
+		if (bFromInv && !Charged.IsEmpty() && (!Wallet.Resolve(World) || !Wallet.Debit(Charged)))
+		{
+			Result = TEXT("{\"error\":\"selected wallet cannot cover full remaining milestone cost\"}");
 			return;
 		}
-
-		TArray<FItemAmount> Remaining = SM->GetRemainingCostFor(Target);
-		TMap<UClass*, int32> RemovedByClass;
-		TMap<UClass*, int32> PaidBeforeByClass;
-		if (Remaining.Num() > 0)
-		{
-			for (const FItemAmount& P : SM->GetPaidOffCostFor(Target))
-			{
-				if (P.ItemClass) PaidBeforeByClass.FindOrAdd(P.ItemClass) += P.Amount;
-			}
-			TArray<FItemAmount> ToPay;
-			for (const FItemAmount& R : Remaining)
-			{
-				if (!R.ItemClass || R.Amount <= 0) continue;
-				if (bFromInv)
-				{
-					const int32 Have = Inv->GetNumItems(R.ItemClass);
-					const int32 Take = FMath::Min(Have, R.Amount);
-					if (Take > 0)
-					{
-						Inv->Remove(R.ItemClass, Take);
-						RemovedByClass.FindOrAdd(R.ItemClass) += Take;
-						ToPay.Add(FItemAmount(R.ItemClass, Take));
-					}
-				}
-				else
-				{
-					ToPay.Add(R);
-				}
-			}
-			if (ToPay.Num() > 0)
-			{
-				SM->PayOffOnSchematic(Target, ToPay);
-			}
-		}
-
+		if (!bPurchased && McpProg::ActiveSchematicOf(SM) != Target) SM->SetActiveSchematic(Target);
+		TMap<TSubclassOf<UFGItemDescriptor>, int32> PaidBefore;
+		for (const FItemAmount& Line : SM->GetPaidOffCostFor(Target)) PaidBefore.FindOrAdd(Line.ItemClass) += Line.Amount;
+		if (!Remaining.IsEmpty()) SM->PayOffOnSchematic(Target, Remaining);
 		const bool bPaidOff = SM->IsSchematicPaidOff(Target);
-		bool bPurchased = SM->IsSchematicPurchased(Target);
+		bPurchased = SM->IsSchematicPurchased(Target);
 
-		// Refund any unconsumed items back to player inventory so nothing is silently lost.
 		int32 RefundedTotal = 0;
-		if (bFromInv && Inv && !bPaidOff && !bPurchased && RemovedByClass.Num() > 0)
+		if (bFromInv && !bPurchased && !bPaidOff)
 		{
-			TMap<UClass*, int32> PaidAfterByClass;
-			for (const FItemAmount& P : SM->GetPaidOffCostFor(Target))
+			TMap<TSubclassOf<UFGItemDescriptor>, int32> PaidAfter;
+			for (const FItemAmount& Line : SM->GetPaidOffCostFor(Target)) PaidAfter.FindOrAdd(Line.ItemClass) += Line.Amount;
+			for (const FItemAmount& Line : Charged)
 			{
-				if (P.ItemClass) PaidAfterByClass.FindOrAdd(P.ItemClass) += P.Amount;
-			}
-			for (const auto& Kv : RemovedByClass)
-			{
-				const int32 Delta = PaidAfterByClass.FindRef(Kv.Key) - PaidBeforeByClass.FindRef(Kv.Key);
-				const int32 Refund = Kv.Value - FMath::Max(0, Delta);
-				if (Refund > 0)
-				{
-					const FInventoryItem Item(TSubclassOf<UFGItemDescriptor>(Kv.Key));
-					for (int32 i = 0; i < Refund; ++i)
-					{
-						if (!Inv->AddItem(Item)) break;
-						++RefundedTotal;
-					}
-				}
+				const int32 Refund = Line.Amount - FMath::Clamp(PaidAfter.FindRef(Line.ItemClass) - PaidBefore.FindRef(Line.ItemClass), 0, Line.Amount);
+				if (Refund > 0) RefundedTotal += Wallet.Credit(FInventoryStack(Refund, Line.ItemClass));
 			}
 		}
 
@@ -757,7 +731,8 @@ FMcpToolResult ToolSubmitMilestone(const TSharedPtr<FJsonObject>& Args)
 		Root->SetStringField(TEXT("class"), Target->GetName());
 		Root->SetStringField(TEXT("name"), UFGSchematic::GetSchematicDisplayName(Target).ToString());
 		Root->SetNumberField(TEXT("tier"), UFGSchematic::GetTechTier(Target));
-		Root->SetBoolField(TEXT("fromPlayerInventory"), bFromInv);
+		Root->SetBoolField(TEXT("fromPlayerInventory"), bFromInv && Wallet.Mode == TEXT("player"));
+		Root->SetStringField(TEXT("chargedFrom"), bFromInv ? Wallet.Mode : TEXT("none"));
 		Root->SetBoolField(TEXT("isPaidOff"), bPaidOff);
 		Root->SetBoolField(TEXT("purchased"), bPurchased);
 		Root->SetBoolField(TEXT("launched"), bLaunched);
@@ -862,6 +837,10 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 	bool bCompleteFinal = false;
 	Args->TryGetBoolField(TEXT("complete_final"), bCompleteFinal);
 
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args) || (!bFromInv && Args->HasField(TEXT("charge_from"))))
+		return {true, TEXT("{\"error\":\"invalid or conflicting payment source\"}")};
+
 	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
@@ -874,8 +853,6 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 		if (!Elev) { Result = TEXT("{\"error\":\"space elevator not built\"}"); return; }
 
 		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
-		AFGCharacterPlayer* Char = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
-		UFGInventoryComponent* Inv = Char ? Char->GetInventory() : nullptr;
 
 		UFGGamePhase* CurBefore = Cast<UFGGamePhase>(McpInternal::ReflectObjectField(PM, TEXT("mCurrentGamePhase")));
 		const int32 PhaseBefore = CurBefore ? PM->GetGamePhaseIndexFromGamePhase(CurBefore) : -1;
@@ -883,24 +860,21 @@ FMcpToolResult ToolSubmitSpaceElevator(const TSharedPtr<FJsonObject>& Args)
 		int32 PaidTotal = 0;
 		TArray<FRemainingPhaseCost> Rem;
 		if (bPayRemaining) PM->GetRemainingPhaseCosts(Rem);
-		for (const FRemainingPhaseCost& RC : Rem)
+		TArray<FItemAmount> Cost;
+		for (const FRemainingPhaseCost& Line : Rem)
 		{
-			if (!RC.ItemClass || RC.RemainingCost <= 0) continue;
-			int32 Take = RC.RemainingCost;
-			if (bFromInv)
-			{
-				if (!Inv) { Result = TEXT("{\"error\":\"no player inventory\"}"); return; }
-				Take = FMath::Min(Inv->GetNumItems(RC.ItemClass), RC.RemainingCost);
-			}
-			if (Take > 0)
-			{
-				const int32 Paid = PM->PayOffOnTargetGamePhase(FItemAmount(RC.ItemClass, Take));
-				if (bFromInv && Paid > 0)
-				{
-					Inv->Remove(RC.ItemClass, Paid);
-				}
-				PaidTotal += Paid;
-			}
+			if (Line.ItemClass && Line.RemainingCost > 0) Cost.Emplace(Line.ItemClass, Line.RemainingCost);
+		}
+		if (bFromInv && !Cost.IsEmpty() && (!Wallet.Resolve(World) || !Wallet.Debit(Cost)))
+		{
+			Result = TEXT("{\"error\":\"selected wallet cannot cover full remaining phase cost\"}");
+			return;
+		}
+		for (const FItemAmount& Line : Cost)
+		{
+			const int32 Paid = PM->PayOffOnTargetGamePhase(Line);
+			PaidTotal += Paid;
+			if (bFromInv && Paid < Line.Amount) Wallet.Credit(FInventoryStack(Line.Amount - Paid, Line.ItemClass));
 		}
 
 		bool bLaunched = false;
@@ -1091,6 +1065,8 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 	Args->TryGetStringField(TEXT("tree"), TreeFilter);
 	TreeFilter = McpInternal::LowerUnicode(TreeFilter);
 
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 	UWorld* World = McpInternal::GetGameWorld();
 	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 
@@ -1101,8 +1077,7 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 		AFGSchematicManager* SM = AFGSchematicManager::Get(World);
 		AFGPlayerController* FGPC = Cast<AFGPlayerController>(UGameplayStatics::GetPlayerController(World, 0));
 		AFGCharacterPlayer* Char = FGPC ? Cast<AFGCharacterPlayer>(FGPC->GetPawn()) : nullptr;
-		UFGInventoryComponent* Inv = Char ? Char->GetInventory() : nullptr;
-		if (!RM || !SM || !FGPC || !Inv)
+		if (!RM || !SM || !FGPC || !Char || !Wallet.Resolve(World))
 		{
 			Result = TEXT("{\"error\":\"research manager, player controller, or inventory unavailable\"}");
 			return;
@@ -1166,7 +1141,8 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 		}
 
 		const bool bCanInit = RM->CanResearchBeInitiated(MatchedS);
-		const bool bCanAfford = RM->CanAffordResearch(Inv, MatchedS);
+		const TArray<FItemAmount> Cost = UFGSchematic::GetCost(MatchedS);
+		const bool bCanAfford = Wallet.CanPay(Cost);
 		if (!bCanInit || !bCanAfford)
 		{
 			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
@@ -1180,7 +1156,14 @@ FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 
-		RM->InitiateResearch(FGPC, MatchedS, MatchedT);
+		if (!McpInternal::WithPlayerWallet(World, Char, Wallet, Cost, [&](UFGInventoryComponent* Payment)
+		{
+			if (RM->CanAffordResearch(Payment, MatchedS)) RM->InitiateResearch(FGPC, MatchedS, MatchedT);
+		}))
+		{
+			Result = TEXT("{\"error\":\"research payment source unavailable\"}");
+			return;
+		}
 		const bool bResearching = RM->IsResearchBeingConducted(MatchedS);
 		const bool bComplete = RM->IsResearchComplete(MatchedS);
 

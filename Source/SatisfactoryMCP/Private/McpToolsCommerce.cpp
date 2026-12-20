@@ -120,6 +120,8 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 	{
 		return {true, TEXT("{\"error\":\"valid shop x,y,z and an exact schematic name or class required\"}")};
 	}
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 	FMcpToolResult Result{true, TEXT("{\"error\":\"shop, schematic manager, or player inventory unavailable\"}")};
 	McpInternal::RunOnGameThread([&]()
 	{
@@ -128,9 +130,8 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		if (!Sink) return;
 		AFGBuildableResourceSinkShop* Shop = McpCommerce::FindNearby<AFGBuildableResourceSinkShop>(World, At);
 		AFGSchematicManager* Manager = AFGSchematicManager::Get(World);
-		UFGInventoryComponent* Inv = McpCommerce::PlayerInventory(World);
 		const auto Coupon = McpCommerce::CouponClass(Sink);
-		if (!Shop || !Manager || !Inv || !Coupon) return;
+		if (!Shop || !Manager || !Coupon || !Wallet.Resolve(World)) return;
 		TArray<TSubclassOf<UFGSchematic>> Known;
 		Manager->GetAllSchematicsOfType(ESchematicType::EST_ResourceSink, Known);
 		TArray<TSubclassOf<UFGSchematic>> Purchase;
@@ -151,15 +152,23 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		}
 		const int32 Cost = Sink->GetCostOfSchematics(Purchase);
 		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Purchase[0]);
-		const int32 Before = Inv->GetNumItems(Coupon);
-		const bool bPurchased = !bAlreadyPurchased && Shop->PurchaseResourceSinkSchematics(Inv, Purchase);
+		const int32 Before = Wallet.Count(Coupon);
+		bool bPurchased = false;
+		if (!bAlreadyPurchased && !McpInternal::WithWalletInventory(World, Wallet, {FItemAmount(Coupon, Cost)}, [&](UFGInventoryComponent* Payment)
+		{
+			bPurchased = Shop->PurchaseResourceSinkSchematics(Payment, Purchase);
+		}))
+		{
+			Result = {true, TEXT("{\"error\":\"selected wallet cannot cover the full coupon cost\"}")};
+			return;
+		}
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("schematic"), Purchase[0]->GetName());
 		Reply->SetBoolField(TEXT("purchased"), bPurchased);
 		Reply->SetBoolField(TEXT("alreadyPurchased"), bAlreadyPurchased);
 		Reply->SetNumberField(TEXT("cost"), Cost);
-		Reply->SetNumberField(TEXT("spent"), Before - Inv->GetNumItems(Coupon));
-		Reply->SetNumberField(TEXT("playerCoupons"), Inv->GetNumItems(Coupon));
+		Reply->SetNumberField(TEXT("spent"), Before - Wallet.Count(Coupon));
+		Reply->SetNumberField(TEXT("playerCoupons"), Wallet.Count(Coupon));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
