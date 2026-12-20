@@ -8,7 +8,8 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 |---|---|
 | Recon | `get_game_info`, `get_player_state`, `get_buildables_summary`, `find_buildables`, `get_machine_status`, `get_ground_z`, `power_check`, `get_resource_nodes`, `list_recipes`, `list_storages`, `get_pipe_status`, `get_water_sites` |
 | Building | `build`, `build_many`, `build_belt`, `build_pipe`, `wire`, `dismantle`, `spawn_buildable`, `construct_test`, `move_buildable`, `lightweight_list`, `lightweight_convert`, `lightweight_remove` |
-| Worker bodies | `spawn_worker`, `list_workers`, `worker_move`, `set_worker_status`, `despawn_worker` |
+| Worker bodies | `spawn_worker`, `list_workers`, `worker_move`, `set_worker_status`, `despawn_worker`, `worker_queue` |
+| Foreman | `factory_overview`, `gather_area`, `refuel_generators`, `build_row` |
 | Manual work | `hand_mine`, `hand_craft`, `gather`, `initialize_starting_inventory`, `teleport_player` |
 | Factory operation | `set_recipe`, `configure_machine`, `reset_power_fuse`, `transfer_items`, `transfer_machine_item`, `get_player_inventory`, `give_item` |
 | Progression | `get_progression`, `list_schematics`, `select_milestone`, `submit_milestone`, `get_space_elevator`, `submit_space_elevator`, `get_mam_status`, `start_mam_research`, `claim_mam_research`, `unlock_schematic`, `unlock_mam_tree`, `set_phase` |
@@ -46,6 +47,60 @@ swimming, or door interaction. Use waypoints at capsule-center height or `mode: 
 routes. Supply `worker: "name"` to `hand_mine`, `hand_craft`, and `gather`
 to use that worker’s own reach and inventory. Omit `worker` to operate the
 pioneer.
+
+### Worker queues and batch tools
+
+`worker_queue(worker, jobs, mode?, repeat?)` runs a save-persistent sequence
+in game time. The default mode is `append`. `replace` cancels the active queue
+job and discards the pending jobs. `repeat` is the number of full passes
+(default 1) or `"forever"`. An error pauses that queue and leaves its
+remaining jobs visible through `list_workers` as `currentJob`,
+`queueLength`, `queuePaused`, and `lastError`. Use an empty append to retry
+after fixing the reason, or an empty replacement to clear the queue.
+
+Each job has a `type` and the following fields. Positions are in meters.
+
+| Type | Fields |
+|---|---|
+| `move` | `x, y, z, mode?` with `walk` or `jump`. |
+| `mine` | `x, y, z, until` with `{"count":N}` for newly mined units or `{"inventory":N}` for the current inventory total. A final native mining cycle can bring in more than the exact target. The same `until` works directly on `hand_mine`. |
+| `craft` | `x, y, z, recipe, count` where count is recipe cycles. |
+| `gather` | `x, y, z, radius_m?, kinds?`. Sweeps only targets in the worker’s native reach. Add move jobs to harvest farther around an area. |
+| `deposit`, `withdraw` | `endpoint, item, count`. Use a `transfer_items` endpoint and a number or `"all"` for that item. |
+| `refuel` | `x, y, z, radius_m?, item?, count?`. Uses the worker by default and accepts the usual wallet options. |
+| `wait` | `seconds` in game time, up to one day. |
+
+`gather_area(x, y, z, radius_m?, kinds?, worker?, action?, charge_from?)`
+starts the same sweep directly. Poll or cancel using the same body. Default
+kinds are `pickup` and `foliage`; include `crash_site` explicitly to attempt
+opening pods and pay their costs. Native reach and collection times apply
+to every target.
+
+`refuel_generators(x, y, z, radius_m?, item?, count?, charge_from?, worker?)`
+tops up each compatible generator item inventory to the requested count
+(default 100), closest first. Use a player, worker, or storage wallet.
+Omit `item` to pick a compatible item from that wallet.
+
+`build_row(query, x, y, z, count, spacing_m, direction_deg?, yaw?, recipe?,
+belt?, power?, power_offset_m?, charge_from?, worker?)` places evenly
+spaced structures. `belt` names a conveyor recipe and connects free
+neighboring ports where the hologram can place a link. `power: true`
+places and wires a parallel row of Mk.1 poles. The aggregate check reserves
+a conservative upper allowance for links before placement. Each finished
+part debits its own native cost, and each failed placement or link reports
+its reason. Connect the poles to a power source separately.
+
+`factory_overview(near?, radius_m?)` reports production groups, factory
+recipes, nominal rates at the current clock and boost, measured rates
+estimated from native productivity, standby and input starvation, circuit
+capacity and draw, generator fuel and runtime at capacity, storage totals,
+and HUB, Space Elevator, and MAM progress. Supply `near: {x,y,z}` and
+`radius_m` to filter factory data. Progression remains global.
+
+JSON replies are minified by default. Optional empty fields are omitted
+and coordinates are rounded to 0.1 m. Pass `verbose: true` to any tool
+for all fields and full precision. List fields used as collection results
+keep their empty arrays.
 
 ### Payment, refunds, and transfers
 
@@ -115,6 +170,11 @@ and a ground-level `walk_target`. It checks concurrent jobs, movement,
 pioneer isolation, and save/reload. Use `actions` with an ordered list of
 `tool`, `args`, and `expect` entries for additional worker gather, wallet,
 transfer, and despawn checks against the resulting workers.
+
+Run `python3 harness/foreman.py queue --fixture <json>` with mining and crafting
+body positions, their node and bench, and storage coordinates to verify queued
+work, repetition, save/reload, and failure pause. Run `foreman.py compact`
+to check response formatting and the factory overview.
 
 ## Security
 

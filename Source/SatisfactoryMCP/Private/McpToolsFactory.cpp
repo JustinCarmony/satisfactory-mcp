@@ -184,7 +184,7 @@ FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args)
 	return Result;
 }
 
-FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args)
+FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args, AMcpWorker* ReachingWorker)
 {
 	const TSharedPtr<FJsonObject>* FromArgs = nullptr;
 	const TSharedPtr<FJsonObject>* ToArgs = nullptr;
@@ -253,6 +253,12 @@ FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args)
 		UFGInventoryComponent* Source = Resolve(From, FromSlot, FromWorker);
 		UFGInventoryComponent* Destination = Resolve(To, ToSlot, ToWorker);
 		if (!Source || !Destination || Source == Destination) return;
+		if (ReachingWorker && (!ReachingWorker->CanReachActor(Source->GetOwner())
+			|| !ReachingWorker->CanReachActor(Destination->GetOwner())))
+		{
+			Result = {true, TEXT("{\"error\":\"queued transfer endpoint is outside worker reach\"}")};
+			return;
+		}
 
 		TArray<FString> Near;
 		const auto Item = McpInternal::FindItemDescriptor(Query, Near);

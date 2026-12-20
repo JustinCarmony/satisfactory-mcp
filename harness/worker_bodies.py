@@ -16,7 +16,7 @@ NAMES = ("MCP Worker Alpha", "MCP Worker Beta")
 
 class WorkerScenario(Scenario):
     def workers(self):
-        return {row["name"]: row for row in self.call("list_workers")["workers"]}
+        return {row["name"]: row for row in self.call("list_workers", {"verbose": True})["workers"]}
 
     def visible(self, rows):
         return len(rows) == len(NAMES) and all(
@@ -29,7 +29,7 @@ class WorkerScenario(Scenario):
         return Counter({row["item"]: row["count"] for row in self.workers()[name]["inventory"]})
 
     def pioneer(self):
-        state = self.call("get_player_state")
+        state = self.call("get_player_state", {"verbose": True})
         return self.inventory(), state["positionMeters"], state["yawDegrees"]
 
     def unchanged_pioneer(self, original):
@@ -38,7 +38,7 @@ class WorkerScenario(Scenario):
               and abs(yaw - original[2]) <= 0.1, original, (inventory, position, yaw))
 
     def jump(self, name, point):
-        result = self.call("worker_move", {"worker": name, **xyz(point), "mode": "jump"})
+        result = self.call("worker_move", {"worker": name, **xyz(point), "mode": "jump", "verbose": True})
         check(result["state"] == "arrived" and result["travelSeconds"] == 0 and distance(result, point) < 0.05, result)
         return result
 

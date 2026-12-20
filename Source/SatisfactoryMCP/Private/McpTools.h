@@ -19,5 +19,5 @@ public:
 	static FString GetToolsListJson();
 
 	/** Dispatch a tools/call. ToolName + ParamsJson (may be empty). */
-	static FMcpToolResult Call(const FString& ToolName, const FString& ParamsJson);
+	static FMcpToolResult Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue = false);
 };

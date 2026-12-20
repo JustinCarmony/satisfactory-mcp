@@ -2,6 +2,8 @@
 #include "McpStartingInventoryState.h"
 #include "McpWorker.h"
 
+#include <type_traits>
+
 #include "Buildables/FGBuildable.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -166,6 +168,8 @@ namespace
 		int32 Count = 0;
 		int32 Completed = 0;
 		int32 Collected = 0;
+		int32 Goal = 0;
+		bool bInventoryGoal = false;
 		float Duration = 0.0f;
 		double CycleStarted = 0.0;
 		FVector At = FVector::ZeroVector;
@@ -285,6 +289,11 @@ namespace
 				const TSubclassOf<UFGItemDescriptor> Item(Node->GetResourceClass().Get());
 				AFGResourceDeposit* Deposit = Body.Worker ? Cast<AFGResourceDeposit>(Node) : nullptr;
 				const int32 Yield = Deposit ? McpInternal::ReflectIntField(Deposit, TEXT("mMineAmount")) : Node->GetNumResourcesPerExtract();
+				if (Item && Job.bInventoryGoal && Items->GetNumItems(Item) >= Job.Goal)
+				{
+					FinishJob(Job, TEXT("completed"));
+					return;
+				}
 				if (!Item || Yield <= 0 || !Items->HasEnoughSpaceForStack(FInventoryStack(Yield, Item)))
 				{
 					FinishJob(Job, TEXT("stopped"), TEXT("inventory has no room for the mining yield"));
@@ -311,6 +320,12 @@ namespace
 					return;
 				}
 				Job.Collected += Collected;
+				if (Job.Goal > 0 && (Job.bInventoryGoal ? Items->GetNumItems(Item) : Job.Collected) >= Job.Goal)
+				{
+					++Job.Completed;
+					FinishJob(Job, TEXT("completed"));
+					return;
+				}
 			}
 			else if (Job.Kind == EManualJob::Craft)
 			{
@@ -334,7 +349,8 @@ namespace
 			Job.CycleStarted += Job.Duration;
 			if (++Job.Completed == Job.Count)
 			{
-				FinishJob(Job, TEXT("completed"));
+				FinishJob(Job, Job.Goal > 0 ? TEXT("stopped") : TEXT("completed"),
+					Job.Goal > 0 ? TEXT("cycle limit reached before the requested amount") : TEXT(""));
 				return;
 			}
 		}
@@ -399,10 +415,24 @@ namespace
 
 		FVector At = FVector::ZeroVector;
 		int32 Count = 1;
+		int32 Goal = 0;
+		bool bInventoryGoal = false;
+		const TSharedPtr<FJsonObject>* Until = nullptr;
+		if (Action == TEXT("start") && Args->HasField(TEXT("until")))
+		{
+			if (Kind != EManualJob::Mine || Args->HasField(TEXT("cycles")) || !Args->TryGetObjectField(TEXT("until"), Until))
+				return McpManualError(TEXT("until is available for mining and replaces cycles"));
+			bInventoryGoal = (*Until)->HasField(TEXT("inventory"));
+			if ((bInventoryGoal && (*Until)->HasField(TEXT("count")))
+				|| !(*Until)->TryGetNumberField(bInventoryGoal ? TEXT("inventory") : TEXT("count"), Goal)
+				|| Goal < 1 || Goal > 10000)
+				return McpManualError(TEXT("until requires exactly one count or inventory amount from 1 to 10000"));
+			Count = 10000;
+		}
 		FString Query;
 		if (Action == TEXT("start") && (!ReadPoint(Args, At)
 			|| (Args->HasField(TEXT("cycles")) && !Args->TryGetNumberField(TEXT("cycles"), Count))
-			|| Count < 1 || Count > 1000
+			|| Count < 1 || (Goal == 0 && Count > 1000)
 			|| (Kind == EManualJob::Craft && (!Args->TryGetStringField(TEXT("recipe"), Query) || Query.IsEmpty()))))
 			return McpManualError(TEXT("start requires x,y,z; provide 1 to 1000 cycles and a recipe for crafting"));
 
@@ -436,6 +466,8 @@ namespace
 			Next.Kind = Kind;
 			Next.At = At;
 			Next.Count = Count;
+			Next.Goal = Goal;
+			Next.bInventoryGoal = bInventoryGoal;
 			Next.State = TEXT("running");
 			Next.CycleStarted = World->GetTimeSeconds();
 			if (Kind == EManualJob::Mine)
@@ -582,7 +614,7 @@ FMcpToolResult ToolInitializeStartingInventory()
 	return Result;
 }
 
-FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
+static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromArea)
 {
 	FVector At;
 	FString Kind = TEXT("pickup");
@@ -622,7 +654,7 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			Result = JobReply(Body, EManualJob::Pickup);
 			return;
 		}
-		if (Worker && Worker->IsBusy() && Kind != TEXT("survey"))
+		if (!bFromArea && Worker && Worker->IsBusy() && Kind != TEXT("survey"))
 		{
 			Result = McpManualError(TEXT("worker already has an active job"));
 			return;
@@ -869,6 +901,332 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
+{
+	return GatherOne(Args, false);
+}
+
+namespace McpGatherArea
+{
+	struct FAreaJob
+	{
+		TWeakObjectPtr<UWorld> World;
+		TWeakObjectPtr<AActor> Body;
+		TSet<TWeakObjectPtr<AActor>> Seen;
+		FVector At = FVector::ZeroVector;
+		double RadiusCm = 0.0;
+		double NextAction = 0.0;
+		TSharedPtr<FJsonObject> Payment;
+		TSet<FString> Kinds;
+		TMap<FString, int32> Totals;
+		TMap<FString, int32> PendingBefore;
+		FString State = TEXT("running");
+		FString Error;
+		FTimerHandle Timer;
+		bool bPickupInProgress = false;
+		double PickupWaitingSince = -1.0;
+	};
+
+	TMap<TWeakObjectPtr<AActor>, FAreaJob> AreaJobs;
+
+	void Finish(FAreaJob& Job, const TCHAR* State, const FString& Error = {})
+	{
+		if (auto* World = Job.World.Get()) World->GetTimerManager().ClearTimer(Job.Timer);
+		if (auto* Worker = Cast<AMcpWorker>(Job.Body.Get()))
+		{
+			Worker->SetAreaGathering(false);
+			Worker->SetTask({});
+		}
+		Job.State = State;
+		Job.Error = Error;
+	}
+
+	FMcpToolResult Describe(const FAreaJob* Job)
+	{
+		auto Reply = MakeShared<FJsonObject>();
+		Reply->SetStringField(TEXT("state"), Job ? Job->State : TEXT("idle"));
+		if (Job)
+		{
+			TArray<TSharedPtr<FJsonValue>> Rows;
+			for (const auto& Entry : Job->Totals)
+			{
+				auto Row = MakeShared<FJsonObject>();
+				Row->SetStringField(TEXT("item"), Entry.Key);
+				Row->SetNumberField(TEXT("count"), Entry.Value);
+				Rows.Add(MakeShared<FJsonValueObject>(Row));
+			}
+			Reply->SetArrayField(TEXT("gathered"), Rows);
+			Reply->SetStringField(TEXT("reason"), Job->Error);
+		}
+		return {false, McpInternal::FinishJson(Reply)};
+	}
+
+	TMap<FString, int32> Contents(UFGInventoryComponent* Inventory)
+	{
+		TArray<FInventoryStack> Stacks;
+		Inventory->GetInventoryStacks(Stacks, false);
+		TMap<FString, int32> Counts;
+		for (const auto& Stack : Stacks) Counts.FindOrAdd(McpInternal::ItemName(Stack.Item.GetItemClass())) += Stack.NumItems;
+		return Counts;
+	}
+
+	void Record(FAreaJob& Job, const TMap<FString, int32>& Before, UFGInventoryComponent* Items)
+	{
+		for (const auto& Entry : Contents(Items))
+		{
+			const int32 Added = Entry.Value - Before.FindRef(Entry.Key);
+			if (Added > 0) Job.Totals.FindOrAdd(Entry.Key) += Added;
+		}
+	}
+
+	template<typename T>
+	T* FindTarget(FAreaJob& Job, const FManualBody& Body)
+	{
+		T* Best = nullptr;
+		double BestDistance = TNumericLimits<double>::Max();
+		for (TActorIterator<T> It(Job.World.Get()); It; ++It)
+		{
+			const FVector At = It->GetActorLocation();
+			if (Job.Seen.Contains(TWeakObjectPtr<AActor>(*It)) || FVector::DistSquared(Job.At, At) > FMath::Square(Job.RadiusCm)) continue;
+			const double Distance = FVector::DistSquared(Body.Eyes(), At);
+			if (Distance >= BestDistance || !CanReach(Body, *It, At)) continue;
+			if constexpr (std::is_same_v<T, AFGItemPickup>)
+			{
+				const auto* Field = FindFProperty<FStructProperty>(It->GetClass(), TEXT("mPickupItems"));
+				if (!Field || !Field->template ContainerPtrToValuePtr<FInventoryStack>(*It)->HasItems()) continue;
+			}
+			Best = *It;
+			BestDistance = Distance;
+		}
+		return Best;
+	}
+
+	bool FindPlant(const FAreaJob& Job, const FManualBody& Body, FVector& At)
+	{
+		auto* Foliage = AFGFoliageRemovalSubsystem::Get(Job.World.Get());
+		if (!Foliage) return false;
+		const FVector EyesAt = Body.Eyes();
+		const int32 Steps = FMath::Clamp(FMath::CeilToInt(Body.Reach() / 65.0), 1, 9);
+		for (int32 X = -Steps; X <= Steps; ++X)
+		{
+			for (int32 Y = -Steps; Y <= Steps; ++Y)
+			{
+				const FVector Probe = EyesAt + FVector(X * 65.0, Y * 65.0, -150.0);
+				if (FVector::Dist2D(Job.At, Probe) > Job.RadiusCm + 100.0) continue;
+				UHierarchicalInstancedStaticMeshComponent* Component = nullptr;
+				int32 Id = INDEX_NONE;
+				TEnumAsByte<EProximityEffectTypes> Type = PET_None;
+				if (Foliage->GetClosestFoliage(Probe, 125.0f, UFGFoliageIdentifier_Pickupable::StaticClass(),
+						Component, Id, At, Type)
+					&& FVector::DistSquared(Job.At, At) <= FMath::Square(Job.RadiusCm)
+					&& CanReachFoliage(Body, Component, Id, At)) return true;
+			}
+		}
+		return false;
+	}
+
+	void Advance(FAreaJob& Job)
+	{
+		UWorld* World = Job.World.Get();
+		if (!World) return;
+		auto* Player = McpInternal::LocalCharacter(World);
+		auto* Worker = Cast<AMcpWorker>(Job.Body.Get());
+		const FManualBody Body{Player, Worker};
+		if (!Body.Actor() || Body.Actor() != Job.Body.Get() || !Body.Items())
+		{
+			Finish(Job, TEXT("stopped"), TEXT("gathering body unavailable"));
+			return;
+		}
+		const double Now = World->GetTimeSeconds();
+		if (Now < Job.NextAction) return;
+		if (Job.bPickupInProgress)
+		{
+			FManualJob* Pickup = ManualJobs.Find(Job.Body);
+			if (Worker && Pickup && Pickup->Kind == EManualJob::Pickup)
+			{
+				if (Pickup->Timer.IsValid())
+				{
+					if (Pickup->State != TEXT("waiting"))
+					{
+						Job.PickupWaitingSince = -1.0;
+						return;
+					}
+					if (Job.PickupWaitingSince < 0.0) Job.PickupWaitingSince = Now;
+					if (Now - Job.PickupWaitingSince < 5.0) return;
+					FinishJob(*Pickup, TEXT("stopped"), TEXT("timed pickup lost reach"));
+				}
+				if (Pickup->State != TEXT("completed"))
+				{
+					Finish(Job, TEXT("stopped"), Pickup->Reason);
+					return;
+				}
+			}
+			Job.PickupWaitingSince = -1.0;
+			Job.bPickupInProgress = false;
+			Record(Job, Job.PendingBefore, Body.Items());
+			Job.PendingBefore.Reset();
+		}
+
+		FVector At;
+		FString Kind;
+		AActor* Target = Job.Kinds.Contains(TEXT("pickup")) ? FindTarget<AFGItemPickup>(Job, Body) : nullptr;
+		if (Target) Kind = TEXT("pickup");
+		else if (Job.Kinds.Contains(TEXT("crash_site")))
+		{
+			Target = FindTarget<AFGDropPod>(Job, Body);
+			if (Target) Kind = TEXT("crash_site");
+		}
+		if (Target)
+		{
+			At = Target->GetActorLocation();
+			Job.Seen.Add(TWeakObjectPtr<AActor>(Target));
+		}
+		else if (Job.Kinds.Contains(TEXT("foliage")) && FindPlant(Job, Body, At))
+		{
+			Kind = TEXT("foliage");
+		}
+		else
+		{
+			Finish(Job, Job.Error.IsEmpty() ? TEXT("completed") : TEXT("stopped"), Job.Error);
+			return;
+		}
+
+		auto Args = McpInternal::WorkerPosition(At);
+		Args->SetStringField(TEXT("kind"), Kind);
+		for (const auto& Field : Job.Payment->Values) Args->SetField(Field.Key, Field.Value);
+		auto Before = Contents(Body.Items());
+		const auto Result = GatherOne(Args, true);
+		const auto Summary = McpInternal::ParseArgs(Result.Text);
+		if (Result.bIsError)
+		{
+			FString Error;
+			Summary->TryGetStringField(TEXT("error"), Error);
+			if (Kind == TEXT("foliage"))
+			{
+				if (Error.Contains(TEXT("interval")))
+				{
+					Job.NextAction = Now + 0.1;
+					return;
+				}
+				Finish(Job, TEXT("stopped"), Error);
+				return;
+			}
+			Job.Error = Error;
+			return;
+		}
+		FString PickupState;
+		double CollectionSeconds = 0.0;
+		Summary->TryGetNumberField(TEXT("collectionSeconds"), CollectionSeconds);
+		Job.bPickupInProgress = CollectionSeconds > 0.0
+			|| (Summary->TryGetStringField(TEXT("state"), PickupState) && PickupState == TEXT("running"));
+		Job.NextAction = Now + FMath::Max(CollectionSeconds, Kind == TEXT("foliage") ? 0.5 : 0.1);
+		if (Job.bPickupInProgress) Job.PendingBefore = MoveTemp(Before);
+		else Record(Job, Before, Body.Items());
+	}
+}
+
+FMcpToolResult ToolGatherArea(const TSharedPtr<FJsonObject>& Args)
+{
+	FString Name, Action = TEXT("start");
+	FVector At = FVector::ZeroVector;
+	double Radius = 5.0;
+	const TArray<TSharedPtr<FJsonValue>>* Kinds = nullptr;
+	if (!McpInternal::ReadWorkerName(Args, Name)
+		|| (Args->HasField(TEXT("action")) && !Args->TryGetStringField(TEXT("action"), Action))
+		|| (Action != TEXT("start") && Action != TEXT("status") && Action != TEXT("cancel")))
+		return McpManualError(TEXT("action must be start, status or cancel; worker is optional"));
+
+	TSet<FString> Filter;
+	if (Action == TEXT("start"))
+	{
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args)) return McpManualError(TEXT("invalid gather wallet"));
+		if (!ReadPoint(Args, At) || (Args->HasField(TEXT("radius_m")) && !Args->TryGetNumberField(TEXT("radius_m"), Radius))
+			|| !FMath::IsFinite(Radius) || Radius <= 0.0 || Radius > 1000.0)
+			return McpManualError(TEXT("gather area requires x,y,z and a positive radius of at most 1000 m"));
+		if (Args->HasField(TEXT("kinds")))
+		{
+			if (!Args->TryGetArrayField(TEXT("kinds"), Kinds) || Kinds->IsEmpty())
+				return McpManualError(TEXT("kinds must be a nonempty array"));
+			for (const auto& Value : *Kinds)
+			{
+				const FString Kind = Value->AsString();
+				if (Kind != TEXT("pickup") && Kind != TEXT("foliage") && Kind != TEXT("crash_site"))
+					return McpManualError(TEXT("unknown gather kind"));
+				Filter.Add(Kind);
+			}
+		}
+		else Filter = {TEXT("pickup"), TEXT("foliage")};
+	}
+
+	FMcpToolResult Result = McpManualError(TEXT("gathering body unavailable"));
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		if (!World) return;
+		AMcpWorker* Worker = McpInternal::FindWorker(World, Name);
+		if (!Name.IsEmpty() && !Worker) return;
+		const FManualBody Body{McpInternal::LocalCharacter(World), Worker};
+		if (!Body.Actor() || !Body.Items()) return;
+		const TWeakObjectPtr<AActor> Key(Body.Actor());
+		McpGatherArea::FAreaJob* Current = McpGatherArea::AreaJobs.Find(Key);
+		if (Action != TEXT("start"))
+		{
+			if (Action == TEXT("cancel") && Current && Current->Timer.IsValid())
+			{
+				if (FManualJob* Pickup = ManualJobs.Find(Key); Current->bPickupInProgress && Pickup && Pickup->Timer.IsValid())
+					FinishJob(*Pickup, TEXT("cancelled"));
+				McpGatherArea::Finish(*Current, TEXT("cancelled"));
+			}
+			Result = McpGatherArea::Describe(Current);
+			return;
+		}
+		const FManualJob* Manual = ManualJobs.Find(Key);
+		if ((Worker && Worker->IsBusy()) || (Current && Current->Timer.IsValid()) || (Manual && Manual->Timer.IsValid()))
+		{
+			Result = McpManualError(TEXT("the body already has an active job"));
+			return;
+		}
+		McpGatherArea::FAreaJob Job;
+		Job.World = World;
+		Job.Body = Key;
+		Job.At = At;
+		Job.RadiusCm = Radius * 100.0;
+		Job.Kinds = MoveTemp(Filter);
+		Job.Payment = MakeShared<FJsonObject>();
+		for (const TCHAR* Field : {TEXT("worker"), TEXT("charge_from"), TEXT("storage_x"), TEXT("storage_y"),
+			TEXT("storage_z"), TEXT("storage_radius_m")})
+		{
+			if (auto Value = Args->TryGetField(Field)) Job.Payment->SetField(Field, Value);
+		}
+		for (auto It = McpGatherArea::AreaJobs.CreateIterator(); It; ++It)
+		{
+			if (!It.Key().IsValid() || !It.Value().World.IsValid()) It.RemoveCurrent();
+		}
+		auto& Started = McpGatherArea::AreaJobs.Add(Key, MoveTemp(Job));
+		if (Worker)
+		{
+			Worker->SetAreaGathering(true);
+			Worker->SetTask(TEXT("Gathering"));
+		}
+		FTimerManager* Timers = &World->GetTimerManager();
+		const auto Bound = MakeShared<FTimerHandle>();
+		Timers->SetTimer(*Bound, [Key, Timers, Bound]()
+		{
+			auto* Job = McpGatherArea::AreaJobs.Find(Key);
+			if (!Key.IsValid() || !Job || Job->Timer != *Bound || !Job->World.IsValid())
+			{
+				Timers->ClearTimer(*Bound);
+				return;
+			}
+			McpGatherArea::Advance(*Job);
+		}, 0.1f, true);
+		Started.Timer = *Bound;
+		Result = McpGatherArea::Describe(&Started);
 	});
 	return Result;
 }

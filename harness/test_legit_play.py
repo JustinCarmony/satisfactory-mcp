@@ -14,7 +14,7 @@ class ToolDiscoveryTests(unittest.TestCase):
         source = TOOLS_CPP.read_text()
         catalog, dispatch = source.split("FMcpToolResult FMcpTools::Call", 1)
         chunks = dict(re.findall(r'(ToolsJson\w+) = LR"json\((.*?)\)json"', catalog, re.S))
-        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual"]
+        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual", "Foreman"]
         text = (
             chunks["ToolsJsonA"] + chunks["ToolsJsonA2"] + chunks["ToolsJsonB"].rstrip()[:-1]
             + "".join(chunks[f"ToolsJson{name}"] for name in names) + "]"
@@ -81,6 +81,16 @@ class ToolDiscoveryTests(unittest.TestCase):
                 self.assertEqual(endpoint["if"]["properties"]["slot"]["const"], "worker")
                 self.assertEqual(endpoint["then"]["required"], ["worker"])
                 self.assertCountEqual(endpoint["else"]["required"], ["x", "y", "z"])
+
+    def test_foreman_jobs_discoverable(self):
+        jobs = self.tools["worker_queue"]["inputSchema"]["properties"]["jobs"]["items"]["oneOf"]
+        self.assertEqual({job["properties"]["type"]["const"] for job in jobs},
+                         {"move", "mine", "craft", "gather", "deposit", "withdraw", "refuel", "wait"})
+        for name in ("worker_queue", "gather_area", "refuel_generators", "build_row", "factory_overview"):
+            with self.subTest(name=name):
+                self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        until = self.tools["hand_mine"]["inputSchema"]["properties"]["until"]
+        self.assertEqual({tuple(case["required"]) for case in until["oneOf"]}, {("count",), ("inventory",)})
 
 
 if __name__ == "__main__":

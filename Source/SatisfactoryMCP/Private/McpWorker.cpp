@@ -113,6 +113,30 @@ bool AMcpWorker::IsAreaReady() const
 	return Streaming->IsStreamingCompleted();
 }
 
+bool AMcpWorker::CanReachActor(AActor* Target) const
+{
+	if (Target == this) return true;
+	if (!IsValid(Target)) return false;
+	const FVector From = GetEyes();
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(McpWorkerEndpoint), true, this);
+	if (const auto* Pioneer = McpInternal::LocalCharacter(GetWorld())) Query.AddIgnoredActor(Pioneer);
+	const auto Reachable = [&](const FVector& At)
+	{
+		FHitResult Hit;
+		return FVector::DistSquared(From, At) <= FMath::Square(UseDistance)
+			&& (!GetWorld()->LineTraceSingleByChannel(Hit, From, At, ECC_Visibility, Query) || Hit.GetActor() == Target);
+	};
+	if (Reachable(Target->GetActorLocation())) return true;
+	TArray<UPrimitiveComponent*> Components;
+	Target->GetComponents(Components);
+	for (auto* Component : Components)
+	{
+		FVector Closest;
+		if (Component->GetClosestPointOnCollision(From, Closest) > 0.0f && Reachable(Closest)) return true;
+	}
+	return false;
+}
+
 FVector AMcpWorker::GetEyes() const
 {
 	return GetActorLocation() + FVector(0, 0, 64.0);
@@ -120,6 +144,7 @@ FVector AMcpWorker::GetEyes() const
 
 void AMcpWorker::PreSaveGame_Implementation(int32, int32)
 {
+	SaveQueueProgress();
 	GetItems()->GetInventoryStacks(SavedItems, false);
 }
 
@@ -222,6 +247,7 @@ void AMcpWorker::Tick(float DeltaSeconds)
 		if (!bMarker) AddAsRepresentation();
 	}
 	if (MoveState == TEXT("running")) AdvanceMove(DeltaSeconds);
+	TickQueue();
 	if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
 	{
 		FVector Camera;
@@ -334,7 +360,13 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 	Reply->SetBoolField(TEXT("areaReady"), IsAreaReady());
 	TArray<FInventoryStack> Stacks;
 	GetItems()->GetInventoryStacks(Stacks, false);
-	Reply->SetArrayField(TEXT("inventory"), McpInternal::StacksToJson(Stacks));
+	TArray<FItemAmount> Totals;
+	for (const auto& Stack : Stacks) Totals.Emplace(Stack.Item.GetItemClass(), Stack.NumItems);
+	TArray<FInventoryStack> Summary;
+	for (const auto& Line : McpInternal::MergeAmounts(Totals)) Summary.Emplace(Line.Amount, Line.ItemClass);
+	Reply->SetArrayField(TEXT("inventory"), McpInternal::StacksToJson(Summary));
+	Reply->SetNumberField(TEXT("inventorySlotsUsed"), Stacks.Num());
+	DescribeQueue(*Reply);
 	return Reply;
 }
 

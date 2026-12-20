@@ -1,5 +1,6 @@
 #include "McpTools.h"
 #include "McpToolsInternal.h"
+#include "Hologram/FGConveyorBeltHologram.h"
 #include "McpWorker.h"
 #include "Algo/AnyOf.h"
 
@@ -8,6 +9,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonSerializer.h"
 
 #include "Engine/Engine.h"
@@ -314,7 +316,7 @@ namespace
 	FString FinishJson(TSharedRef<FJsonObject> Root)
 	{
 		FString Out;
-		const TSharedRef<TJsonWriter<>> W = TJsonWriterFactory<>::Create(&Out);
+		const auto W = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
 		FJsonSerializer::Serialize(Root, W);
 		return Out;
 	}
@@ -1808,7 +1810,7 @@ namespace
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{Result.StartsWith(TEXT("{\"error\"")), Result};
 	}
 
-	FMcpToolResult ToolBuildMany(const TSharedPtr<FJsonObject>& Args)
+	FMcpToolResult ToolBuildMany(const TSharedPtr<FJsonObject>& Args, const TArray<FItemAmount>& ExtraCost = {})
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
 		if (!Args->TryGetArrayField(TEXT("items"), Items) || !Items || Items->IsEmpty())
@@ -1823,7 +1825,7 @@ namespace
 			UWorld* World = GetGameWorld();
 			if (!World || !Wallet.Resolve(World)) return;
 			TArray<TSharedPtr<FJsonObject>> Builds;
-			TArray<FItemAmount> Total;
+			TArray<FItemAmount> Total = ExtraCost;
 			for (const TSharedPtr<FJsonValue>& Value : *Items)
 			{
 				const TSharedPtr<FJsonObject>* Input = nullptr;
@@ -1872,6 +1874,232 @@ namespace
 		});
 		return Result;
 	}
+
+	FMcpToolResult ToolBuildRow(const TSharedPtr<FJsonObject>& Args)
+	{
+		FString Query, Recipe, Belt;
+		FVector Start;
+		double Spacing = 0.0, Direction = 0.0, Yaw = 0.0, PowerOffset = 5.0;
+		int32 Count = 0;
+		bool bPower = false;
+		McpInternal::FWallet Wallet;
+		if (!Args->TryGetStringField(TEXT("query"), Query) || Query.IsEmpty()
+			|| !Args->TryGetNumberField(TEXT("x"), Start.X) || !Args->TryGetNumberField(TEXT("y"), Start.Y)
+			|| !Args->TryGetNumberField(TEXT("z"), Start.Z) || Start.ContainsNaN()
+			|| !Args->TryGetNumberField(TEXT("count"), Count) || Count < 1 || Count > 32
+			|| !Args->TryGetNumberField(TEXT("spacing_m"), Spacing) || !FMath::IsFinite(Spacing) || Spacing <= 0.0 || Spacing > 200.0
+			|| (Args->HasField(TEXT("recipe")) && !Args->TryGetStringField(TEXT("recipe"), Recipe))
+			|| (Args->HasField(TEXT("belt")) && !Args->TryGetStringField(TEXT("belt"), Belt))
+			|| (Args->HasField(TEXT("power")) && !Args->TryGetBoolField(TEXT("power"), bPower))
+			|| !Wallet.Read(Args))
+			return {true, TEXT("{\"error\":\"query, x,y,z, count from 1 to 32, spacing_m and a valid paid wallet required\"}")};
+		Args->TryGetNumberField(TEXT("direction_deg"), Direction);
+		Args->TryGetNumberField(TEXT("yaw"), Yaw);
+		Args->TryGetNumberField(TEXT("power_offset_m"), PowerOffset);
+		if (!FMath::IsFinite(Direction) || !FMath::IsFinite(Yaw) || !FMath::IsFinite(PowerOffset)
+			|| (bPower && (PowerOffset < 2.0 || PowerOffset > 30.0)))
+			return {true, TEXT("{\"error\":\"finite angles and a power offset from 2 to 30 m required\"}")};
+
+		const double Radians = FMath::DegreesToRadians(Direction);
+		const FVector Step = FVector(FMath::Cos(Radians), FMath::Sin(Radians), 0) * Spacing;
+		const FVector PoleOffset = FVector(-FMath::Sin(Radians), FMath::Cos(Radians), 0) * PowerOffset;
+		auto Common = MakeShared<FJsonObject>();
+		for (const TCHAR* Field : {TEXT("worker"), TEXT("charge_from"), TEXT("storage_x"), TEXT("storage_y"), TEXT("storage_z"),
+			TEXT("storage_radius_m")})
+		{
+			if (auto Value = Args->TryGetField(Field)) Common->SetField(Field, Value);
+		}
+		// A row is always paid, including wires with no charge_from argument.
+		Common->SetStringField(TEXT("charge_from"), Wallet.Mode);
+		FMcpToolResult Result{true, TEXT("{\"error\":\"no active game world\"}")};
+		RunOnGameThread([&]()
+		{
+			UWorld* World = GetGameWorld();
+			if (!World) return;
+			TArray<FItemAmount> Reserved;
+			const auto Reserve = [&](const FString& BuildQuery, int32 Multiplier, bool bBelt = false)
+			{
+				TSubclassOf<UFGRecipe> BuildRecipe;
+				FString Product;
+				TArray<FString> Near;
+				if (!ResolveBuildRecipe(BuildQuery, BuildRecipe, Product, Near)) return false;
+				if (bBelt)
+				{
+					bool bConveyor = false;
+					for (const auto& Line : UFGRecipe::GetProducts(BuildRecipe))
+					{
+						UClass* ProductClass = Line.ItemClass.Get();
+						if (!ProductClass || !ProductClass->IsChildOf(UFGBuildDescriptor::StaticClass())) continue;
+						UClass* Hologram = UFGBuildDescriptor::GetHologramClass(TSubclassOf<UFGBuildDescriptor>(ProductClass));
+						if (Hologram && Hologram->IsChildOf(AFGConveyorBeltHologram::StaticClass()))
+						{
+							bConveyor = true;
+							break;
+						}
+					}
+					if (!bConveyor) return false;
+				}
+				TArray<FItemAmount> Lines = UFGRecipe::GetIngredients(World, BuildRecipe);
+				if (Lines.IsEmpty()) return false;
+				for (FItemAmount& Line : Lines)
+				{
+					Line.Amount *= Multiplier;
+					Reserved.Add(Line);
+				}
+				return true;
+			};
+			// New port coordinates are only available after construction. Reserve a
+			// conservative material allowance for their native maximum spans, then
+			// charge the native link cost only when an individual link is built.
+			if ((!Belt.IsEmpty() && Count > 1 && !Reserve(Belt, 60 * (Count - 1), true))
+				|| (bPower && !Reserve(TEXT("Recipe_PowerLine_C"), 6 * (2 * Count - 1))))
+			{
+				Result = {true, TEXT("{\"error\":\"optional conveyor or power line recipe unavailable\"}")};
+				return;
+			}
+
+			TArray<TSharedPtr<FJsonValue>> Items;
+			const auto AddBuild = [&](const FString& BuildQuery, const FVector& At)
+			{
+				auto Entry = McpInternal::WorkerPosition(At * 100.0);
+				Entry->SetStringField(TEXT("query"), BuildQuery);
+				Entry->SetNumberField(TEXT("yaw"), Yaw);
+				Items.Add(MakeShared<FJsonValueObject>(Entry));
+			};
+			for (int32 Index = 0; Index < Count; ++Index) AddBuild(Query, Start + Step * Index);
+			if (bPower)
+			{
+				for (int32 Index = 0; Index < Count; ++Index)
+					AddBuild(TEXT("Power Pole Mk.1"), Start + Step * Index + PoleOffset);
+			}
+
+			auto Batch = MakeShared<FJsonObject>();
+			Batch->Values = Common->Values;
+			Batch->SetArrayField(TEXT("items"), Items);
+			const FMcpToolResult Built = ToolBuildMany(Batch, Reserved);
+			if (Built.bIsError)
+			{
+				Result = Built;
+				return;
+			}
+			const auto Reply = ParseArgs(Built.Text);
+			Reply->SetNumberField(TEXT("requestedMachines"), Count);
+			Reply->SetArrayField(TEXT("reservedLinkMaterials"), McpInternal::AmountsToJson(McpInternal::MergeAmounts(Reserved)));
+			TArray<AFGBuildableFactory*> Machines;
+			TArray<AActor*> Poles;
+			const auto& Placements = Reply->GetArrayField(TEXT("results"));
+			for (int32 Index = 0; Index < Placements.Num(); ++Index)
+			{
+				const auto Placement = Placements[Index]->AsObject();
+				const TSharedPtr<FJsonObject>* At = nullptr;
+				AActor* Actor = nullptr;
+				FString Class;
+				if (Placement->TryGetObjectField(TEXT("at"), At) && Placement->TryGetStringField(TEXT("built"), Class))
+				{
+					const FVector Position((*At)->GetNumberField(TEXT("x")) * 100.0, (*At)->GetNumberField(TEXT("y")) * 100.0,
+						(*At)->GetNumberField(TEXT("z")) * 100.0);
+					for (TActorIterator<AFGBuildable> It(World); It; ++It)
+					{
+						if (It->GetClass()->GetName() == Class && FVector::DistSquared(It->GetActorLocation(), Position) <= FMath::Square(75.0))
+						{
+							Actor = *It;
+							break;
+						}
+					}
+				}
+				if (Index < Count) Machines.Add(Cast<AFGBuildableFactory>(Actor));
+				else Poles.Add(Actor);
+			}
+			const auto Invoke = [](const TCHAR* Tool, const TSharedRef<FJsonObject>& Parameters)
+			{
+				return MakeShared<FJsonValueObject>(ParseArgs(FMcpTools::Call(Tool, FinishJson(Parameters)).Text));
+			};
+			const auto Failure = [](const TCHAR* Reason)
+			{
+				auto Row = MakeShared<FJsonObject>();
+				Row->SetStringField(TEXT("error"), Reason);
+				return MakeShared<FJsonValueObject>(Row);
+			};
+			TArray<TSharedPtr<FJsonValue>> Configured, Belts, Wires;
+			for (int32 Index = 0; Index < Machines.Num(); ++Index)
+			{
+				if (!Recipe.IsEmpty())
+				{
+					if (auto* Machine = Machines[Index])
+					{
+						auto Set = McpInternal::WorkerPosition(Machine->GetActorLocation());
+						Set->SetStringField(TEXT("recipe"), Recipe);
+						Configured.Add(Invoke(TEXT("set_recipe"), Set));
+					}
+					else Configured.Add(Failure(TEXT("recipe needs a placed machine")));
+				}
+				if (!Belt.IsEmpty() && Index > 0)
+				{
+					TArray<UFGFactoryConnectionComponent*> Outputs, Inputs;
+					if (auto* Previous = Machines[Index - 1]) Previous->GetComponents(Outputs);
+					if (auto* Current = Machines[Index]) Current->GetComponents(Inputs);
+					UFGFactoryConnectionComponent* Out = nullptr;
+					UFGFactoryConnectionComponent* In = nullptr;
+					double Best = TNumericLimits<double>::Max();
+					for (auto* Source : Outputs)
+					{
+						if (Source->GetDirection() != EFactoryConnectionDirection::FCD_OUTPUT || Source->IsConnected()) continue;
+						for (auto* Target : Inputs)
+						{
+							if (Target->GetDirection() != EFactoryConnectionDirection::FCD_INPUT || Target->IsConnected()) continue;
+							const double Distance = FVector::DistSquared(Source->GetComponentLocation(), Target->GetComponentLocation());
+							if (Distance >= Best) continue;
+							Best = Distance;
+							Out = Source;
+							In = Target;
+						}
+					}
+					if (Out && In)
+					{
+						auto Link = MakeShared<FJsonObject>();
+						Link->Values = Common->Values;
+						const FVector From = Out->GetComponentLocation() / 100.0, To = In->GetComponentLocation() / 100.0;
+						Link->SetNumberField(TEXT("from_x"), From.X); Link->SetNumberField(TEXT("to_x"), To.X);
+						Link->SetNumberField(TEXT("from_y"), From.Y); Link->SetNumberField(TEXT("to_y"), To.Y);
+						Link->SetNumberField(TEXT("from_z"), From.Z); Link->SetNumberField(TEXT("to_z"), To.Z);
+						Link->SetNumberField(TEXT("radius_m"), 0.25);
+						Link->SetStringField(TEXT("query"), Belt);
+						Belts.Add(Invoke(TEXT("build_belt"), Link));
+					}
+					else Belts.Add(Failure(TEXT("no free compatible conveyor endpoints between placements")));
+				}
+			}
+			const auto ConnectPower = [&](AActor* A, AActor* B)
+			{
+				auto* From = A ? A->FindComponentByClass<UFGPowerConnectionComponent>() : nullptr;
+				auto* To = B ? B->FindComponentByClass<UFGPowerConnectionComponent>() : nullptr;
+				if (!From || !To)
+				{
+					Wires.Add(Failure(TEXT("power link lacks two placed power sockets")));
+					return;
+				}
+				auto Link = MakeShared<FJsonObject>();
+				Link->Values = Common->Values;
+				const FVector P = From->GetComponentLocation() / 100.0, Q = To->GetComponentLocation() / 100.0;
+				Link->SetNumberField(TEXT("x1"), P.X); Link->SetNumberField(TEXT("x2"), Q.X);
+				Link->SetNumberField(TEXT("y1"), P.Y); Link->SetNumberField(TEXT("y2"), Q.Y);
+				Link->SetNumberField(TEXT("z1"), P.Z); Link->SetNumberField(TEXT("z2"), Q.Z);
+				Link->SetNumberField(TEXT("r1"), 0.25); Link->SetNumberField(TEXT("r2"), 0.25);
+				Wires.Add(Invoke(TEXT("wire"), Link));
+			};
+			for (int32 Index = 0; Index < Poles.Num(); ++Index)
+			{
+				ConnectPower(Poles[Index], Machines[Index]);
+				if (Index > 0) ConnectPower(Poles[Index - 1], Poles[Index]);
+			}
+			Reply->SetArrayField(TEXT("recipes"), Configured);
+			Reply->SetArrayField(TEXT("belts"), Belts);
+			Reply->SetArrayField(TEXT("wires"), Wires);
+			Result = {false, FinishJson(Reply.ToSharedRef())};
+		});
+		return Result;
+	}
+
 
 	FMcpToolResult ToolBuildBelt(const TSharedPtr<FJsonObject>& Args)
 	{
@@ -3872,7 +4100,7 @@ FString FMcpTools::GetToolsListJson()
 	)json";
 	static const TCHAR* ToolsJsonManual = LR"json(
 	,{"name":"construct_test","description":"[CHEAT] Diagnose construction by bypassing placement and cost.","_meta":{"satisfactory-mcp/cheat":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["query","x","y","z"]}},
-	{"name":"hand_mine","description":"Start, check or cancel a timed job mining a nearby resource node or deposit into the pioneer inventory. Coordinates in meters. With worker, measure reach from that body and use its inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"worker":{"type":"string","minLength":1,"maxLength":32}}}},
+	{"name":"hand_mine","description":"Start, check or cancel a timed job mining a nearby resource node or deposit into the pioneer inventory. Coordinates in meters. With worker, measure reach from that body and use its inventory. Use until.count for extracted items or until.inventory for a total instead of cycles.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"worker":{"type":"string","minLength":1,"maxLength":32},"until":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":10000},"inventory":{"type":"integer","minimum":1,"maximum":10000}},"oneOf":[{"required":["count"]},{"required":["inventory"]}]}}}},
 	{"name":"hand_craft","description":"Start, check or cancel a timed job crafting an unlocked recipe at a reachable Crafting Bench or Equipment Workshop. With worker, measure reach from that body and use its inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"recipe":{"type":"string"},"worker":{"type":"string","minLength":1,"maxLength":32}}}},
 	{"name":"gather","description":"Collect a nearby pickup, harvest hand-pickable foliage, or open and collect crash-site loot. survey shows nearby target coordinates. Supply worker to use its inventory by default; it cannot select the player wallet. With worker, measure reach from that body and use its inventory. Timed worker pickups also accept status and cancel.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"kind":{"type":"string","enum":["pickup","foliage","crash_site","survey"],"default":"pickup"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
 	{"name":"initialize_starting_inventory","description":"[CHEAT] Grant the fixed starter kit in a world crate once per save.","inputSchema":{"type":"object","properties":{}},"_meta":{"satisfactory-mcp/cheat":true}},
@@ -3883,11 +4111,18 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"worker_move","description":"Start, check or cancel a worker movement job. Walk follows a straight ground-traced path; jump relocates instantly. Coordinates in meters.","inputSchema":{"type":"object","properties":{"worker":{"type":"string","minLength":1,"maxLength":32},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"mode":{"type":"string","enum":["walk","jump"],"default":"walk"},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}},"required":["worker"]}},
 	{"name":"set_worker_status","description":"Set the idle overhead status for a worker. Active jobs show their task until they end.","inputSchema":{"type":"object","properties":{"worker":{"type":"string","minLength":1,"maxLength":32},"text":{"type":"string","maxLength":80}},"required":["worker","text"]}}
 )json";
+	static const TCHAR* ToolsJsonForeman = LR"json(,
+	{"name":"worker_queue","description":"Append or replace save-persistent worker jobs. A failed job pauses with its reason. Append an empty jobs array to retry, or replace it to clear the queue. Repeat is the total number of passes; forever is allowed.","inputSchema":{"type":"object","properties":{"worker":{"type":"string"},"jobs":{"type":"array","maxItems":128,"items":{"oneOf":[{"type":"object","properties":{"type":{"const":"move"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"mode":{"type":"string","enum":["walk","jump"]}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"mine"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"until":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":10000},"inventory":{"type":"integer","minimum":1,"maximum":10000}},"oneOf":[{"required":["count"]},{"required":["inventory"]}]}},"required":["type","x","y","z","until"]},{"type":"object","properties":{"type":{"const":"craft"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":1000}},"required":["type","x","y","z","recipe","count"]},{"type":"object","properties":{"type":{"const":"gather"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site"]}}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"deposit"},"endpoint":{"type":"object","properties":{"slot":{"type":"string","enum":["worker","storage","crate","output","input","fuel"]},"worker":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["slot"]},"item":{"type":"string"},"count":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"all"}]}},"required":["type","endpoint","item","count"]},{"type":"object","properties":{"type":{"const":"withdraw"},"endpoint":{"type":"object","properties":{"slot":{"type":"string","enum":["worker","storage","crate","output","input","fuel"]},"worker":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["slot"]},"item":{"type":"string"},"count":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"all"}]}},"required":["type","endpoint","item","count"]},{"type":"object","properties":{"type":{"const":"refuel"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5000},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"wait"},"seconds":{"type":"number","minimum":0,"maximum":86400}},"required":["type","seconds"]}]}},"mode":{"type":"string","enum":["append","replace"],"default":"append"},"repeat":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"forever"}]}},"required":["worker","jobs"]}},
+	{"name":"gather_area","description":"Run a timed sweep of reachable world targets within the requested radius. Default kinds are pickup and foliage. Worker is optional. Poll or cancel with action and the same worker.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site"]}},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":[]}},
+	{"name":"refuel_generators","description":"Top up compatible generator item inventories from a paid wallet near x,y,z. count is the desired units per generator, default 100. radius_m defaults to 3.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5000},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["x","y","z"]}},
+	{"name":"build_row","description":"Pay for an evenly spaced row, then set an optional recipe and link adjacent conveyor ports or a local power-pole row. An aggregate check reserves link materials first; only successfully built parts are charged.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":32},"spacing_m":{"type":"number"},"direction_deg":{"type":"number"},"yaw":{"type":"number"},"recipe":{"type":"string"},"belt":{"type":"string"},"power":{"type":"boolean"},"power_offset_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["query","x","y","z","count","spacing_m"]}},
+	{"name":"factory_overview","description":"Read grouped production, power circuits, generator fuel, storage totals and progression in one call. Optional near and radius_m filter factory data; progression stays global.","inputSchema":{"type":"object","properties":{"near":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"radius_m":{"type":"number"}},"required":[]}}
+)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + TEXT("]");
 }
 
-FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
+FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
 
@@ -3898,12 +4133,36 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 			TEXT("hand_mine"), TEXT("hand_craft"), TEXT("gather"), TEXT("build"), TEXT("build_many"),
 			TEXT("build_belt"), TEXT("build_pipe"), TEXT("wire"), TEXT("dismantle"), TEXT("submit_milestone"),
 			TEXT("submit_space_elevator"), TEXT("start_mam_research"), TEXT("buy_sink_schematic"),
-			TEXT("transfer_machine_item"), TEXT("claim_sink_coupons"), TEXT("withdraw_depot")
+			TEXT("transfer_machine_item"), TEXT("claim_sink_coupons"), TEXT("withdraw_depot"),
+			TEXT("worker_queue"), TEXT("gather_area"), TEXT("refuel_generators"), TEXT("build_row")
 		};
 		if (!Algo::AnyOf(WorkerTools, [&](const TCHAR* Tool) { return ToolName == Tool; }))
 			return {true, TEXT("{\"error\":\"this tool does not accept a worker argument\"}")};
 	}
 
+	if (!bFromWorkerQueue && Args->HasField(TEXT("worker"))
+		&& (ToolName == TEXT("worker_move") || ToolName == TEXT("hand_mine") || ToolName == TEXT("hand_craft")
+			|| ToolName == TEXT("gather") || ToolName == TEXT("gather_area")))
+	{
+		FString Action = TEXT("start"), Kind, Name;
+		Args->TryGetStringField(TEXT("action"), Action);
+		Args->TryGetStringField(TEXT("kind"), Kind);
+		if (Action != TEXT("status") && Kind != TEXT("survey") && McpInternal::ReadWorkerName(Args, Name))
+		{
+			bool bOwned = false;
+			RunOnGameThread([&]()
+			{
+				if (auto* Worker = McpInternal::FindWorker(GetGameWorld(), Name)) bOwned = Worker->OwnsQueueJob();
+			});
+			if (bOwned) return {true, TEXT("{\"error\":\"worker is executing a queued job; change it through worker_queue\"}")};
+		}
+	}
+
+	if (ToolName == TEXT("worker_queue")) return ToolWorkerQueue(Args);
+	if (ToolName == TEXT("gather_area")) return ToolGatherArea(Args);
+	if (ToolName == TEXT("refuel_generators")) return ToolRefuelGenerators(Args);
+	if (ToolName == TEXT("build_row")) return ToolBuildRow(Args);
+	if (ToolName == TEXT("factory_overview")) return ToolFactoryOverview(Args);
 	if (ToolName == TEXT("spawn_worker")) return ToolSpawnWorker(Args);
 	if (ToolName == TEXT("list_workers")) return ToolListWorkers();
 	if (ToolName == TEXT("despawn_worker")) return ToolDespawnWorker(Args);
