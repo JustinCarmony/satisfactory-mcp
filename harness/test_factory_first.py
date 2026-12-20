@@ -49,7 +49,7 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.assertEqual(status["next"], "start_courtyard_wire")
         self.receipts["start_courtyard_wire"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
-        self.assertEqual(status["readyForImplementation"], ["courtyard_reinforced_plates"])
+        self.assertEqual(status["next"], "courtyard_reinforced_plates")
 
     def test_part_assembly_only_counts_retrievable_rods(self):
         node = next(node for node in self.nodes if node["id"] == "part_assembly")
@@ -528,3 +528,212 @@ class PartAssemblyReconcileTest(unittest.TestCase):
     def test_unreconcilable_nodes_are_refused(self):
         self.attempt["node"] = "stocktake"
         self.assert_refused("no forward reconciliation")
+
+
+def courtyard_actor(x, y, z=-36.5, built="Build_StorageContainerMk1_C"):
+    return {"built": built, "at": {"x": x, "y": y, "z": z}}
+
+
+COURTYARD_LOG = {
+    "iron_viaduct_plates": {"buffer": courtyard_actor(-540.0, 2351.0)},
+    "iron_viaduct_rods": {"buffer": courtyard_actor(-516.0, 2351.0)},
+    "iron_viaduct": {"buffer": courtyard_actor(-516.0, 2383.0)},
+    "concrete_quarry": {"buffer": courtyard_actor(-804.9, 2089.5, 13.3)},
+    "copper_pavilion": {"cableBuffer": courtyard_actor(-308.0, 2355.0, -17.0),
+                        "wireBuffer": courtyard_actor(-332.0, 2371.0, -17.0)},
+    "starter_supply": {"fuelContainers": [courtyard_actor(-800.0, 2179.0, -19.0)]},
+}
+
+
+class CourtyardLayoutTest(unittest.TestCase):
+    """The revised wing stays clear of the Assembler's native clearance and pays for its real deck."""
+
+    def test_budget_covers_the_native_deck_debit(self):
+        self.assertEqual(campaign.COURTYARD_SHELL_COST,
+                         {"Iron Plate": 30, "Concrete": 75, "Reinforced Iron Plate": 8, "Rotor": 4, "Cable": 10})
+        self.assertEqual(campaign.COURTYARD_BUDGET["Iron Plate"], 81)
+        self.assertEqual(campaign.COURTYARD_BUDGET["Concrete"], 76)
+        self.assertGreaterEqual(campaign.COURTYARD_BUDGET["Iron Plate"],
+                                campaign.COURTYARD_FIRST_ATTEMPT_BUDGET["Iron Plate"] + 1)
+
+    def test_hopper_and_output_sit_outside_the_measured_clearance(self):
+        hopper_x, hopper_y = campaign.COURTYARD_HOPPER
+        output_x, output_y = campaign.COURTYARD_OUTPUT
+        self.assertEqual(hopper_x, -564)  # in line with the west inlet
+        self.assertLessEqual(hopper_y, 2373)  # refused from 2373.5 north
+        self.assertEqual(output_x, -562)  # in line with the outlet
+        self.assertGreaterEqual(output_y, 2400)  # refused at 2398 and south
+        self.assertGreaterEqual(hopper_y - 2.5, 2368)  # on the deck
+
+    def test_misaligned_ports_are_refused(self):
+        assembler = {"at": {"x": -562.0, "y": 2387.0, "z": -37.0}}
+        status = {"connections": [
+            {"dir": "out", "cx": -562, "cy": 2392, "connected": False},
+            {"dir": "in", "cx": -564, "cy": 2381, "connected": False},
+            {"dir": "in", "cx": -560, "cy": 2381, "connected": False},
+        ]}
+        west, east, outlet = campaign.courtyard_ports(status, assembler)
+        self.assertEqual((west["cx"], east["cx"], outlet["cy"]), (-564, -560, 2392))
+        status["connections"][1]["cx"] = -566
+        with self.assertRaisesRegex(campaign.McpError, "line up"):
+            campaign.courtyard_ports(status, assembler)
+
+
+class CourtyardRecoveryTest(unittest.TestCase):
+    """Attempt 7418f345 stopped at its first hopper; the paid deck and Assembler are finished, not rebuilt."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = pathlib.Path(directory.name)
+        self.attempt_file = self.directory / "attempt.json"
+        buffers = campaign.courtyard_buffers(Mock(log=COURTYARD_LOG))
+
+        def take(item, count):
+            actor = buffers[item]
+            return {"tool": "transfer_machine_item", "args": {
+                **actor["at"], "radius_m": 1, "slot": "storage", "item": item, "count": count, "to_machine": False,
+            }, "result": {"machine": actor["built"], "item": item, "moved": count}}
+        tiles = [{"tool": "build", "args": {
+            "query": "Foundation (1\u202fm)", "x": x, "y": y, "z": -37.5, "flat_z": -37.5, "grid": 8,
+        }, "result": {"built": "lightweight-instance", "at": {"x": float(x), "y": float(y), "z": -37.5},
+                      "extraCostDeducted": 7}} for x, y in campaign.COURTYARD_DECK]
+        self.attempt = {
+            "id": "7418f345f89c46728c0659097617e6f3", "node": "courtyard_reinforced_plates", "worldId": 3,
+            "recoverySave": "factory_first_before_courtyard_reinforced_plates_7418f345",
+            "mutations": [
+                {"tool": "save_game", "args": {"name": "factory_first_before_courtyard_reinforced_plates_7418f345"},
+                 "result": {"ok": True}},
+                take("Iron Plate", 70), take("Iron Rod", 46), take("Concrete", 76),
+                take("Cable", 12), take("Wire", 28), take("Screws", 12),
+                {"tool": "configure_machine", "args": {"x": -308, "y": 2372, "z": -17, "radius_m": 1, "standby": False},
+                 "result": {"standby": False}},
+                *tiles,
+                {"tool": "build", "args": {"query": "Assembler", "x": -562, "y": 2387, "z": -36.99, "flat_z": -36.99},
+                 "result": {"built": "Build_AssemblerMk1_C", "at": {"x": -562.0, "y": 2387.0, "z": -37.0},
+                            "extraCostDeducted": 22}},
+                {"tool": "build", "args": {"query": "Storage Container", "x": -568, "y": 2375, "z": -36.99,
+                                           "flat_z": -36.99}},
+            ],
+        }
+        campaign.write_json(self.attempt_file, self.attempt)
+        self.inventory = {"Xeno-Zapper": 1, "Iron Plate": 40, "Iron Rod": 46, "Concrete": 1,
+                          "Cable": 2, "Wire": 28, "Screws": 12}
+        self.buildables = [{"class": "Build_AssemblerMk1_C", "x": -562, "y": 2387, "z": -36.99}]
+        self.tiles = [{"cls": "Build_Foundation_8x1_01_C", "x": float(x), "y": float(y), "z": -37.5}
+                      for x, y in campaign.COURTYARD_DECK]
+        self.assembler = {"class": "Build_AssemblerMk1_C", "connections": [
+            {"dir": "out", "cx": -562, "cy": 2392, "cz": -35.99, "connected": False},
+            {"dir": "in", "cx": -564, "cy": 2381, "cz": -35.99, "connected": False},
+            {"dir": "in", "cx": -560, "cy": 2381, "cz": -35.99, "connected": False},
+        ]}
+        self.cabler = {"class": "Build_ConstructorMk1_C", "isPaused": False, "recipe": "Recipe_Cable_C"}
+        self.dry_valid = True
+        self.player = {"x": -777, "y": 2227, "z": -19}
+        self.run = Mock(log=COURTYARD_LOG, world_id=3)
+        self.run.mutate.side_effect = lambda tool, args: {"moved": args["count"], "machine": "Build_StorageContainerMk1_C"}
+
+        def storages(args):
+            item = "Biomass" if args["near_x"] == -800.0 else "Iron Plate"
+            return {"storages": [{"class": "Build_StorageContainerMk1_C", "items": [{"item": item, "count": 200}]}]}
+
+        replies = {
+            "get_player_state": lambda args: {"positionMeters": self.player},
+            "find_buildables": lambda args: {"totalMatches": len(self.buildables), "items": self.buildables},
+            "lightweight_list": lambda args: {"total": len(self.tiles), "items": self.tiles},
+            "get_machine_status": lambda args: {"machines": [
+                self.assembler if args["class"] == "Build_AssemblerMk1_C" else self.cabler]},
+            "list_storages": storages,
+            "build": lambda args: {"dryRun": args.get("dry_run"), "valid": self.dry_valid,
+                                   "reasons": "FGCDInitializing (Initializing)"},
+        }
+        self.run.client.call.side_effect = lambda tool, args=None, **kwargs: replies[tool](args or {})
+        self.marker = self.directory / "pavilion-standby.json"
+
+    def reconcile(self, **options):
+        with (patch.object(campaign, "inv_counts", side_effect=lambda client: dict(self.inventory)),
+              patch.object(campaign, "pavilion_standby_marker", return_value=self.marker)):
+            return campaign.reconcile_attempt(self.run, self.attempt, self.attempt_file, **options)
+
+    def dry_runs(self):
+        return [call.args[1] for call in self.run.client.call.call_args_list if call.args[0] == "build"]
+
+    def test_check_only_validates_revised_placements_without_changes(self):
+        held = self.attempt_file.read_bytes()
+        evidence = self.reconcile(check_only=True)
+        self.assertEqual(evidence["topUp"], {"Iron Plate": 11})
+        self.assertEqual(evidence["heldWithdrawals"]["Iron Plate"], 70)
+        self.assertEqual(len(self.dry_runs()), 4)
+        self.assertTrue(all(args["dry_run"] is True for args in self.dry_runs()))
+        self.assertEqual((self.dry_runs()[0]["x"], self.dry_runs()[0]["y"]), campaign.COURTYARD_HOPPER)
+        self.run.mutate.assert_not_called()
+        self.run.save.assert_not_called()
+        self.run.record.assert_not_called()
+        self.assertEqual(self.attempt_file.read_bytes(), held)
+
+    def test_forward_recovery_tops_up_plates_and_finishes_without_rebuilding(self):
+        finish = {"summary": "The first Courtyard wing delivered 1 Reinforced Iron Plate into storage",
+                  "constructionCosts": {"Iron Plate": 43, "Iron Rod": 36, "Wire": 28, "Concrete": 1, "Cable": 2,
+                                        "Screws": 0},
+                  "screenshot": "screenshots/courtyard_reinforced_plates.jpg",
+                  "save": "factory_first_courtyard_reinforced_plates"}
+        with patch.object(campaign, "finish_courtyard_plates", return_value=dict(finish)) as finisher:
+            outcome = self.reconcile()
+        self.run.mutate.assert_called_once_with("transfer_machine_item", {
+            "x": -540.0, "y": 2351.0, "z": -36.5, "radius_m": 1, "slot": "storage",
+            "item": "Iron Plate", "count": 11, "to_machine": False,
+        })
+        assembler = finisher.call_args.args[1]
+        self.assertEqual(assembler["built"], "Build_AssemblerMk1_C")
+        self.assertEqual(outcome["constructionCosts"]["Iron Plate"], 73)
+        self.assertEqual(outcome["constructionCosts"]["Concrete"], 76)
+        self.assertEqual(outcome["withdrawals"]["Iron Plate"], 81)
+        self.assertTrue(outcome["reconciled"])
+        self.assertEqual(outcome["attemptId"], self.attempt["id"])
+        self.run.viewport.assert_not_called()
+        self.run.save.assert_not_called()
+        self.run.record.assert_called_once_with("courtyard_reinforced_plates", outcome)
+        self.assertEqual(self.run.attempt_file, self.attempt_file)
+        self.assertFalse(self.attempt_file.exists())
+
+    def assert_refused(self, message):
+        with self.assertRaisesRegex(campaign.McpError, message):
+            self.reconcile()
+        self.assertTrue(self.attempt_file.exists())
+        self.run.mutate.assert_not_called()
+        self.run.save.assert_not_called()
+        self.run.record.assert_not_called()
+
+    def test_changed_holds_or_world_are_refused(self):
+        def mutations(change):
+            return lambda: change(self.attempt["mutations"])
+        cases = {
+            "second stop": (mutations(lambda m: m.append({"tool": "build", "args": {}})), "stopped at its first hopper"),
+            "built hopper": (mutations(lambda m: m[-1].update(result={"built": "Build_StorageContainerMk1_C"})),
+                             "refused hopper"),
+            "no restart": (mutations(lambda m: m[7]["args"].update(standby=True)), "restart the Pavilion"),
+            "moved tile": (mutations(lambda m: m[9]["args"].update(x=-580)), "deck tile"),
+            "unpaid tile": (mutations(lambda m: m[9]["result"].update(extraCostDeducted=5)), "deck tile"),
+            "foreign source": (mutations(lambda m: m[1]["args"].update(x=99.0)), "outside the recorded"),
+            "unreplied withdrawal": (mutations(lambda m: m[2].pop("result")), "no native reply"),
+            "player took plates": (lambda: self.inventory.update({"Iron Plate": 39}), "materials changed"),
+            "extra buildable": (lambda: self.buildables.append({"class": "Build_StorageContainerMk1_C",
+                                                                "x": -568, "y": 2375, "z": -36.99}),
+                                "more or less than the held Assembler"),
+            "missing tile": (lambda: self.tiles.pop(), "paid tiles"),
+            "recipe set": (lambda: self.assembler.update(recipe="Recipe_IronPlateReinforced_C"), "already has"),
+            "cable paused": (lambda: self.cabler.update(isPaused=True), "no longer released"),
+            "standby marker": (lambda: self.marker.write_text("{}"), "no longer released"),
+            "player in area": (lambda: self.player.update(x=-564, y=2388), "Yielding"),
+            "clearance": (lambda: setattr(self, "dry_valid", False), "would refuse the revised"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                change()
+                campaign.write_json(self.attempt_file, self.attempt)
+                self.assert_refused(message)
+
+    def test_other_world_is_refused(self):
+        self.run.world_id = 4
+        self.assert_refused("world 4 is loaded")

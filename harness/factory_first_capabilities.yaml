@@ -125,7 +125,7 @@ nodes:
     prerequisites: [start_courtyard_wire]
     scenario: courtyard_reinforced_plates
     proves: Restore the Cable wing after collecting Wire and deliver Reinforced Iron Plate to a native buffer.
-    status: planned
+    status: implemented
     evidence: ""
 
   - id: smart_plating_courtyard

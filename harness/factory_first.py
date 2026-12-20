@@ -457,11 +457,12 @@ class FactoryRun:
         }
 
 
-def connect_belt(run, source, destination):
+
+def connect_belt(run, source, destination, *, inlet=None):
     start_status = machine_status_at(run.client, source["at"], source["built"])
     end_status = machine_status_at(run.client, destination["at"], destination["built"])
     start = next(port for port in start_status["connections"] if port["dir"] == "out")
-    end = next(port for port in end_status["connections"] if port["dir"] == "in")
+    end = inlet if inlet is not None else next(port for port in end_status["connections"] if port["dir"] == "in")
     belt = run.mutate("build_belt", {
         **{f"from_{axis}": start[f"c{axis}"] for axis in ("x", "y", "z")},
         **{f"to_{axis}": end[f"c{axis}"] for axis in ("x", "y", "z")},
@@ -734,6 +735,222 @@ def courtyard_wire_preflight(run):
     if reserve < fuel:
         raise McpError(f"The starter cache has {reserve} of {fuel} required Biomass")
     return buffer, cache, before, reserve, fuel
+
+
+COURTYARD_DECK = [(x, y) for x in (-572, -564, -556) for y in range(2372, 2405, 8)]
+COURTYARD_FLOOR = -37.5
+COURTYARD_SURFACE = COURTYARD_FLOOR + 0.51
+COURTYARD_AREA = {"near_x": -564, "near_y": 2388, "near_z": COURTYARD_FLOOR, "radius_m": 26}
+COURTYARD_RECIPE = "Recipe_IronPlateReinforced_C"
+COURTYARD_INPUTS = {"Iron Plate": 6, "Screws": 12}
+COURTYARD_FUEL = 40
+COURTYARD_ASSEMBLER = (-562, 2387)
+# Clearance was measured live with dry-run holograms beside the placed Assembler, whose inlets sit at
+# y 2381 and outlet at y 2392. A Storage Container at x -564 or -568 is refused from y 2373.5 north
+# (FGCDEncroachingClearance), and the output container is refused at y 2398 and south. Two hoppers
+# cannot both sit in line with inlets 4 m apart, so one hopper in line with the west inlet carries
+# the Plates and Screws on one straight belt; the Assembler takes either input from any inlet.
+COURTYARD_HOPPER = (-564, 2372)
+COURTYARD_OUTPUT = (-562, 2401)
+COURTYARD_BURNER = (-572, 2398)
+COURTYARD_POLE = (-573, 2386)
+COURTYARD_PLACEMENTS = (
+    ("Storage Container", COURTYARD_HOPPER), ("Storage Container", COURTYARD_OUTPUT),
+    ("Desc_GeneratorBiomass_Automated_C", COURTYARD_BURNER), ("Power Pole Mk.1", COURTYARD_POLE),
+)
+# Two straight Mk.1 belts of about 6.5 m. The Viaduct's two belts of about 8.5 m took 10 Plates.
+COURTYARD_BELT_PLATES = 10
+# Native debits of the deck and Assembler. Each 1 m foundation takes 2 Iron Plates as well as the
+# 5 Concrete that recipe readback lists (live: extraCostDeducted 7 per tile).
+COURTYARD_SHELL_COST = {
+    "Iron Plate": 2 * len(COURTYARD_DECK), "Concrete": 5 * len(COURTYARD_DECK),
+    "Reinforced Iron Plate": 8, "Rotor": 4, "Cable": 10,
+}
+# Two Storage Containers (10 Plates, 10 Rods each), the Biomass Burner (15 Plates, 15 Rods, 25 Wire),
+# the pole (3 Wire, 1 Rod, 1 Concrete), belts, two Power Lines and the first craft's inputs.
+COURTYARD_FINISH_BUDGET = {
+    "Iron Plate": 2 * 10 + 15 + COURTYARD_BELT_PLATES + COURTYARD_INPUTS["Iron Plate"],
+    "Iron Rod": 2 * 10 + 15 + 1, "Wire": COURTYARD_WIRE, "Concrete": 1, "Cable": 2,
+    "Screws": COURTYARD_INPUTS["Screws"],
+}
+COURTYARD_BUDGET = {
+    item: COURTYARD_SHELL_COST.get(item, 0) + COURTYARD_FINISH_BUDGET.get(item, 0)
+    for item in {**COURTYARD_SHELL_COST, **COURTYARD_FINISH_BUDGET}
+}
+# The budget attempt 7418f345 withdrew against: it left out the deck's Iron Plates.
+COURTYARD_FIRST_ATTEMPT_BUDGET = {
+    "Iron Plate": 70, "Iron Rod": 46, "Concrete": 76, "Cable": 12, "Wire": COURTYARD_WIRE, "Screws": 12,
+    "Reinforced Iron Plate": 8, "Rotor": 4,
+}
+
+
+def courtyard_buffers(run):
+    return {
+        "Iron Plate": run.log["iron_viaduct_plates"]["buffer"],
+        "Iron Rod": run.log["iron_viaduct_rods"]["buffer"],
+        "Screws": run.log["iron_viaduct"]["buffer"],
+        "Concrete": run.log["concrete_quarry"]["buffer"],
+        "Wire": run.log["copper_pavilion"]["wireBuffer"],
+        "Cable": run.log["copper_pavilion"]["cableBuffer"],
+    }
+
+
+def courtyard_player_clear(run):
+    player = run.client.call("get_player_state")["positionMeters"]
+    if -586 <= player["x"] <= -542 and 2358 <= player["y"] <= 2418:
+        raise McpError("Yielding while the player is in the Courtyard work area")
+
+
+def courtyard_withdrawals(run, buffers, held, budget):
+    withdrawals = {}
+    for item, required in budget.items():
+        have = held.get(item, 0)
+        if have < required:
+            buffered = storage_count(run, buffers[item], item) if item in buffers else 0
+            if have + buffered < required:
+                raise McpError(f"The Courtyard has {have + buffered} of {required} required {item}")
+            withdrawals[item] = required - have
+    return withdrawals
+
+
+def courtyard_fuel_reserve(run):
+    cache = run.log["starter_supply"]["fuelContainers"][0]
+    reserve = storage_count(run, cache, FUEL)
+    if reserve < COURTYARD_FUEL:
+        raise McpError(f"The Courtyard has {reserve} of {COURTYARD_FUEL} required reserve Biomass")
+    return cache, reserve
+
+
+def courtyard_plates_preflight(run):
+    courtyard_player_clear(run)
+    area = run.client.call("find_buildables", COURTYARD_AREA)
+    if area["totalMatches"]:
+        raise McpError(f"The surveyed Courtyard footprint is occupied: {area['items']}")
+    for x, y in COURTYARD_DECK:
+        for dx in (-4, 0, 4):
+            for dy in (-4, 0, 4):
+                if ground_z(run.client, x + dx, y + dy) > COURTYARD_FLOOR - 0.5:
+                    raise McpError(f"Terrain rises into the Courtyard deck at {(x + dx, y + dy)}")
+    marker = read_json(pavilion_standby_marker())
+    startup = run.log["start_courtyard_wire"]
+    cabler = machine_status_at(run.client, PAVILION_CABLER["at"], PAVILION_CABLER["built"])
+    if (not startup.get("attemptId") or marker.get("attemptId") != startup["attemptId"]
+            or marker.get("machine") != PAVILION_CABLER or not cabler["isPaused"]
+            or cabler["recipe"] != "Recipe_Cable_C"):
+        raise McpError("The Pavilion Cable standby no longer matches the campaign startup receipt")
+
+    buffers = courtyard_buffers(run)
+    before = inv_counts(run.client)
+    withdrawals = courtyard_withdrawals(run, buffers, before, COURTYARD_BUDGET)
+    cache, reserve = courtyard_fuel_reserve(run)
+    return before, buffers, withdrawals, cache, reserve
+
+
+def build_courtyard_plates(run, plan):
+    before, buffers, withdrawals, cache, reserve = plan
+    for item, count in withdrawals.items():
+        withdraw(run, buffers[item], item, count)
+    set_pavilion_standby(run, False)
+    pavilion_standby_marker().unlink()
+
+    start = inv_counts(run.client)
+    for x, y in COURTYARD_DECK:
+        run.place("Foundation (1\u202fm)", x, y, COURTYARD_FLOOR, flat_z=COURTYARD_FLOOR, grid=8)
+    assembler = run.place("Assembler", *COURTYARD_ASSEMBLER, COURTYARD_SURFACE, flat_z=COURTYARD_SURFACE)
+    after_shell = inv_counts(run.client)
+    shell = {item: start.get(item, 0) - after_shell.get(item, 0) for item in COURTYARD_SHELL_COST}
+    if shell != COURTYARD_SHELL_COST:
+        raise McpError(f"The Courtyard deck and Assembler cost {shell}, not {COURTYARD_SHELL_COST}")
+    outcome = finish_courtyard_plates(run, assembler, cache, reserve, after_shell)
+    outcome["constructionCosts"] = courtyard_total_costs(shell, outcome["constructionCosts"])
+    outcome["withdrawals"] = withdrawals
+    return outcome
+
+
+def courtyard_total_costs(shell, finish):
+    return {item: shell.get(item, 0) + finish.get(item, 0) for item in {**shell, **finish}}
+
+
+def courtyard_ports(status, assembler):
+    """Return the Assembler's west inlet, east inlet and outlet, refusing an unexpected layout."""
+    inlets = sorted((port for port in status["connections"] if port["dir"] == "in"), key=lambda port: port["cx"])
+    outlets = [port for port in status["connections"] if port["dir"] == "out"]
+    if (len(inlets) != 2 or len(outlets) != 1
+            or any(port["cy"] >= assembler["at"]["y"] for port in inlets)
+            or outlets[0]["cy"] <= assembler["at"]["y"]
+            or abs(inlets[0]["cx"] - COURTYARD_HOPPER[0]) > 0.5
+            or abs(outlets[0]["cx"] - COURTYARD_OUTPUT[0]) > 0.5):
+        raise McpError(f"The Courtyard Assembler's belt ports are not where the hopper and output line up: {status}")
+    return inlets[0], inlets[1], outlets[0]
+
+
+def finish_courtyard_plates(run, assembler, cache, reserve, before):
+    """Place the hopper, output, burner and pole beside a placed Assembler, then make the first plate."""
+    surface = COURTYARD_SURFACE
+    hopper = run.place("Storage Container", *COURTYARD_HOPPER, surface, flat_z=surface)
+    output = run.place("Storage Container", *COURTYARD_OUTPUT, surface, flat_z=surface)
+    burner = run.place("Desc_GeneratorBiomass_Automated_C", *COURTYARD_BURNER, surface, flat_z=surface)
+    pole = run.place("Power Pole Mk.1", *COURTYARD_POLE, surface, flat_z=surface)
+    run.mutate("set_recipe", {**assembler["at"], "radius_m": 1, "recipe": COURTYARD_RECIPE})
+    status = machine_status_at(run.client, assembler["at"], assembler["built"])
+    west, _, _ = courtyard_ports(status, assembler)
+    if status["recipe"] != COURTYARD_RECIPE or any(port["connected"] for port in status["connections"]):
+        raise McpError(f"The Courtyard Assembler did not take its recipe with free ports: {status}")
+
+    connect_belt(run, hopper, assembler, inlet=west)
+    connect_belt(run, assembler, output)
+    cable_before = inv_counts(run.client).get("Cable", 0)
+    connect_power(run, pole, (assembler, burner))
+    cable_spent = cable_before - inv_counts(run.client).get("Cable", 0)
+    if cable_spent != 2:
+        raise McpError(f"The Courtyard's two power lines spent {cable_spent} Cable")
+    for item, count in COURTYARD_INPUTS.items():
+        result = run.mutate("transfer_machine_item", {
+            **hopper["at"], "radius_m": 1, "slot": "storage",
+            "item": item, "count": count, "to_machine": True,
+        })
+        if result["moved"] != count or result["machine"] != hopper["built"]:
+            raise McpError(f"The Courtyard failed to load {count} {item}: {result}")
+    stock_burner(run, burner, COURTYARD_FUEL)
+    fuse = run.mutate("reset_power_fuse", {**pole_anchor(pole), "radius_m": 5})
+    if fuse["isTripped"]:
+        raise McpError(f"The Courtyard circuit tripped: {fuse}")
+
+    produced = wait_for_storage(run, output, "Reinforced Iron Plate", 1, 90)
+    status = machine_status_at(run.client, assembler["at"], assembler["built"])
+    west, east, outlet = courtyard_ports(status, assembler)
+    cabler = machine_status_at(run.client, PAVILION_CABLER["at"], PAVILION_CABLER["built"])
+    reserve_after = storage_count(run, cache, FUEL)
+    if (status["recipe"] != COURTYARD_RECIPE or not status["hasPower"] or cabler["isPaused"]
+            or not (west["connected"] and outlet["connected"]) or east["connected"]
+            or reserve - reserve_after != COURTYARD_FUEL):
+        raise McpError("Could not verify the Courtyard's recipe, power, belts, fuel debit and restored Cable standby")
+    after = inv_counts(run.client)
+    costs = {item: before.get(item, 0) - after.get(item, 0) - COURTYARD_INPUTS.get(item, 0)
+             for item in COURTYARD_FINISH_BUDGET}
+    if any(not 0 <= cost <= COURTYARD_FINISH_BUDGET[item] - COURTYARD_INPUTS.get(item, 0)
+           for item, cost in costs.items()):
+        raise McpError(f"Unexpected Courtyard construction costs: {costs}")
+
+    screenshot = run.viewport("courtyard_reinforced_plates")
+    shot, images, failed = run.client.call_raw("capture_view", {
+        "mode": "perspective", **point(-603, 2376, -12), "yaw": 15, "pitch": -30,
+        "fov": 70, "max_width": 1280, "format": "jpeg", "quality": 84,
+    })
+    if failed or not images:
+        raise McpError(f"Could not capture the Courtyard wing: {shot}")
+    layout = "screenshots/courtyard_reinforced_plates_overview.jpg"
+    (run.directory / layout).write_bytes(base64.b64decode(images[0]["data"]))
+    return {
+        "summary": f"The first Courtyard wing delivered {produced} Reinforced Iron Plate into storage",
+        "assembler": assembler, "hopper": hopper, "freeInlet": {"x": east["cx"], "y": east["cy"], "z": east["cz"]},
+        "buffer": output, "burner": burner, "pole": pole,
+        "constructionCosts": costs, "inputs": COURTYARD_INPUTS,
+        "reinforcedPlates": produced, "powerLineCableSpent": cable_spent,
+        "biomassTransferred": COURTYARD_FUEL, "reserveBefore": reserve, "reserveAfter": reserve_after,
+        "layoutEvidence": layout, "screenshot": screenshot,
+        "save": run.save("factory_first_courtyard_reinforced_plates"),
+    }
 
 
 def supply_viaduct_wire(run, count):
@@ -1207,7 +1424,7 @@ def part_assembly_plan(run):
     return costs, withdrawals
 
 
-def reconcile_part_assembly(run, attempt):
+def reconcile_part_assembly(run, attempt, check_only=False):
     """Prove a stopped Part Assembly attempt already paid and launched, without paying again."""
     try:
         return _reconcile_part_assembly(run, attempt)
@@ -1289,7 +1506,137 @@ def _reconcile_part_assembly(run, attempt):
     }
 
 
-RECONCILERS = {"part_assembly": reconcile_part_assembly}
+def reconcile_courtyard_plates(run, attempt, check_only=False):
+    """Finish the first Courtyard wing from a hold that stopped at its first hopper.
+
+    Only the held shape of attempt 7418f345 qualifies: recovery save, factory withdrawals, the
+    Pavilion Cable restart, the paid deck and Assembler, and one hopper the game refused. The paid
+    actors are kept, nothing is rebuilt, and every new change is appended to the same hold, so a
+    second stop is refused here and left to an operator.
+    """
+    try:
+        plan = _courtyard_recovery_plan(run, attempt)
+    except (KeyError, TypeError, IndexError, AttributeError) as error:
+        raise McpError(f"The held Courtyard attempt or its receipts are incomplete: {error!r}") from error
+    evidence = {
+        "summary": "The held Courtyard deck and Assembler can be finished with the revised hopper and output",
+        "reconciledFrom": attempt["id"], "shellCosts": COURTYARD_SHELL_COST,
+        "heldWithdrawals": plan["held"], "topUp": plan["topUp"], "placements": plan["placements"],
+    }
+    if check_only:
+        return evidence
+    for item, count in plan["topUp"].items():
+        withdraw(run, plan["buffers"][item], item, count)
+    before = inv_counts(run.client)
+    outcome = finish_courtyard_plates(run, plan["assembler"], plan["cache"], plan["reserve"], before)
+    return {
+        **outcome,
+        "summary": f"{outcome['summary']}, finishing the held deck and Assembler without rebuilding them",
+        "constructionCosts": courtyard_total_costs(COURTYARD_SHELL_COST, outcome["constructionCosts"]),
+        "withdrawals": courtyard_total_costs(plan["held"], plan["topUp"]),
+        "reconciledFrom": attempt["id"],
+    }
+
+
+def _courtyard_recovery_plan(run, attempt):
+    mutations = list(attempt.get("mutations") or [])
+    deck = len(COURTYARD_DECK)
+    buffers = courtyard_buffers(run)
+    expected_tools = (["save_game"] + ["transfer_machine_item"] * (len(mutations) - deck - 4)
+                      + ["configure_machine"] + ["build"] * (deck + 2))
+    tools = [row.get("tool") for row in mutations]
+    if (len(mutations) < deck + 5 or tools != expected_tools
+            or mutations[0]["args"] != {"name": attempt["recoverySave"]}):
+        raise McpError(
+            "The held attempt is not a Courtyard build (recovery save, factory withdrawals, Cable restart, "
+            f"deck, Assembler) that stopped at its first hopper: {tools}"
+        )
+    withdrawals = mutations[1:-deck - 3]
+    restart, foundations = mutations[-deck - 3], mutations[-deck - 2:-2]
+    assembler_row, hopper_row = mutations[-2], mutations[-1]
+
+    held = {}
+    for row in withdrawals:
+        args, moved = row["args"], row.get("result") or {}
+        item = args.get("item")
+        actor = buffers.get(item)
+        if (actor is None or args.get("slot") != "storage" or args.get("to_machine") is not False
+                or args.get("radius_m") != 1 or {axis: args.get(axis) for axis in ("x", "y", "z")} != actor["at"]
+                or not isinstance(args.get("count"), int) or args["count"] <= 0):
+            raise McpError(f"The held attempt withdrew from outside the recorded factory buffers: {args}")
+        if moved.get("moved") != args["count"] or moved.get("machine") != actor["built"]:
+            raise McpError(f"A held withdrawal has no native reply moving what it requested: {row}")
+        held[item] = held.get(item, 0) + args["count"]
+    if held.keys() != COURTYARD_FINISH_BUDGET.keys() or any(
+            count > COURTYARD_FIRST_ATTEMPT_BUDGET[item] for item, count in held.items()):
+        raise McpError(f"The held withdrawals {held} are not the first attempt's Courtyard materials")
+
+    if (restart["args"] != {**PAVILION_CABLER["at"], "radius_m": 1, "standby": False}
+            or (restart.get("result") or {}).get("standby") is not False):
+        raise McpError(f"The held attempt did not restart the Pavilion Cable Constructor: {restart}")
+    for (x, y), row in zip(COURTYARD_DECK, foundations):
+        reply = row.get("result") or {}
+        if (row["args"] != {"query": "Foundation (1\u202fm)", **point(x, y, COURTYARD_FLOOR),
+                            "flat_z": COURTYARD_FLOOR, "grid": 8}
+                or reply.get("built") != "lightweight-instance" or reply.get("extraCostDeducted") != 7):
+            raise McpError(f"A held deck tile does not match the surveyed paid deck: {row}")
+    surface = point(*COURTYARD_ASSEMBLER, COURTYARD_SURFACE)
+    reply = assembler_row.get("result") or {}
+    if (assembler_row["args"] != {"query": "Assembler", **surface, "flat_z": COURTYARD_SURFACE}
+            or reply.get("built") != "Build_AssemblerMk1_C" or reply.get("extraCostDeducted") != 22):
+        raise McpError(f"The held Assembler placement does not match the paid Assembler: {assembler_row}")
+    if (hopper_row["args"].get("query") != "Storage Container"
+            or "built" in (hopper_row.get("result") or {})):
+        raise McpError(f"The held attempt did not stop at a refused hopper: {hopper_row}")
+    assembler = {"built": reply["built"], "at": reply["at"]}
+
+    run.guard()
+    courtyard_player_clear(run)
+    area = run.client.call("find_buildables", COURTYARD_AREA)
+    items = area.get("items") or []
+    if (area.get("totalMatches") != 1 or len(items) != 1 or items[0].get("class") != assembler["built"]
+            or (round(items[0]["x"]), round(items[0]["y"])) != COURTYARD_ASSEMBLER):
+        raise McpError(f"The Courtyard holds more or less than the held Assembler: {items}")
+    tiles = run.client.call("lightweight_list", {"x": -564, "y": 2388, "z": COURTYARD_FLOOR, "radius_m": 26})
+    placed = sorted((round(tile["x"]), round(tile["y"])) for tile in tiles.get("items") or []
+                    if tile.get("cls") == "Build_Foundation_8x1_01_C" and abs(tile["z"] - COURTYARD_FLOOR) < 0.1)
+    if tiles.get("total") != deck or placed != sorted(COURTYARD_DECK):
+        raise McpError(f"The Courtyard deck is not the held {deck} paid tiles: {tiles}")
+    status = machine_status_at(run.client, assembler["at"], assembler["built"])
+    courtyard_ports(status, assembler)
+    if status.get("recipe") or any(port["connected"] for port in status["connections"]):
+        raise McpError(f"The held Assembler already has a recipe or belts: {status}")
+    cabler = machine_status_at(run.client, PAVILION_CABLER["at"], PAVILION_CABLER["built"])
+    if cabler["isPaused"] or cabler["recipe"] != "Recipe_Cable_C" or pavilion_standby_marker().exists():
+        raise McpError("The Pavilion Cable Constructor is no longer released as the held attempt left it")
+
+    # The first attempt withdrew exactly what the player lacked, so these are its exact leftovers.
+    expected = {item: COURTYARD_FIRST_ATTEMPT_BUDGET[item] - COURTYARD_SHELL_COST.get(item, 0) for item in held}
+    inventory = inv_counts(run.client)
+    actual = {item: inventory.get(item, 0) for item in expected}
+    if actual != expected:
+        raise McpError(f"The player's Courtyard materials changed since the hold ({actual}, expected {expected})")
+    top_up = courtyard_withdrawals(run, buffers, inventory, COURTYARD_FINISH_BUDGET)
+    cache, reserve = courtyard_fuel_reserve(run)
+
+    placements = []
+    for query, (x, y) in COURTYARD_PLACEMENTS:
+        check = run.client.call("build", {
+            "query": query, **point(x, y, COURTYARD_SURFACE), "flat_z": COURTYARD_SURFACE, "dry_run": True,
+        })
+        if check.get("dryRun") is not True or check.get("valid") is not True:
+            raise McpError(f"The game would refuse the revised {query} at {(x, y)}: {check}")
+        placements.append({"query": query, "x": x, "y": y, "reasons": check.get("reasons", "")})
+    return {
+        "assembler": assembler, "buffers": buffers, "held": held, "topUp": top_up,
+        "cache": cache, "reserve": reserve, "placements": placements,
+    }
+
+
+RECONCILERS = {
+    "part_assembly": reconcile_part_assembly,
+    "courtyard_reinforced_plates": reconcile_courtyard_plates,
+}
 
 
 def reconcile_attempt(run, attempt, attempt_file, *, check_only=False):
@@ -1300,15 +1647,17 @@ def reconcile_attempt(run, attempt, attempt_file, *, check_only=False):
         raise McpError(f"{name} has no forward reconciliation; inspect and restore the recovery save")
     if attempt.get("worldId") != run.world_id:
         raise McpError(f"The held attempt ran in world {attempt.get('worldId')}, but world {run.world_id} is loaded")
-    evidence = reconciler(run, attempt)
+    if not check_only:
+        # A reconciler that still builds appends each change to the same hold.
+        run.attempt, run.attempt_file = attempt, attempt_file
+    evidence = reconciler(run, attempt, check_only=check_only)
     if check_only:
         return evidence
-    run.attempt, run.attempt_file = attempt, attempt_file
-    outcome = {
-        **evidence,
-        "screenshot": run.viewport(name),
-        "save": run.save(f"factory_first_{name}"),
-    }
+    outcome = dict(evidence)
+    if not outcome.get("screenshot"):
+        outcome["screenshot"] = run.viewport(name)
+    if not outcome.get("save"):
+        outcome["save"] = run.save(f"factory_first_{name}")
     run.guard()
     outcome["attemptId"] = attempt["id"]
     outcome["reconciled"] = True
@@ -1320,6 +1669,9 @@ def reconcile_attempt(run, attempt, attempt_file, *, check_only=False):
 def run_step(run, node, attempt_file=None):
     name = node["id"]
     scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
+    if name == "courtyard_reinforced_plates" and node["status"] == "implemented":
+        plan = courtyard_plates_preflight(run)
+        scenario = lambda: build_courtyard_plates(run, plan)
     if scenario is None:
         raise McpError(f"The council or live verification has not prepared {name} yet")
     if name == "stockpile_viaduct_rods":
