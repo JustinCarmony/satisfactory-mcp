@@ -3592,8 +3592,15 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"reset_power_fuse","description":"Reset the fuse on the circuit at the nearest power connector. Coordinates and search radius are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}}
 	)json";
+	static const TCHAR* ToolsJsonCommerce = LR"json(
+	,{"name":"get_sink_status","description":"Read AWESOME Sink point balances, the next coupon threshold, and available coupons.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"claim_sink_coupons","description":"Print coupons at the AWESOME Sink near x,y,z and collect them into the player inventory. Coupons that cannot fit stay in the sink.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["x","y","z"]}},
+	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the player inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"}},"required":["x","y","z","schematic"]}},
+	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3708,6 +3715,11 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolGetWaterSites(Args);
 	}
+	if (ToolName == TEXT("get_sink_status")) return ToolGetSinkStatus();
+	if (ToolName == TEXT("claim_sink_coupons")) return ToolClaimSinkCoupons(Args);
+	if (ToolName == TEXT("buy_sink_schematic")) return ToolBuySinkSchematic(Args);
+	if (ToolName == TEXT("get_depot_status")) return ToolGetDepotStatus();
+	if (ToolName == TEXT("withdraw_depot")) return ToolWithdrawDepot(Args);
 	if (ToolName == TEXT("give_item"))
 	{
 		return ToolGiveItem(Args);

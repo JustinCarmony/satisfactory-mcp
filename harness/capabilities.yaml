@@ -106,18 +106,18 @@ nodes:
     wave: 2
     proves: Build AWESOME Sink, belt items in, verify points and coupon generation, print coupon, and purchase an AWESOME Shop schematic.
     prerequisites: [hub_milestone_real]
-    tools: [build, build_belt]
+    tools: [build, build_belt, wire, get_sink_status, claim_sink_coupons, buy_sink_schematic, list_schematics, capture_view]
     scenario: scenario_awesome_sink_and_shop
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: dimensional_depot
     wave: 2
     proves: Unlock Alien Tech, build Dimensional Depot Uploader, belt items in, verify central storage increases and withdraw back to player inventory.
     prerequisites: [mam_research_real, basic_power_and_automation]
-    tools: [build, build_belt]
+    tools: [build, build_belt, unlock_schematic, get_depot_status, withdraw_depot, get_player_inventory, capture_view]
     scenario: scenario_dimensional_depot
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: resource_well_and_blender

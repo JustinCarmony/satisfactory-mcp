@@ -66,3 +66,9 @@ FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetPipeStatus(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetWaterSites(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolGetSinkStatus();
+FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolGetDepotStatus();
+FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args);
