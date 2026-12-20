@@ -45,8 +45,8 @@ nodes:
     prerequisites: [hub_milestone_real]
     tools: [get_resource_nodes, build, build_belt, wire, set_recipe, give_item, power_check, get_machine_status, list_storages, capture_view]
     scenario: scenario_basic_power_and_automation
-    status: failing
-    evidence: "build failed: {\"error\": \"placement rejected by game rules\", \"holoClass\": \"Holo_Foundation_C\", \"reasons\": \"FGCDInitializing (Initializing); FGCDInvalidPlacement (Invalid placement!)"
+    status: passing
+    evidence: "harness/evidence/basic_power_and_automation.jpg | consumption=13.0 MW; Iron Plates in storage=2"
 
   - id: mam_research_real
     wave: 1
@@ -64,7 +64,7 @@ nodes:
     tools: [build, build_belt, give_item, get_space_elevator, submit_space_elevator, get_progression, capture_view]
     scenario: scenario_space_elevator_phase1_real
     status: passing
-    evidence: "harness/evidence/space_elevator_phase1_real.jpg | belted=50 items; phase 0 -> 1"
+    evidence: "harness/evidence/space_elevator_phase1_real.jpg | belted=50 items; Phase 1 launched; Phase 2 is the next target"
 
   - id: machine_inventory_and_recipe
     wave: 2
