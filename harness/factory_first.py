@@ -346,6 +346,9 @@ class FactoryRun:
     def iron_viaduct_rods(self):
         return build_iron_viaduct_rods(self)
 
+    def iron_viaduct(self):
+        return build_iron_viaduct_screws(self)
+
 
 def connect_belt(run, source, destination):
     start_status = machine_status_at(run.client, source["at"], source["built"])
@@ -841,6 +844,112 @@ def build_iron_viaduct_rods(run):
         "powerLineCableSpent": cable_spent, "biomassTransferred": 40,
         "layoutEvidence": layout, "screenshot": screenshot,
         "save": run.save("factory_first_iron_viaduct_rods"),
+    }
+
+
+SCREW_DECK = [(-516, y) for y in (2364, 2372, 2380, 2388)]
+SCREW_BUDGET = {
+    "Iron Plate": 30, "Iron Rod": 10, "Concrete": 20,
+    "Cable": 9, "Reinforced Iron Plate": 2,
+}
+SCREW_FUEL = 40
+
+
+def viaduct_screw_preflight(run):
+    rods = run.log["iron_viaduct_rods"]
+    source = rods["buffer"]
+    status = machine_status_at(run.client, source["at"], source["built"])
+    if not any(port["dir"] == "out" and not port["connected"] for port in status["connections"]):
+        raise McpError("The east Rod storage outlet is already connected")
+    area = run.client.call("find_buildables", {
+        "near_x": -516, "near_y": 2376, "near_z": -36, "radius_m": 19,
+    })
+    if any(abs(actor["x"] + 516) < 6 and actor["y"] > 2360 for actor in area["items"]):
+        raise McpError("The Screw extension footprint is occupied")
+    if max(ground_z(run.client, x + edge, y) for x, y in SCREW_DECK for edge in (-4, 0, 4)) > -37.75:
+        raise McpError("Terrain rises into the Screw extension deck")
+    player = run.client.call("get_player_state")["positionMeters"]
+    if -530 <= player["x"] <= -500 and 2340 <= player["y"] <= 2400:
+        raise McpError("The player is in the Screw extension work area")
+    burner = rods["burner"]
+    power = run.client.call("power_check", {
+        **{f"near_{axis}": value for axis, value in burner["at"].items()}, "radius_m": 6,
+    })
+    generators = power["generators"]
+    if len(generators) != 1 or generators[0]["capacity"] < 17:
+        raise McpError(f"The east burner cannot power the four-machine circuit: {power}")
+    buffers = {
+        "Iron Plate": run.log["iron_viaduct_plates"]["buffer"],
+        "Iron Rod": source,
+        "Concrete": run.log["concrete_quarry"]["buffer"],
+        "Cable": run.log["copper_pavilion"]["cableBuffer"],
+    }
+    inventory = inv_counts(run.client)
+    withdrawals = {}
+    for item, required in SCREW_BUDGET.items():
+        need = required - inventory.get(item, 0)
+        reserve = 2 if item == "Iron Rod" else 0
+        if need > 0 or reserve:
+            buffered = storage_count(run, buffers[item], item) if item in buffers else 0
+            if buffered < max(0, need) + reserve:
+                raise McpError(f"The Screw extension needs {required} {item} plus {reserve} buffered for startup")
+        if need > 0:
+            withdrawals[item] = need
+    if storage_count(run, run.log["starter_supply"]["fuelContainers"][0], FUEL) < SCREW_FUEL:
+        raise McpError(f"The Screw extension needs {SCREW_FUEL} starter Biomass")
+    return inventory, buffers, withdrawals
+
+
+def build_iron_viaduct_screws(run):
+    before, buffers, withdrawals = viaduct_screw_preflight(run)
+    rods = run.log["iron_viaduct_rods"]
+    for item, count in withdrawals.items():
+        withdraw(run, buffers[item], item, count)
+    for x, y in SCREW_DECK:
+        run.place("Foundation (1\u202fm)", x, y, -37, flat_z=-37, grid=8)
+    constructor = run.place("Constructor", -516, 2367, -36.4, flat_z=-36.49)
+    buffer = run.place("Storage Container", -516, 2383, -36.4, flat_z=-36.49)
+    recipe = "Recipe_Screw_C"
+    run.mutate("set_recipe", {**constructor["at"], "radius_m": 1, "recipe": recipe})
+    if machine_status_at(run.client, constructor["at"], constructor["built"])["recipe"] != recipe:
+        raise McpError("The extension Constructor did not select the Screw recipe")
+
+    cable_before = inv_counts(run.client).get("Cable", 0)
+    connect_power(run, rods["pole"], (constructor,))
+    cable_spent = cable_before - inv_counts(run.client).get("Cable", 0)
+    if cable_spent != 1:
+        raise McpError(f"The Screw extension Power Line spent {cable_spent} Cable")
+    stock_burner(run, rods["burner"], SCREW_FUEL)
+    fuse = run.mutate("reset_power_fuse", {**pole_anchor(rods["pole"]), "radius_m": 5})
+    if fuse["isTripped"]:
+        raise McpError(f"The east Viaduct circuit is tripped: {fuse}")
+    connect_belt(run, rods["buffer"], constructor)
+    connect_belt(run, constructor, buffer)
+    screws = wait_for_storage(run, buffer, "Screws", 4, 90)
+    status = machine_status_at(run.client, constructor["at"], constructor["built"])
+    if not status["hasPower"] or not all(port["connected"] for port in status["connections"]):
+        raise McpError(f"The Screw Constructor lost power or a belt: {status}")
+    after = inv_counts(run.client)
+    costs = {item: before.get(item, 0) + withdrawals.get(item, 0) - after.get(item, 0)
+             for item in SCREW_BUDGET}
+    if any(not 0 < count <= SCREW_BUDGET[item] for item, count in costs.items()):
+        raise McpError(f"Unexpected Screw extension construction costs: {costs}")
+    screenshot = run.viewport("18-iron-viaduct-screws")
+    shot, images, failed = run.client.call_raw("capture_view", {
+        "mode": "perspective", **point(-563, 2367, -12), "yaw": 0, "pitch": -26,
+        "fov": 75, "max_width": 1280, "format": "jpeg", "quality": 84,
+    })
+    if failed or not images:
+        raise McpError(f"Could not capture the Screw extension: {shot}")
+    layout = "screenshots/19-iron-viaduct-screw-extension.jpg"
+    (run.directory / layout).write_bytes(base64.b64decode(images[0]["data"]))
+    return {
+        "summary": f"The east Rod buffer fed the lower extension and delivered {screws} Screws",
+        "constructor": constructor, "buffer": buffer, "screws": screws,
+        "constructionCosts": costs, "withdrawals": withdrawals,
+        "powerLineCableSpent": cable_spent, "biomassTransferred": SCREW_FUEL,
+        "layoutEvidence": layout, "screenshot": screenshot,
+        "save": run.save("factory_first_iron_viaduct_screws"),
     }
 
 

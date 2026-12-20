@@ -31,8 +31,11 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.assertEqual(status["waitingFor"]["iron_viaduct"], ["iron_viaduct_rods"])
         self.receipts["iron_viaduct_rods"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["next"], "iron_viaduct")
+        self.receipts["iron_viaduct"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertIsNone(status["next"])
-        self.assertEqual(status["readyForImplementation"], ["iron_viaduct"])
+        self.assertEqual(status["readyForImplementation"], ["part_assembly"])
 
     def test_stop_on_pause_or_missing_opening_receipts(self):
         self.assertIsNone(campaign.campaign_status(self.nodes, self.receipts, {}, True)["next"])
