@@ -144,9 +144,17 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: smart_plating_courtyard
+  - id: bootstrap_courtyard_rotors
     wave: 1
     prerequisites: [bootstrap_courtyard_plates]
+    scenario: bootstrap_courtyard_rotors
+    proves: Switch the drained first Courtyard wing to a four-Rotor batch to fund the next Assembler.
+    status: implemented
+    evidence: ""
+
+  - id: smart_plating_courtyard
+    wave: 1
+    prerequisites: [bootstrap_courtyard_rotors]
     scenario: smart_plating_courtyard
     proves: Two separate assembly wings deliver Rotors and Reinforced Iron Plate to the Smart Plating assembler.
     status: planned

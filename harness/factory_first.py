@@ -607,47 +607,78 @@ def restore_courtyard_supply(run, plan):
     }
 
 
-def courtyard_plate_batch_plan(run):
+def courtyard_batch_plan(run, output, expected, target, feed):
     courtyard = run.log["courtyard_reinforced_plates"]
-    # One plate was commissioned. The next Assembler costs eight.
-    buffer = courtyard["buffer"]
-    before = storage_count(run, buffer, "Reinforced Iron Plate")
-    if before != 1:
-        raise McpError(f"Expected the one commissioning plate in the Courtyard buffer, found {before}")
     courtyard_player_clear(run)
     hopper = courtyard["hopper"]
+    buffer = courtyard["buffer"]
     machine = courtyard["assembler"]
+    for item, count in expected.items():
+        have = storage_count(run, buffer, item)
+        if have != count:
+            raise McpError(f"The Courtyard has {have} of {count} expected {item} in its output buffer")
     status = machine_status_at(run.client, machine["at"], machine["built"])
     if (status["recipe"] != COURTYARD_RECIPE or status["isPaused"] or not status["hasPower"]
-            or status["isProducing"]):
-        raise McpError(f"The Courtyard is not ready for the plate batch: {status}")
+            or status["isProducing"] or status["inputInventory"] or status["outputInventory"]):
+        raise McpError(f"The Courtyard Assembler is not empty, powered and ready: {status}")
     sources = courtyard_buffers(run)
-    feed = {item: count * 7 for item, count in COURTYARD_INPUTS.items()}
+    player = run.client.call("get_player_state")["positionMeters"]
     for item, count in feed.items():
+        source = sources[item]["at"]
+        if math.hypot(player["x"] - source["x"], player["y"] - source["y"]) < 12:
+            raise McpError(f"Yielding while the player is near the {item} buffer")
         have = storage_count(run, sources[item], item)
         if have < count:
             raise McpError(f"The Viaduct has {have} of {count} {item} needed for the Courtyard batch")
+    for item in set(feed) | set(COURTYARD_INPUTS):
         if storage_count(run, hopper, item):
             raise McpError(f"The Courtyard hopper already holds {item}")
-    return sources, feed, hopper, buffer, before
+    return courtyard, sources, feed, output, expected[output], target
+
+
+def courtyard_plate_batch_plan(run):
+    return courtyard_batch_plan(
+        run, "Reinforced Iron Plate", {"Reinforced Iron Plate": 1}, 8,
+        {item: count * 7 for item, count in COURTYARD_INPUTS.items()},
+    )
+
+
+def courtyard_rotor_batch_plan(run):
+    return courtyard_batch_plan(
+        run, "Rotor", {"Reinforced Iron Plate": 8, "Rotor": 0}, 4, {"Iron Rod": 20, "Screws": 100},
+    )
+
+
+def load_courtyard_batch(run, plan, checkpoint, recipe=None):
+    courtyard, sources, feed, item, before, target = plan
+    hopper, buffer, machine = courtyard["hopper"], courtyard["buffer"], courtyard["assembler"]
+    if recipe:
+        reply = run.mutate("set_recipe", {**machine["at"], "radius_m": 1, "recipe": recipe})
+        status = machine_status_at(run.client, machine["at"], machine["built"])
+        if not reply["recipeSet"] or status["recipe"] != recipe:
+            raise McpError(f"The Courtyard did not select {recipe}: {reply}, {status}")
+    for ingredient, count in feed.items():
+        withdraw(run, sources[ingredient], ingredient, count)
+        reply = run.mutate("transfer_machine_item", {
+            **hopper["at"], "radius_m": 1, "slot": "storage", "item": ingredient, "count": count,
+        })
+        if reply["machine"] != hopper["built"] or reply["moved"] != count:
+            raise McpError(f"The Courtyard hopper did not accept {count} {ingredient}: {reply}")
+    output = wait_for_storage(run, buffer, item, before + 1, 90)
+    return {
+        "summary": f"Loaded native Viaduct materials to reach {target} {item} and verified the first delivery of the batch",
+        "inputs": feed, "bufferBefore": before, "bufferAfter": output, "target": target,
+        "screenshot": run.viewport(checkpoint),
+        "save": run.save(f"factory_first_{checkpoint}"),
+    }
 
 
 def bootstrap_courtyard_plates(run, plan):
-    sources, feed, hopper, buffer, before = plan
-    for item, count in feed.items():
-        withdraw(run, sources[item], item, count)
-        reply = run.mutate("transfer_machine_item", {
-            **hopper["at"], "radius_m": 1, "slot": "storage", "item": item, "count": count,
-        })
-        if reply["machine"] != hopper["built"] or reply["moved"] != count:
-            raise McpError(f"The Courtyard hopper did not accept {count} {item}: {reply}")
-    output = wait_for_storage(run, buffer, "Reinforced Iron Plate", before + 1, 60)
-    return {
-        "summary": "Loaded native Viaduct materials for seven Reinforced Iron Plates and verified the first delivery",
-        "inputs": feed, "bufferBefore": before, "bufferAfter": output, "target": 8,
-        "screenshot": run.viewport("courtyard_plate_batch"),
-        "save": run.save("factory_first_courtyard_plate_batch"),
-    }
+    return load_courtyard_batch(run, plan, "courtyard_plate_batch")
+
+
+def bootstrap_courtyard_rotors(run, plan):
+    return load_courtyard_batch(run, plan, "courtyard_rotor_batch", recipe="Recipe_Rotor_C")
 
 
 def wait_for_storage(run, store, item, minimum, timeout):
@@ -1824,6 +1855,9 @@ def run_step(run, node, attempt_file=None):
     elif name == "bootstrap_courtyard_plates":
         plan = courtyard_plate_batch_plan(run)
         scenario = lambda: bootstrap_courtyard_plates(run, plan)
+    elif name == "bootstrap_courtyard_rotors":
+        plan = courtyard_rotor_batch_plan(run)
+        scenario = lambda: bootstrap_courtyard_rotors(run, plan)
     elif name == "restore_courtyard_supply":
         plan = courtyard_supply_plan(run)
         scenario = lambda: restore_courtyard_supply(run, plan)
