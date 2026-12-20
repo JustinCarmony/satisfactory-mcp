@@ -96,11 +96,27 @@ class Scenario:
         if started["secondsPerCycle"] * cycles >= 2:
             rejected = self.call(tool, args, allow_error=True)
             check("already active" in rejected.get("error", ""), rejected)
-        status = self.until(
-            lambda: self.call(tool, {"action": "status"}),
-            lambda row: row["state"] in {"completed", "stopped"},
-            timeout=cycles * started["secondsPerCycle"] + 25,
-        )
+        waiting_since = None
+
+        def poll():
+            nonlocal waiting_since
+            status = self.call(tool, {"action": "status"})
+            if status["state"] == "waiting":
+                if waiting_since is None:
+                    waiting_since = time.monotonic()
+                elif time.monotonic() - waiting_since >= 1.5:
+                    self.call(tool, {"action": "cancel"})
+                    raise McpError(f"{tool} lost reach: {status}")
+            else:
+                waiting_since = None
+            return status
+
+        try:
+            status = self.until(poll, lambda row: row["state"] in {"completed", "stopped"},
+                                timeout=cycles * started["secondsPerCycle"] + 25)
+        except McpError:
+            self.call(tool, {"action": "cancel"}, allow_error=True)
+            raise
         elapsed = self.info()["worldTimeSeconds"] - before
         check(elapsed + 0.1 >= status["completedCycles"] * started["secondsPerCycle"], elapsed, status)
         return status
@@ -109,7 +125,11 @@ class Scenario:
         nodes = self.call("get_resource_nodes", {"resource": ore, "limit": 300,
                           "near_x": origin["x"], "near_y": origin["y"], "radius_m": 1100})["nodes"]
         nodes = sorted((row for row in nodes if row["resource"] == ore and not row["isDeposit"]),
-                       key=lambda row: distance(origin, row))
+                       key=lambda row: (
+                           0 if ore == "Iron Ore" and -550 < row["x"] < -485 and 2290 < row["y"] < 2320 else 1,
+                           {"Pure": 0, "Normal": 1, "Impure": 2}.get(row["purity"], 3),
+                           distance(origin, row),
+                       ))
         check(nodes, ore, origin)
         for node in nodes[:10]:
             for offset in ((1.5, 0), (-1.5, 0), (0, 1.5), (0, -1.5), (0, 0)):
@@ -124,7 +144,7 @@ class Scenario:
                         before = after
                     return
                 except McpError as error:
-                    if "no mineable node or deposit within reach" not in str(error):
+                    if not any(reason in str(error) for reason in ("no mineable node or deposit within reach", "hand_mine lost reach")):
                         raise
         raise McpError(f"No reachable {ore} node near {origin}")
 
@@ -158,10 +178,11 @@ class Scenario:
             try:
                 done = self.timed("hand_craft", bench, cycles, recipe_id)
             except McpError as error:
-                if "no reachable bench" in str(error):
+                if any(reason in str(error) for reason in ("no reachable bench", "hand_craft lost reach")):
                     continue
                 raise
             after = self.inventory()
+            print(f"Crafted {output * cycles} {item} at {done['secondsPerCycle']:.3g} game seconds per batch", flush=True)
             check(done["state"] == "completed" and after[item] - before[item] == output * cycles, item, done, before, after)
             for ingredient in recipe["ingredients"]:
                 name = ingredient["item"]
@@ -170,6 +191,8 @@ class Scenario:
         raise McpError(f"No reachable bench for {recipe_id} at {bench}")
 
     def from_zero(self):
+        self.bind()
+        self.call("save_game", {"name": "mcp_loop_before_fresh_verification"})
         fresh = self.new_game()
         check(not fresh["startingInventoryUsed"], fresh)
         check(self.inventory() == {"Xeno-Zapper": 1}, self.inventory())
@@ -191,6 +214,7 @@ class Scenario:
                           if row["recipe"] == "Recipe_TradingPost_C")
         hub_cost = next(line["count"] for line in hub_recipe["ingredients"] if line["item"] == "Iron Ore")
         print(f"Starting pod dismantled for {ore} Iron Ore, HUB requires {hub_cost}", flush=True)
+        self.call("save_game", {"name": "mcp_loop_before_bootstrap_mining"})
         if ore < hub_cost:
             self.mine("Iron Ore", hub_cost, pod)
             self.teleport(pod)
@@ -210,22 +234,32 @@ class Scenario:
         check(hub is not None, "no valid remote HUB position", pod)
         check(self.inventory()["Iron Ore"] < hub_cost, self.inventory())
         bench = self.bench(hub)
+        self.call("save_game", {"name": "mcp_loop_before_hand_craft"})
+        print("Paid HUB construction verified", flush=True)
 
+        completed = self.tier_zero(hub, bench)
+        return {**completed, "worldSeconds": round(self.info()["worldTimeSeconds"] - fresh["worldTimeSeconds"], 1),
+                "purities": purities, "hubDistanceFromPodMeters": round(distance(hub, pod), 1)}
+
+    def tier_zero(self, hub, bench):
         tutorials = self.call("list_schematics", {"type": "tutorial", "limit": 30})["schematics"]
         check(len(tutorials) == 6, tutorials)
         for upgrade in tutorials:
+            if upgrade["purchased"]:
+                continue
             for line in upgrade["remainingCost"]:
                 self.make(line["item"], line["count"], hub, bench)
+            self.call("save_game", {"name": "mcp_loop_before_" + upgrade["class"]})
             args = {"schematic": upgrade["class"], "charge_from": "player"}
             result = self.until(lambda: self.call("submit_milestone", args),
                                 lambda row: row.get("purchased"), timeout=180, interval=1.0)
             check(result["refundedItems"] == 0, result)
             print(upgrade["name"], result["purchased"], flush=True)
-        self.call("select_milestone", {"schematic": "Base Building"})
+        tier_one = self.call("select_milestone", {"schematic": "Base Building"})
+        check(tier_one["tier"] == 1 and tier_one["isActive"], tier_one)
         check(not self.info()["startingInventoryUsed"], self.info())
         self.call("save_game", {"name": "mcp_loop_tier0_verified"})
-        return {"worldSeconds": round(self.info()["worldTimeSeconds"] - fresh["worldTimeSeconds"], 1),
-                "purities": purities, "hubDistanceFromPodMeters": round(distance(hub, pod), 1),
+        return {"tiersUnlocked": [1],
                 "completedTutorials": [row["class"] for row in tutorials]}
 
     def starter(self):

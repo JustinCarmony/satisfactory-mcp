@@ -3903,9 +3903,10 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
-						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"startingInventoryUsed\":%s}"),
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"startingInventoryUsed\":%s,\"modBuildTime\":\"%s\"}"),
 							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
-							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"), StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"));
+							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"), StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"),
+							ANSI_TO_TCHAR(__DATE__ " " __TIME__));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
 			}))
