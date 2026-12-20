@@ -24,8 +24,12 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.receipts["stocktake"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertEqual(status["next"], "iron_viaduct_plates")
-        self.assertEqual(status["waitingFor"]["iron_viaduct"], ["iron_viaduct_plates"])
+        self.assertEqual(status["waitingFor"]["iron_viaduct_rods"], ["iron_viaduct_plates"])
         self.receipts["iron_viaduct_plates"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["next"], "iron_viaduct_rods")
+        self.assertEqual(status["waitingFor"]["iron_viaduct"], ["iron_viaduct_rods"])
+        self.receipts["iron_viaduct_rods"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertIsNone(status["next"])
         self.assertEqual(status["readyForImplementation"], ["iron_viaduct"])
