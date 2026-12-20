@@ -1,0 +1,4246 @@
+{
+  "capturedAt": "2026-12-19T23:47:53Z",
+  "phase": {
+    "currentIndex": 0,
+    "currentClass": "GP_Project_Assembly_Phase_0",
+    "currentName": "Onboarding",
+    "targetIndex": 1,
+    "targetClass": "GP_Project_Assembly_Phase_1",
+    "targetName": "Distribution Platform",
+    "isLastPhaseReached": false,
+    "readyToGoToNextPhase": false,
+    "isGameCompleted": false,
+    "remainingCosts": [
+      {
+        "item": "Smart Plating",
+        "class": "Desc_SpaceElevatorPart_1_C",
+        "total": 50,
+        "remaining": 50,
+        "paid": 0
+      }
+    ],
+    "allPhases": [
+      {
+        "index": 0,
+        "class": "GP_Project_Assembly_Phase_0",
+        "name": "Onboarding",
+        "lastTier": 2,
+        "costs": []
+      },
+      {
+        "index": 1,
+        "class": "GP_Project_Assembly_Phase_1",
+        "name": "Distribution Platform",
+        "lastTier": 4,
+        "costs": [
+          {
+            "item": "Smart Plating",
+            "class": "Desc_SpaceElevatorPart_1_C",
+            "count": 50
+          }
+        ]
+      },
+      {
+        "index": 2,
+        "class": "GP_Project_Assembly_Phase_2",
+        "name": "Construction Dock",
+        "lastTier": 6,
+        "costs": [
+          {
+            "item": "Smart Plating",
+            "class": "Desc_SpaceElevatorPart_1_C",
+            "count": 1000
+          },
+          {
+            "item": "Versatile Framework",
+            "class": "Desc_SpaceElevatorPart_2_C",
+            "count": 1000
+          },
+          {
+            "item": "Automated Wiring",
+            "class": "Desc_SpaceElevatorPart_3_C",
+            "count": 100
+          }
+        ]
+      },
+      {
+        "index": 3,
+        "class": "GP_Project_Assembly_Phase_3",
+        "name": "Main Body",
+        "lastTier": 8,
+        "costs": [
+          {
+            "item": "Versatile Framework",
+            "class": "Desc_SpaceElevatorPart_2_C",
+            "count": 2500
+          },
+          {
+            "item": "Modular Engine",
+            "class": "Desc_SpaceElevatorPart_4_C",
+            "count": 500
+          },
+          {
+            "item": "Adaptive Control Unit",
+            "class": "Desc_SpaceElevatorPart_5_C",
+            "count": 100
+          }
+        ]
+      },
+      {
+        "index": 4,
+        "class": "GP_Project_Assembly_Phase_4",
+        "name": "Propulsion Systems",
+        "lastTier": 9,
+        "costs": [
+          {
+            "item": "Assembly Director System",
+            "class": "Desc_SpaceElevatorPart_7_C",
+            "count": 500
+          },
+          {
+            "item": "Magnetic Field Generator",
+            "class": "Desc_SpaceElevatorPart_6_C",
+            "count": 500
+          },
+          {
+            "item": "Thermal Propulsion Rocket",
+            "class": "Desc_SpaceElevatorPart_8_C",
+            "count": 250
+          },
+          {
+            "item": "Nuclear Pasta",
+            "class": "Desc_SpaceElevatorPart_9_C",
+            "count": 100
+          }
+        ]
+      },
+      {
+        "index": 5,
+        "class": "GP_Project_Assembly_Phase_5",
+        "name": "Assembly",
+        "lastTier": 9,
+        "costs": [
+          {
+            "item": "Nuclear Pasta",
+            "class": "Desc_SpaceElevatorPart_9_C",
+            "count": 1000
+          },
+          {
+            "item": "Biochemical Sculptor",
+            "class": "Desc_SpaceElevatorPart_10_C",
+            "count": 1000
+          },
+          {
+            "item": "AI Expansion Server",
+            "class": "Desc_SpaceElevatorPart_12_C",
+            "count": 256
+          },
+          {
+            "item": "Ballistic Warp Drive",
+            "class": "Desc_SpaceElevatorPart_11_C",
+            "count": 200
+          }
+        ]
+      },
+      {
+        "index": 6,
+        "class": "GP_Project_Assembly_Phase_6",
+        "name": "Launch",
+        "lastTier": 9,
+        "costs": []
+      },
+      {
+        "index": 7,
+        "class": "GP_Project_Assembly_Phase_7",
+        "name": "Completed",
+        "lastTier": 9,
+        "costs": []
+      }
+    ]
+  },
+  "hubTiers": {
+    "0": [
+      {
+        "class": "Schematic_Tutorial1_C",
+        "name": "HUB Upgrade 1",
+        "type": "tutorial",
+        "cost": [
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 10
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_Tutorial1_5_C",
+        "name": "HUB Upgrade 2",
+        "type": "tutorial",
+        "cost": [
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 20
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 10
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_Tutorial2_C",
+        "name": "HUB Upgrade 3",
+        "type": "tutorial",
+        "cost": [
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 20
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 20
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 20
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_Tutorial3_C",
+        "name": "HUB Upgrade 4",
+        "type": "tutorial",
+        "cost": [
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 75
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 20
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 10
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_Tutorial4_C",
+        "name": "HUB Upgrade 5",
+        "type": "tutorial",
+        "cost": [
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 75
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 50
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 20
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_Tutorial5_C",
+        "name": "HUB Upgrade 6",
+        "type": "tutorial",
+        "cost": [
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 100
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 100
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 100
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 50
+          }
+        ],
+        "unlockCount": 4
+      }
+    ],
+    "1": [
+      {
+        "class": "Schematic_1-1_C",
+        "name": "Base Building",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 200
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 100
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 100
+          }
+        ],
+        "unlockCount": 9
+      },
+      {
+        "class": "Schematic_1-2_C",
+        "name": "Logistics",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 150
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 150
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 300
+          }
+        ],
+        "unlockCount": 3
+      },
+      {
+        "class": "Schematic_1-3_C",
+        "name": "Field Research",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 300
+          },
+          {
+            "item": "Screws",
+            "class": "Desc_IronScrew_C",
+            "count": 300
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 100
+          }
+        ],
+        "unlockCount": 3
+      }
+    ],
+    "2": [
+      {
+        "class": "Schematic_2-1_C",
+        "name": "Part Assembly",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 200
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 200
+          },
+          {
+            "item": "Screws",
+            "class": "Desc_IronScrew_C",
+            "count": 500
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 300
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_2-2_C",
+        "name": "Obstacle Clearing",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Screws",
+            "class": "Desc_IronScrew_C",
+            "count": 500
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 100
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 100
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_2-3_C",
+        "name": "Jump Pads",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Rotor",
+            "class": "Desc_Rotor_C",
+            "count": 50
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 300
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 150
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_2-5_C",
+        "name": "Resource Sink Bonus Program",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 400
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 500
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 200
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 200
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_3-2_C",
+        "name": "Logistics Mk.2",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Reinforced Iron Plate",
+            "class": "Desc_IronPlateReinforced_C",
+            "count": 50
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 200
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 300
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 300
+          }
+        ],
+        "unlockCount": 3
+      }
+    ],
+    "3": [
+      {
+        "class": "Schematic_3-1_C",
+        "name": "Coal Power",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Reinforced Iron Plate",
+            "class": "Desc_IronPlateReinforced_C",
+            "count": 150
+          },
+          {
+            "item": "Rotor",
+            "class": "Desc_Rotor_C",
+            "count": 50
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 8
+      },
+      {
+        "class": "Schematic_3-3_C",
+        "name": "Vehicular Transport",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 25
+          },
+          {
+            "item": "Rotor",
+            "class": "Desc_Rotor_C",
+            "count": 100
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 200
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 400
+          }
+        ],
+        "unlockCount": 4
+      },
+      {
+        "class": "Schematic_3-4_C",
+        "name": "Basic Steel Production",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 50
+          },
+          {
+            "item": "Rotor",
+            "class": "Desc_Rotor_C",
+            "count": 150
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 500
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_4-2_C",
+        "name": "Enhanced Asset Security",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Reinforced Iron Plate",
+            "class": "Desc_IronPlateReinforced_C",
+            "count": 100
+          },
+          {
+            "item": "Iron Rod",
+            "class": "Desc_IronRod_C",
+            "count": 600
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 1500
+          }
+        ],
+        "unlockCount": 1
+      }
+    ],
+    "4": [
+      {
+        "class": "Schematic_4-1_C",
+        "name": "Advanced Steel Production",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 100
+          },
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 100
+          },
+          {
+            "item": "Rotor",
+            "class": "Desc_Rotor_C",
+            "count": 200
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_4-3_C",
+        "name": "Expanded Power Infrastructure",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 50
+          },
+          {
+            "item": "Steel Beam",
+            "class": "Desc_SteelPlate_C",
+            "count": 100
+          },
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 200
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 2000
+          }
+        ],
+        "unlockCount": 3
+      },
+      {
+        "class": "Schematic_4-4_C",
+        "name": "Hypertubes",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 50
+          },
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 300
+          },
+          {
+            "item": "Copper Sheet",
+            "class": "Desc_CopperSheet_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 6
+      },
+      {
+        "class": "Schematic_4-5_C",
+        "name": "FICSIT Blueprints",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 100
+          },
+          {
+            "item": "Steel Beam",
+            "class": "Desc_SteelPlate_C",
+            "count": 200
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 500
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_5-3_C",
+        "name": "Logistics Mk.3",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Steel Beam",
+            "class": "Desc_SteelPlate_C",
+            "count": 200
+          },
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 200
+          },
+          {
+            "item": "Reinforced Iron Plate",
+            "class": "Desc_IronPlateReinforced_C",
+            "count": 400
+          }
+        ],
+        "unlockCount": 4
+      }
+    ],
+    "5": [
+      {
+        "class": "Schematic_5-1_C",
+        "name": "Oil Processing",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 50
+          },
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 100
+          },
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 500
+          },
+          {
+            "item": "Copper Sheet",
+            "class": "Desc_CopperSheet_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 8
+      },
+      {
+        "class": "Schematic_5-4_C",
+        "name": "Fluid Packaging",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Plastic",
+            "class": "Desc_Plastic_C",
+            "count": 200
+          },
+          {
+            "item": "Steel Beam",
+            "class": "Desc_SteelPlate_C",
+            "count": 400
+          },
+          {
+            "item": "Copper Sheet",
+            "class": "Desc_CopperSheet_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 8
+      },
+      {
+        "class": "Schematic_5-5_C",
+        "name": "Petroleum Power",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 100
+          },
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 100
+          },
+          {
+            "item": "Rubber",
+            "class": "Desc_Rubber_C",
+            "count": 200
+          },
+          {
+            "item": "Plastic",
+            "class": "Desc_Plastic_C",
+            "count": 200
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_6-1_C",
+        "name": "Logistics Mk.4",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Rubber",
+            "class": "Desc_Rubber_C",
+            "count": 200
+          },
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 300
+          },
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 400
+          }
+        ],
+        "unlockCount": 6
+      },
+      {
+        "class": "Schematic_6-2_C",
+        "name": "Jetpack",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 50
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 1000
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 1
+      }
+    ],
+    "6": [
+      {
+        "class": "Schematic_5-2_C",
+        "name": "Industrial Manufacturing",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 200
+          },
+          {
+            "item": "Modular Frame",
+            "class": "Desc_ModularFrame_C",
+            "count": 200
+          },
+          {
+            "item": "Plastic",
+            "class": "Desc_Plastic_C",
+            "count": 400
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_6-3_C",
+        "name": "Monorail Train Technology",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 250
+          },
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 500
+          },
+          {
+            "item": "Steel Beam",
+            "class": "Desc_SteelPlate_C",
+            "count": 1000
+          },
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 9
+      },
+      {
+        "class": "Schematic_6-5_C",
+        "name": "Pipeline Engineering Mk.2",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Heavy Modular Frame",
+            "class": "Desc_ModularFrameHeavy_C",
+            "count": 50
+          },
+          {
+            "item": "Plastic",
+            "class": "Desc_Plastic_C",
+            "count": 1000
+          },
+          {
+            "item": "Rubber",
+            "class": "Desc_Rubber_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_6-6_C",
+        "name": "FICSIT Blueprints Mk.2",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Heavy Modular Frame",
+            "class": "Desc_ModularFrameHeavy_C",
+            "count": 100
+          },
+          {
+            "item": "Computer",
+            "class": "Desc_Computer_C",
+            "count": 100
+          },
+          {
+            "item": "Rubber",
+            "class": "Desc_Rubber_C",
+            "count": 400
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 1500
+          }
+        ],
+        "unlockCount": 1
+      },
+      {
+        "class": "Schematic_6-7_C",
+        "name": "Railway Signalling",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Computer",
+            "class": "Desc_Computer_C",
+            "count": 50
+          },
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 400
+          },
+          {
+            "item": "Copper Sheet",
+            "class": "Desc_CopperSheet_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 2
+      }
+    ],
+    "7": [
+      {
+        "class": "Schematic_7-1_C",
+        "name": "Bauxite Refinement",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Computer",
+            "class": "Desc_Computer_C",
+            "count": 100
+          },
+          {
+            "item": "Heavy Modular Frame",
+            "class": "Desc_ModularFrameHeavy_C",
+            "count": 100
+          },
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 250
+          },
+          {
+            "item": "Rubber",
+            "class": "Desc_Rubber_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 6
+      },
+      {
+        "class": "Schematic_7-2_C",
+        "name": "Logistics Mk.5",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Alclad Aluminum Sheet",
+            "class": "Desc_AluminumPlate_C",
+            "count": 200
+          },
+          {
+            "item": "Encased Industrial Beam",
+            "class": "Desc_SteelPlateReinforced_C",
+            "count": 400
+          },
+          {
+            "item": "Reinforced Iron Plate",
+            "class": "Desc_IronPlateReinforced_C",
+            "count": 600
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_7-3_C",
+        "name": "Hazmat Suit",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Gas Filter",
+            "class": "Desc_Filter_C",
+            "count": 50
+          },
+          {
+            "item": "Aluminum Casing",
+            "class": "Desc_AluminumCasing_C",
+            "count": 100
+          },
+          {
+            "item": "Quickwire",
+            "class": "Desc_HighSpeedWire_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_7-5_C",
+        "name": "Control System Development",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Alclad Aluminum Sheet",
+            "class": "Desc_AluminumPlate_C",
+            "count": 200
+          },
+          {
+            "item": "Aluminum Casing",
+            "class": "Desc_AluminumCasing_C",
+            "count": 400
+          },
+          {
+            "item": "Computer",
+            "class": "Desc_Computer_C",
+            "count": 200
+          },
+          {
+            "item": "Plastic",
+            "class": "Desc_Plastic_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 7
+      },
+      {
+        "class": "Schematic_8-3_C",
+        "name": "Hoverpack",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Alclad Aluminum Sheet",
+            "class": "Desc_AluminumPlate_C",
+            "count": 100
+          },
+          {
+            "item": "Heavy Modular Frame",
+            "class": "Desc_ModularFrameHeavy_C",
+            "count": 100
+          },
+          {
+            "item": "Computer",
+            "class": "Desc_Computer_C",
+            "count": 100
+          },
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 250
+          }
+        ],
+        "unlockCount": 1
+      }
+    ],
+    "8": [
+      {
+        "class": "Schematic_7-4_C",
+        "name": "Aeronautical Engineering",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Radio Control Unit",
+            "class": "Desc_ModularFrameLightweight_C",
+            "count": 50
+          },
+          {
+            "item": "Alclad Aluminum Sheet",
+            "class": "Desc_AluminumPlate_C",
+            "count": 100
+          },
+          {
+            "item": "Aluminum Casing",
+            "class": "Desc_AluminumCasing_C",
+            "count": 200
+          },
+          {
+            "item": "Motor",
+            "class": "Desc_Motor_C",
+            "count": 300
+          }
+        ],
+        "unlockCount": 2
+      },
+      {
+        "class": "Schematic_8-1_C",
+        "name": "Nuclear Power",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Supercomputer",
+            "class": "Desc_ComputerSuper_C",
+            "count": 50
+          },
+          {
+            "item": "Heavy Modular Frame",
+            "class": "Desc_ModularFrameHeavy_C",
+            "count": 200
+          },
+          {
+            "item": "Cable",
+            "class": "Desc_Cable_C",
+            "count": 1000
+          },
+          {
+            "item": "Concrete",
+            "class": "Desc_Cement_C",
+            "count": 2000
+          }
+        ],
+        "unlockCount": 5
+      },
+      {
+        "class": "Schematic_8-2_C",
+        "name": "Advanced Aluminum Production",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Radio Control Unit",
+            "class": "Desc_ModularFrameLightweight_C",
+            "count": 50
+          },
+          {
+            "item": "Aluminum Casing",
+            "class": "Desc_AluminumCasing_C",
+            "count": 200
+          },
+          {
+            "item": "Alclad Aluminum Sheet",
+            "class": "Desc_AluminumPlate_C",
+            "count": 400
+          },
+          {
+            "item": "Wire",
+            "class": "Desc_Wire_C",
+            "count": 3000
+          }
+        ],
+        "unlockCount": 7
+      },
+      {
+        "class": "Schematic_8-4_C",
+        "name": "Leading-Edge Production",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Fused Modular Frame",
+            "class": "Desc_ModularFrameFused_C",
+            "count": 50
+          },
+          {
+            "item": "Supercomputer",
+            "class": "Desc_ComputerSuper_C",
+            "count": 100
+          },
+          {
+            "item": "Steel Pipe",
+            "class": "Desc_SteelPipe_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 3
+      },
+      {
+        "class": "Schematic_8-5_C",
+        "name": "Particle Enrichment",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Turbo Motor",
+            "class": "Desc_MotorLightweight_C",
+            "count": 50
+          },
+          {
+            "item": "Fused Modular Frame",
+            "class": "Desc_ModularFrameFused_C",
+            "count": 100
+          },
+          {
+            "item": "Cooling System",
+            "class": "Desc_CoolingSystem_C",
+            "count": 200
+          },
+          {
+            "item": "Quickwire",
+            "class": "Desc_HighSpeedWire_C",
+            "count": 2500
+          }
+        ],
+        "unlockCount": 10
+      }
+    ],
+    "9": [
+      {
+        "class": "Schematic_9-1_C",
+        "name": "Matter Conversion",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Fused Modular Frame",
+            "class": "Desc_ModularFrameFused_C",
+            "count": 100
+          },
+          {
+            "item": "Radio Control Unit",
+            "class": "Desc_ModularFrameLightweight_C",
+            "count": 250
+          },
+          {
+            "item": "Cooling System",
+            "class": "Desc_CoolingSystem_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 8
+      },
+      {
+        "class": "Schematic_9-2_C",
+        "name": "Quantum Encoding",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Time Crystal",
+            "class": "Desc_TimeCrystal_C",
+            "count": 50
+          },
+          {
+            "item": "Ficsite Trigon",
+            "class": "Desc_FicsiteMesh_C",
+            "count": 100
+          },
+          {
+            "item": "Turbo Motor",
+            "class": "Desc_MotorLightweight_C",
+            "count": 200
+          },
+          {
+            "item": "Supercomputer",
+            "class": "Desc_ComputerSuper_C",
+            "count": 400
+          }
+        ],
+        "unlockCount": 7
+      },
+      {
+        "class": "Schematic_9-3_C",
+        "name": "FICSIT Blueprints Mk.3",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Neural-Quantum Processor",
+            "class": "Desc_TemporalProcessor_C",
+            "count": 100
+          },
+          {
+            "item": "Time Crystal",
+            "class": "Desc_TimeCrystal_C",
+            "count": 250
+          },
+          {
+            "item": "Ficsite Trigon",
+            "class": "Desc_FicsiteMesh_C",
+            "count": 500
+          },
+          {
+            "item": "Fused Modular Frame",
+            "class": "Desc_ModularFrameFused_C",
+            "count": 500
+          }
+        ],
+        "unlockCount": 1
+      },
+      {
+        "class": "Schematic_9-4_C",
+        "name": "Spatial Energy Regulation",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Superposition Oscillator",
+            "class": "Desc_QuantumOscillator_C",
+            "count": 100
+          },
+          {
+            "item": "Turbo Motor",
+            "class": "Desc_MotorLightweight_C",
+            "count": 250
+          },
+          {
+            "item": "Radio Control Unit",
+            "class": "Desc_ModularFrameLightweight_C",
+            "count": 500
+          },
+          {
+            "item": "SAM Fluctuator",
+            "class": "Desc_SAMFluctuator_C",
+            "count": 1000
+          }
+        ],
+        "unlockCount": 4
+      },
+      {
+        "class": "Schematic_9-5_C",
+        "name": "Peak Efficiency",
+        "type": "milestone",
+        "cost": [
+          {
+            "item": "Time Crystal",
+            "class": "Desc_TimeCrystal_C",
+            "count": 250
+          },
+          {
+            "item": "Ficsite Trigon",
+            "class": "Desc_FicsiteMesh_C",
+            "count": 250
+          },
+          {
+            "item": "Alclad Aluminum Sheet",
+            "class": "Desc_AluminumPlate_C",
+            "count": 5000
+          },
+          {
+            "item": "Iron Plate",
+            "class": "Desc_IronPlate_C",
+            "count": 10000
+          }
+        ],
+        "unlockCount": 4
+      }
+    ]
+  },
+  "mamTrees": [
+    {
+      "class": "BPD_ResearchTree_AlienOrganisms_C",
+      "name": "Alien Megafauna",
+      "preUnlockName": "Alien Megafauna",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 11,
+      "nodes": [
+        {
+          "schematicClass": "Research_AOrgans_3_C",
+          "name": "Inflated Pocket Dimension",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Alien Protein",
+              "class": "Desc_AlienProtein_C",
+              "count": 3
+            },
+            {
+              "item": "Cable",
+              "class": "Desc_Cable_C",
+              "count": 1000
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AOrganisms_2_C",
+          "name": "Hostile Organism Detection",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Alien DNA Capsule",
+              "class": "Desc_AlienDNACapsule_C",
+              "count": 10
+            },
+            {
+              "item": "Crystal Oscillator",
+              "class": "Desc_CrystalOscillator_C",
+              "count": 5
+            },
+            {
+              "item": "High-Speed Connector",
+              "class": "Desc_HighSpeedConnector_C",
+              "count": 5
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_ACarapace_3_C",
+          "name": "Expanded Toolbelt",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Alien DNA Capsule",
+              "class": "Desc_AlienDNACapsule_C",
+              "count": 5
+            },
+            {
+              "item": "Steel Beam",
+              "class": "Desc_SteelPlate_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AO_DNACapsule_C",
+          "name": "Bio-Organic Properties",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Alien Protein",
+              "class": "Desc_AlienProtein_C",
+              "count": 5
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AO_Stinger_C",
+          "name": "Stinger Research",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Stinger Remains",
+              "class": "Desc_StingerParts_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AO_Hatcher_C",
+          "name": "Hatcher Research",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Hatcher Remains",
+              "class": "Desc_HatcherParts_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_ACarapace_0_C",
+          "name": "Hog Research",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Hog Remains",
+              "class": "Desc_HogParts_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AOrgans_0_C",
+          "name": "Spitter Research",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Spitter Remains",
+              "class": "Desc_SpitterParts_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AO_Pre_Rebar_C",
+          "name": "Structural Analysis",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Alien DNA Capsule",
+              "class": "Desc_AlienDNACapsule_C",
+              "count": 5
+            },
+            {
+              "item": "Iron Rod",
+              "class": "Desc_IronRod_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_AOrgans_2_C",
+          "name": "Protein Inhaler",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Alien Protein",
+              "class": "Desc_AlienProtein_C",
+              "count": 2
+            },
+            {
+              "item": "Beryl Nut",
+              "class": "Desc_Nut_C",
+              "count": 20
+            },
+            {
+              "item": "Rotor",
+              "class": "Desc_Rotor_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_ACarapace_2_C",
+          "name": "The Rebar Gun",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Rotor",
+              "class": "Desc_Rotor_C",
+              "count": 25
+            },
+            {
+              "item": "Reinforced Iron Plate",
+              "class": "Desc_IronPlateReinforced_C",
+              "count": 50
+            },
+            {
+              "item": "Screws",
+              "class": "Desc_IronScrew_C",
+              "count": 500
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_AlienTech_C",
+      "name": "Alien Technology",
+      "preUnlockName": "Classified Phenomena",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 20,
+      "nodes": [
+        {
+          "schematicClass": "Research_Alien_SAM_C",
+          "name": "SAM Analysis",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "SAM",
+              "class": "Desc_SAM_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_SAMFluctuator_C",
+          "name": "SAM Fluctuator",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Reanimated SAM",
+              "class": "Desc_SAMIngot_C",
+              "count": 10
+            },
+            {
+              "item": "Steel Pipe",
+              "class": "Desc_SteelPipe_C",
+              "count": 100
+            },
+            {
+              "item": "Wire",
+              "class": "Desc_Wire_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralStorage_C",
+          "name": "Dimensional Depot",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 1
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 11
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralUploadBoost_04_C",
+          "name": "Upload Upgrade: 240/min",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 23
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 199
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralStackExpansion_01_C",
+          "name": "Depot Expansion (200%)",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 3
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 47
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralStackExpansion_02_C",
+          "name": "Depot Expansion (300%)",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 7
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 103
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralStackExpansion_03_C",
+          "name": "Depot Expansion (400%)",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 13
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 151
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralStackExpansion_04_C",
+          "name": "Depot Expansion (500%)",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 23
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 199
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralUploadBoost_03_C",
+          "name": "Upload Upgrade: 120/min",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 13
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 151
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralUploadBoost_02_C",
+          "name": "Upload Upgrade: 60/min",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 7
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 103
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralUploadBoost_01_C",
+          "name": "Upload Upgrade: 30/min",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 3
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 47
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_MercerSphere_C",
+          "name": "Mercer Sphere Analysis",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_Somersloop_C",
+          "name": "Somersloop Analysis",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Somersloop",
+              "class": "Desc_WAT1_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_ActiveSAM_C",
+          "name": "SAM Reanimation",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "SAM",
+              "class": "Desc_SAM_C",
+              "count": 20
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_ProductionBooster_C",
+          "name": "Production Amplifier",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Somersloop",
+              "class": "Desc_WAT1_C",
+              "count": 1
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 100
+            },
+            {
+              "item": "Circuit Board",
+              "class": "Desc_CircuitBoard_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_PowerBooster_C",
+          "name": "Power Augmenter",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Somersloop",
+              "class": "Desc_WAT1_C",
+              "count": 1
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 100
+            },
+            {
+              "item": "Computer",
+              "class": "Desc_Computer_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_BoosterFuel_C",
+          "name": "Alien Power Matrix",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Singularity Cell",
+              "class": "Desc_SingularityCell_C",
+              "count": 50
+            },
+            {
+              "item": "Power Shard",
+              "class": "Desc_CrystalShard_C",
+              "count": 100
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_BoosterBlocker_C",
+          "name": "Alien Energy Harnessing",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_CentralInventory_C",
+          "name": "Manual Depot Uploader",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 3
+            },
+            {
+              "item": "Computer",
+              "class": "Desc_Computer_C",
+              "count": 17
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 29
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Alien_PortalPotty_C",
+          "name": "SPWN",
+          "state": "available",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mercer Sphere",
+              "class": "Desc_WAT2_C",
+              "count": 1
+            },
+            {
+              "item": "SAM Fluctuator",
+              "class": "Desc_SAMFluctuator_C",
+              "count": 11
+            },
+            {
+              "item": "Steel Pipe",
+              "class": "Desc_SteelPipe_C",
+              "count": 20
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_Caterium_C",
+      "name": "Caterium",
+      "preUnlockName": "Unknown Metal",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 17,
+      "nodes": [
+        {
+          "schematicClass": "Research_Caterium_3_C",
+          "name": "Caterium Electronics",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_5_C",
+          "name": "High-Speed Connector",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 500
+            },
+            {
+              "item": "Plastic",
+              "class": "Desc_Plastic_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_0_C",
+          "name": "Caterium",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Caterium Ore",
+              "class": "Desc_OreGold_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_1_C",
+          "name": "Caterium Ingots",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Caterium Ore",
+              "class": "Desc_OreGold_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_2_C",
+          "name": "Quickwire",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Caterium Ingot",
+              "class": "Desc_GoldIngot_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_7_1_C",
+          "name": "Programmable Splitter",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "AI Limiter",
+              "class": "Desc_CircuitBoardHighSpeed_C",
+              "count": 100
+            },
+            {
+              "item": "Computer",
+              "class": "Desc_Computer_C",
+              "count": 50
+            },
+            {
+              "item": "Heavy Modular Frame",
+              "class": "Desc_ModularFrameHeavy_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_4_2_C",
+          "name": "Power Poles Mk.2",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 300
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_4_1_C",
+          "name": "AI Limiter",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 200
+            },
+            {
+              "item": "Copper Sheet",
+              "class": "Desc_CopperSheet_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_2_1_C",
+          "name": "Zipline",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 100
+            },
+            {
+              "item": "Cable",
+              "class": "Desc_Cable_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_5_2_C",
+          "name": "Upgraded Power Connectors",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Computer",
+              "class": "Desc_Computer_C",
+              "count": 15
+            },
+            {
+              "item": "High-Speed Connector",
+              "class": "Desc_HighSpeedConnector_C",
+              "count": 50
+            },
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_3_2_C",
+          "name": "Stun Rebar",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 50
+            },
+            {
+              "item": "Iron Rebar",
+              "class": "Desc_SpikedRebar_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_6_2_C",
+          "name": "Power Poles Mk.3",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "High-Speed Connector",
+              "class": "Desc_HighSpeedConnector_C",
+              "count": 50
+            },
+            {
+              "item": "Steel Pipe",
+              "class": "Desc_SteelPipe_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_4_1_2_C",
+          "name": "Power Switch",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Steel Beam",
+              "class": "Desc_SteelPlate_C",
+              "count": 100
+            },
+            {
+              "item": "AI Limiter",
+              "class": "Desc_CircuitBoardHighSpeed_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_5_1_C",
+          "name": "Priority Power Switch",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "High-Speed Connector",
+              "class": "Desc_HighSpeedConnector_C",
+              "count": 25
+            },
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_7_2_C",
+          "name": "Geothermal Generator",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "High-Speed Connector",
+              "class": "Desc_HighSpeedConnector_C",
+              "count": 100
+            },
+            {
+              "item": "Quickwire",
+              "class": "Desc_HighSpeedWire_C",
+              "count": 1000
+            },
+            {
+              "item": "Motor",
+              "class": "Desc_Motor_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_4_1_1_C",
+          "name": "Smart Splitter",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "AI Limiter",
+              "class": "Desc_CircuitBoardHighSpeed_C",
+              "count": 10
+            },
+            {
+              "item": "Reinforced Iron Plate",
+              "class": "Desc_IronPlateReinforced_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_6_3_C",
+          "name": "Bullet Guidance System",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "High-Speed Connector",
+              "class": "Desc_HighSpeedConnector_C",
+              "count": 10
+            },
+            {
+              "item": "Rifle Ammo",
+              "class": "Desc_CartridgeStandard_C",
+              "count": 500
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_HardDrive_C",
+      "name": "Hard Drives",
+      "preUnlockName": "Crash Sites",
+      "status": "FinishedAllResearch",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": true,
+      "nodeCount": 0,
+      "nodes": []
+    },
+    {
+      "class": "BPD_ResearchTree_Mycelia_C",
+      "name": "Mycelia",
+      "preUnlockName": "Fungus-Like Growth",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 10,
+      "nodes": [
+        {
+          "schematicClass": "Research_Mycelia_6_C",
+          "name": "Therapeutic Inhaler",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mycelia",
+              "class": "Desc_Mycelia_C",
+              "count": 15
+            },
+            {
+              "item": "Bacon Agaric",
+              "class": "Desc_Shroom_C",
+              "count": 1
+            },
+            {
+              "item": "Alien Protein",
+              "class": "Desc_AlienProtein_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_7_C",
+          "name": "Expanded Toolbelt",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Fabric",
+              "class": "Desc_Fabric_C",
+              "count": 50
+            },
+            {
+              "item": "Rotor",
+              "class": "Desc_Rotor_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_1_C",
+          "name": "Mycelia",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mycelia",
+              "class": "Desc_Mycelia_C",
+              "count": 5
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_2_C",
+          "name": "Fabric",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mycelia",
+              "class": "Desc_Mycelia_C",
+              "count": 25
+            },
+            {
+              "item": "Biomass",
+              "class": "Desc_GenericBiomass_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_4_C",
+          "name": "Medical Properties",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mycelia",
+              "class": "Desc_Mycelia_C",
+              "count": 25
+            },
+            {
+              "item": "Stator",
+              "class": "Desc_Stator_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_8_C",
+          "name": "Toxic Cellular Modification",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Nobelisk",
+              "class": "Desc_NobeliskExplosive_C",
+              "count": 10
+            },
+            {
+              "item": "Mycelia",
+              "class": "Desc_Mycelia_C",
+              "count": 100
+            },
+            {
+              "item": "Biomass",
+              "class": "Desc_GenericBiomass_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_5_C",
+          "name": "Vitamin Inhaler",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Mycelia",
+              "class": "Desc_Mycelia_C",
+              "count": 10
+            },
+            {
+              "item": "Paleberry",
+              "class": "Desc_Berry_C",
+              "count": 5
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_3_C",
+          "name": "Parachute",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Fabric",
+              "class": "Desc_Fabric_C",
+              "count": 10
+            },
+            {
+              "item": "Cable",
+              "class": "Desc_Cable_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_2_1_C",
+          "name": "Synthetic Polyester Fabric",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Fabric",
+              "class": "Desc_Fabric_C",
+              "count": 25
+            },
+            {
+              "item": "Polymer Resin",
+              "class": "Desc_PolymerResin_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Mycelia_GasMask_C",
+          "name": "Gas Mask",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Coal",
+              "class": "Desc_Coal_C",
+              "count": 10
+            },
+            {
+              "item": "Fabric",
+              "class": "Desc_Fabric_C",
+              "count": 50
+            },
+            {
+              "item": "Steel Pipe",
+              "class": "Desc_SteelPipe_C",
+              "count": 50
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_Nutrients_C",
+      "name": "Nutrients",
+      "preUnlockName": "Edible Plant Matter",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 5,
+      "nodes": [
+        {
+          "schematicClass": "Research_Nutrients_2_C",
+          "name": "Bacon Agaric",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Bacon Agaric",
+              "class": "Desc_Shroom_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Nutrients_1_C",
+          "name": "Beryl Nut",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Beryl Nut",
+              "class": "Desc_Nut_C",
+              "count": 5
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Nutrients_0_C",
+          "name": "Paleberry",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Paleberry",
+              "class": "Desc_Berry_C",
+              "count": 2
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Nutrients_3_C",
+          "name": "Nutritional Processor",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Modular Frame",
+              "class": "Desc_ModularFrame_C",
+              "count": 25
+            },
+            {
+              "item": "Steel Pipe",
+              "class": "Desc_SteelPipe_C",
+              "count": 50
+            },
+            {
+              "item": "Wire",
+              "class": "Desc_Wire_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Nutrients_4_C",
+          "name": "Nutritional Inhaler",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Bacon Agaric",
+              "class": "Desc_Shroom_C",
+              "count": 2
+            },
+            {
+              "item": "Paleberry",
+              "class": "Desc_Berry_C",
+              "count": 4
+            },
+            {
+              "item": "Beryl Nut",
+              "class": "Desc_Nut_C",
+              "count": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_PowerSlugs_C",
+      "name": "Power Slugs",
+      "preUnlockName": "Unusual Energy Readings",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 6,
+      "nodes": [
+        {
+          "schematicClass": "Research_PowerSlugs_3_C",
+          "name": "Slug Scanning",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Iron Rod",
+              "class": "Desc_IronRod_C",
+              "count": 50
+            },
+            {
+              "item": "Wire",
+              "class": "Desc_Wire_C",
+              "count": 100
+            },
+            {
+              "item": "Screws",
+              "class": "Desc_IronScrew_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_PowerSlugs_1_C",
+          "name": "Blue Power Slugs",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Blue Power Slug",
+              "class": "Desc_Crystal_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_PowerSlugs_4_C",
+          "name": "Yellow Power Slugs",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Yellow Power Slug",
+              "class": "Desc_Crystal_mk2_C",
+              "count": 1
+            },
+            {
+              "item": "Rotor",
+              "class": "Desc_Rotor_C",
+              "count": 25
+            },
+            {
+              "item": "Cable",
+              "class": "Desc_Cable_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_PowerSlugs_5_C",
+          "name": "Purple Power Slugs",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Purple Power Slug",
+              "class": "Desc_Crystal_mk3_C",
+              "count": 1
+            },
+            {
+              "item": "Modular Frame",
+              "class": "Desc_ModularFrame_C",
+              "count": 25
+            },
+            {
+              "item": "Copper Sheet",
+              "class": "Desc_CopperSheet_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_PowerSlugs_2_C",
+          "name": "Overclock Production",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Power Shard",
+              "class": "Desc_CrystalShard_C",
+              "count": 1
+            },
+            {
+              "item": "Iron Plate",
+              "class": "Desc_IronPlate_C",
+              "count": 50
+            },
+            {
+              "item": "Wire",
+              "class": "Desc_Wire_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_PowerSlugs_6_C",
+          "name": "Synthetic Power Shards",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Power Shard",
+              "class": "Desc_CrystalShard_C",
+              "count": 10
+            },
+            {
+              "item": "Time Crystal",
+              "class": "Desc_TimeCrystal_C",
+              "count": 100
+            },
+            {
+              "item": "Quartz Crystal",
+              "class": "Desc_QuartzCrystal_C",
+              "count": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_Quartz_C",
+      "name": "Quartz",
+      "preUnlockName": "Unknown Crystalline Mineral",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 12,
+      "nodes": [
+        {
+          "schematicClass": "Research_Quartz_2_C",
+          "name": "Crystal Oscillator",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quartz Crystal",
+              "class": "Desc_QuartzCrystal_C",
+              "count": 100
+            },
+            {
+              "item": "Reinforced Iron Plate",
+              "class": "Desc_IronPlateReinforced_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_1_1_C",
+          "name": "Quartz Crystals",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Raw Quartz",
+              "class": "Desc_RawQuartz_C",
+              "count": 20
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_0_C",
+          "name": "Quartz",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Raw Quartz",
+              "class": "Desc_RawQuartz_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_2_1_C",
+          "name": "Shatter Rebar",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Quartz Crystal",
+              "class": "Desc_QuartzCrystal_C",
+              "count": 30
+            },
+            {
+              "item": "Iron Rebar",
+              "class": "Desc_SpikedRebar_C",
+              "count": 150
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_1_2_C",
+          "name": "Silica",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Raw Quartz",
+              "class": "Desc_RawQuartz_C",
+              "count": 20
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_3_1_C",
+          "name": "The Explorer",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Crystal Oscillator",
+              "class": "Desc_CrystalOscillator_C",
+              "count": 10
+            },
+            {
+              "item": "Modular Frame",
+              "class": "Desc_ModularFrame_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_4_3_C",
+          "name": "Blade Runners",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Silica",
+              "class": "Desc_Silica_C",
+              "count": 50
+            },
+            {
+              "item": "Modular Frame",
+              "class": "Desc_ModularFrame_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_PriorityMerger_C",
+          "name": "Material Resonance Screening",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Crystal Oscillator",
+              "class": "Desc_CrystalOscillator_C",
+              "count": 15
+            },
+            {
+              "item": "Reinforced Iron Plate",
+              "class": "Desc_IronPlateReinforced_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_4_1_C",
+          "name": "Radio Signal Scanning",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Crystal Oscillator",
+              "class": "Desc_CrystalOscillator_C",
+              "count": 100
+            },
+            {
+              "item": "Motor",
+              "class": "Desc_Motor_C",
+              "count": 100
+            },
+            {
+              "item": "Object Scanner",
+              "class": "BP_EquipmentDescriptorObjectScanner_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Caterium_3_1_C",
+          "name": "Inflated Pocket Dimension",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Silica",
+              "class": "Desc_Silica_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_4_C",
+          "name": "Radar Technology",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Crystal Oscillator",
+              "class": "Desc_CrystalOscillator_C",
+              "count": 50
+            },
+            {
+              "item": "Heavy Modular Frame",
+              "class": "Desc_ModularFrameHeavy_C",
+              "count": 50
+            },
+            {
+              "item": "Computer",
+              "class": "Desc_Computer_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Quartz_3_4_C",
+          "name": "Explosive Resonance Application",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Crystal Oscillator",
+              "class": "Desc_CrystalOscillator_C",
+              "count": 5
+            },
+            {
+              "item": "Nobelisk",
+              "class": "Desc_NobeliskExplosive_C",
+              "count": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_Sulfur_C",
+      "name": "Sulfur",
+      "preUnlockName": "Unknown Chemical Element",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": false,
+      "isFullyResearched": false,
+      "nodeCount": 16,
+      "nodes": [
+        {
+          "schematicClass": "Research_Sulfur_3_1_C",
+          "name": "The Nobelisk Detonator",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Black Powder",
+              "class": "Desc_Gunpowder_C",
+              "count": 50
+            },
+            {
+              "item": "Steel Pipe",
+              "class": "Desc_SteelPipe_C",
+              "count": 100
+            },
+            {
+              "item": "Cable",
+              "class": "Desc_Cable_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_3_C",
+          "name": "Smokeless Powder",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Black Powder",
+              "class": "Desc_Gunpowder_C",
+              "count": 100
+            },
+            {
+              "item": "Plastic",
+              "class": "Desc_Plastic_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_0_C",
+          "name": "Sulfur",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Sulfur",
+              "class": "Desc_Sulfur_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_4_1_C",
+          "name": "The Rifle",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Smokeless Powder",
+              "class": "Desc_GunpowderMK2_C",
+              "count": 50
+            },
+            {
+              "item": "Motor",
+              "class": "Desc_Motor_C",
+              "count": 100
+            },
+            {
+              "item": "Rubber",
+              "class": "Desc_Rubber_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_CompactedCoal_C",
+          "name": "Compacted Coal",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Hard Drive",
+              "class": "Desc_HardDrive_C",
+              "count": 1
+            },
+            {
+              "item": "Sulfur",
+              "class": "Desc_Sulfur_C",
+              "count": 25
+            },
+            {
+              "item": "Coal",
+              "class": "Desc_Coal_C",
+              "count": 25
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_1_C",
+          "name": "Black Powder",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Sulfur",
+              "class": "Desc_Sulfur_C",
+              "count": 50
+            },
+            {
+              "item": "Coal",
+              "class": "Desc_Coal_C",
+              "count": 25
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_4_2_C",
+          "name": "Explosive Rebar",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Smokeless Powder",
+              "class": "Desc_GunpowderMK2_C",
+              "count": 200
+            },
+            {
+              "item": "Iron Rebar",
+              "class": "Desc_SpikedRebar_C",
+              "count": 200
+            },
+            {
+              "item": "Steel Beam",
+              "class": "Desc_SteelPlate_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_4_C",
+          "name": "Cluster Nobelisk",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Smokeless Powder",
+              "class": "Desc_GunpowderMK2_C",
+              "count": 100
+            },
+            {
+              "item": "Nobelisk",
+              "class": "Desc_NobeliskExplosive_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_RocketFuel_C",
+          "name": "Rocket Fuel",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Hard Drive",
+              "class": "Desc_HardDrive_C",
+              "count": 1
+            },
+            {
+              "item": "Empty Fluid Tank",
+              "class": "Desc_GasTank_C",
+              "count": 10
+            },
+            {
+              "item": "Packaged Turbofuel",
+              "class": "Desc_TurboFuel_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_ExperimentalPower_C",
+          "name": "Experimental Power Generation",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Sulfur",
+              "class": "Desc_Sulfur_C",
+              "count": 25
+            },
+            {
+              "item": "Modular Frame",
+              "class": "Desc_ModularFrame_C",
+              "count": 50
+            },
+            {
+              "item": "Rotor",
+              "class": "Desc_Rotor_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_5_C",
+          "name": "Expanded Toolbelt",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Black Powder",
+              "class": "Desc_Gunpowder_C",
+              "count": 100
+            },
+            {
+              "item": "Encased Industrial Beam",
+              "class": "Desc_SteelPlateReinforced_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_IonizedFuel_C",
+          "name": "Ionized Fuel",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Hard Drive",
+              "class": "Desc_HardDrive_C",
+              "count": 1
+            },
+            {
+              "item": "Power Shard",
+              "class": "Desc_CrystalShard_C",
+              "count": 100
+            },
+            {
+              "item": "Packaged Rocket Fuel",
+              "class": "Desc_PackagedRocketFuel_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_5_2_C",
+          "name": "Turbo Rifle Ammo",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Rifle Ammo",
+              "class": "Desc_CartridgeStandard_C",
+              "count": 1000
+            },
+            {
+              "item": "Packaged Turbofuel",
+              "class": "Desc_TurboFuel_C",
+              "count": 50
+            },
+            {
+              "item": "Aluminum Casing",
+              "class": "Desc_AluminumCasing_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_TurboFuel_C",
+          "name": "Turbofuel",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Hard Drive",
+              "class": "Desc_HardDrive_C",
+              "count": 1
+            },
+            {
+              "item": "Compacted Coal",
+              "class": "Desc_CompactedCoal_C",
+              "count": 15
+            },
+            {
+              "item": "Packaged Fuel",
+              "class": "Desc_Fuel_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_5_1_C",
+          "name": "Nuclear Deterrent Development",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Nobelisk",
+              "class": "Desc_NobeliskExplosive_C",
+              "count": 500
+            },
+            {
+              "item": "Encased Uranium Cell",
+              "class": "Desc_UraniumCell_C",
+              "count": 10
+            },
+            {
+              "item": "AI Limiter",
+              "class": "Desc_CircuitBoardHighSpeed_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_Sulfur_6_C",
+          "name": "Inflated Pocket Dimension",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Smokeless Powder",
+              "class": "Desc_GunpowderMK2_C",
+              "count": 50
+            },
+            {
+              "item": "Computer",
+              "class": "Desc_Computer_C",
+              "count": 50
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "class": "BPD_ResearchTree_XMas_C",
+      "name": "FICSMAS Holiday Event",
+      "preUnlockName": "FICSMAS Holiday Event",
+      "status": "Locked",
+      "isUnlocked": false,
+      "isEventTree": true,
+      "isFullyResearched": false,
+      "nodeCount": 13,
+      "nodes": [
+        {
+          "schematicClass": "Research_XMas_2_C",
+          "name": "Giant FICSMAS Tree: Upgrade\u00a01",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Data Cartridge Day 4",
+              "class": "Desc_XmasDataCartridge2_C",
+              "count": 1
+            },
+            {
+              "item": "Candy Cane",
+              "class": "Desc_CandyCane_C",
+              "count": 20
+            },
+            {
+              "item": "FICSMAS Bow",
+              "class": "Desc_XmasBow_C",
+              "count": 30
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_3_C",
+          "name": "Giant FICSMAS Tree: Upgrade\u00a02",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Data Cartridge Day 8",
+              "class": "Desc_XmasDataCartridge3_C",
+              "count": 1
+            },
+            {
+              "item": "Red FICSMAS Ornament",
+              "class": "Desc_XmasBall1_C",
+              "count": 200
+            },
+            {
+              "item": "Blue FICSMAS Ornament",
+              "class": "Desc_XmasBall2_C",
+              "count": 200
+            },
+            {
+              "item": "FICSMAS Gift",
+              "class": "Desc_Gift_C",
+              "count": 100
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_1-2_C",
+          "name": "Candy Cane Decor",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Candy Cane",
+              "class": "Desc_CandyCane_C",
+              "count": 10
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_4-2_C",
+          "name": "Snowfight!",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Actual Snow",
+              "class": "Desc_Snow_C",
+              "count": 500
+            },
+            {
+              "item": "Candy Cane",
+              "class": "Desc_CandyCane_C",
+              "count": 500
+            },
+            {
+              "item": "FICSMAS Bow",
+              "class": "Desc_XmasBow_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_4-1_C",
+          "name": "FICSMAS Decoration",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Wreath",
+              "class": "Desc_XmasWreath_C",
+              "count": 100
+            },
+            {
+              "item": "FICSMAS Ornament Bundle",
+              "class": "Desc_XmasBallCluster_C",
+              "count": 200
+            },
+            {
+              "item": "FICSMAS Bow",
+              "class": "Desc_XmasBow_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_1_C",
+          "name": "FICSMAS Tree Base",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Data Cartridge Day 1",
+              "class": "Desc_XmasDataCartridge1_C",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_1-1_C",
+          "name": "Candy Cane Basher",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Tree Branch",
+              "class": "Desc_XmasBranch_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_4_C",
+          "name": "Giant FICSMAS Tree: Upgrade\u00a03",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Data Cartridge Day 14",
+              "class": "Desc_XmasDataCartridge4_C",
+              "count": 1
+            },
+            {
+              "item": "FICSMAS Tree Branch",
+              "class": "Desc_XmasBranch_C",
+              "count": 200
+            },
+            {
+              "item": "FICSMAS Ornament Bundle",
+              "class": "Desc_XmasBallCluster_C",
+              "count": 400
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_5_C",
+          "name": "Giant FICSMAS Tree: Upgrade\u00a04",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Wonder Star",
+              "class": "Desc_XmasStar_C",
+              "count": 500
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_2-2_C",
+          "name": "FICSMAS Gift Tree",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Red FICSMAS Ornament",
+              "class": "Desc_XmasBall1_C",
+              "count": 50
+            },
+            {
+              "item": "Blue FICSMAS Ornament",
+              "class": "Desc_XmasBall2_C",
+              "count": 50
+            },
+            {
+              "item": "FICSMAS Tree Branch",
+              "class": "Desc_XmasBranch_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_3-2_C",
+          "name": "It's Snowing!",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "FICSMAS Actual Snow",
+              "class": "Desc_Snow_C",
+              "count": 100
+            },
+            {
+              "item": "Copper FICSMAS Ornament",
+              "class": "Desc_XmasBall3_C",
+              "count": 200
+            },
+            {
+              "item": "Iron FICSMAS Ornament",
+              "class": "Desc_XmasBall4_C",
+              "count": 200
+            },
+            {
+              "item": "Candy Cane",
+              "class": "Desc_CandyCane_C",
+              "count": 200
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_2-1_C",
+          "name": "A Friend",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Candy Cane",
+              "class": "Desc_CandyCane_C",
+              "count": 50
+            },
+            {
+              "item": "FICSMAS Bow",
+              "class": "Desc_XmasBow_C",
+              "count": 50
+            }
+          ]
+        },
+        {
+          "schematicClass": "Research_XMas_3-1_C",
+          "name": "FICSMAS Lights",
+          "state": "locked",
+          "purchased": false,
+          "timeToComplete": 3,
+          "canInitiate": true,
+          "isResearching": false,
+          "isComplete": false,
+          "timeLeft": -1,
+          "canAfford": false,
+          "cost": [
+            {
+              "item": "Red FICSMAS Ornament",
+              "class": "Desc_XmasBall1_C",
+              "count": 100
+            },
+            {
+              "item": "Blue FICSMAS Ornament",
+              "class": "Desc_XmasBall2_C",
+              "count": 100
+            },
+            {
+              "item": "Copper FICSMAS Ornament",
+              "class": "Desc_XmasBall3_C",
+              "count": 50
+            },
+            {
+              "item": "Iron FICSMAS Ornament",
+              "class": "Desc_XmasBall4_C",
+              "count": 50
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "milestones": 42,
+    "tutorials": 6,
+    "alternates": 109,
+    "resourceSink": 173,
+    "mamTrees": 10,
+    "totalRecipes": 1002
+  }
+}

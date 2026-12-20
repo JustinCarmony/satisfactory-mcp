@@ -1,0 +1,211 @@
+# Satisfactory 1.2 Full-Playthrough Capability Dependency Graph
+# Status values: missing | implemented | passing | failing
+# Game costs (HUB milestones, Space Elevator phases, MAM trees) are read live from the game, never hardcoded.
+
+nodes:
+  - id: session_new_game
+    wave: 1
+    proves: Create a fresh isolated game session via new_game, save baseline checkpoint harness_fresh_start, and verify clean reload.
+    prerequisites: []
+    tools: [new_game, get_game_info, get_player_state, save_game, list_saves, load_game, get_progression, get_buildables_summary, capture_view]
+    scenario: scenario_session_new_game
+    status: passing
+    evidence: "harness/evidence/session_new_game.jpg | reloaded_baseline; phase=0; buildables=0; baseline=harness_fresh_start"
+
+  - id: world_sensing
+    wave: 1
+    proves: Sense game info, player position, terrain height, resource nodes, top_down and perspective captures, and viewport screenshot.
+    prerequisites: [session_new_game]
+    tools: [get_game_info, get_player_state, get_ground_z, get_resource_nodes, capture_view, screenshot]
+    scenario: scenario_world_sensing
+    status: passing
+    evidence: "harness/evidence/world_sensing.jpg, harness/evidence/world_sensing_perspective.jpg, harness/evidence/world_sensing_screen.jpg | pos=(-726.3,2410.8,-22.7) gz=-21.7 nodes=640 nearestIron=(-541.0,2294.2)"
+
+  - id: foundations_and_dismantle
+    wave: 1
+    proves: Build foundations snapped to grid and flat_z, verify lightweight instance tracking, and remove/dismantle cleanly.
+    prerequisites: [world_sensing]
+    tools: [build, lightweight_list, lightweight_remove, dismantle, find_buildables, capture_view]
+    scenario: scenario_foundations_and_dismantle
+    status: passing
+    evidence: "harness/evidence/foundations_and_dismantle.jpg | lw_built=2 lw_removed=2 actor_dismantled=Build_StorageContainerMk1_C"
+
+  - id: hub_milestone_real
+    wave: 1
+    proves: Build The HUB, inspect HUB milestones from live game data, select a milestone, pay exact cost from player inventory, launch freighter, and verify unlock + inventory deduction.
+    prerequisites: [foundations_and_dismantle]
+    tools: [build, get_progression, list_schematics, select_milestone, give_item, get_player_inventory, submit_milestone, capture_view]
+    scenario: scenario_hub_milestone_real
+    status: passing
+    evidence: "harness/evidence/hub_milestone_real.jpg | HUB built; milestone=Base Building (Schematic_1-1_C) paid=3 items deducted & purchased=True"
+
+  - id: basic_power_and_automation
+    wave: 1
+    proves: Automate Miner Mk.1 -> Smelter -> Constructor -> Storage Container powered by Biomass Burner + Power Poles + Wires + Belts; assert power consumption and Iron Plates produced in storage.
+    prerequisites: [hub_milestone_real]
+    tools: [get_resource_nodes, build, build_belt, wire, set_recipe, give_item, power_check, get_machine_status, list_storages, capture_view]
+    scenario: scenario_basic_power_and_automation
+    status: passing
+    evidence: "harness/evidence/basic_power_and_automation.jpg | consumption=13.0 MW; Iron Plates in storage=2"
+
+  - id: mam_research_real
+    wave: 1
+    proves: Build MAM, read live MAM trees/nodes, start a real short MAM research paying from player inventory, wait for timer, claim result, and verify schematic purchased + inventory deducted.
+    prerequisites: [hub_milestone_real]
+    tools: [build, get_mam_status, unlock_mam_tree, give_item, get_player_inventory, start_mam_research, claim_mam_research, capture_view]
+    scenario: scenario_mam_research_real
+    status: passing
+    evidence: "harness/evidence/mam_research_real.jpg | tree=Alien Megafauna node=Inflated Pocket Dimension (Research_AOrgans_3_C) cost_deducted & claimed=True"
+
+  - id: space_elevator_phase1_real
+    wave: 1
+    proves: Build Space Elevator, read live Phase 1 cost, belt exact parts from Storage Container into elevator input port, wait until ready, launch phase, and verify game phase advances (Phase 1 -> Phase 2).
+    prerequisites: [hub_milestone_real]
+    tools: [build, build_belt, give_item, get_space_elevator, submit_space_elevator, get_progression, capture_view]
+    scenario: scenario_space_elevator_phase1_real
+    status: passing
+    evidence: "harness/evidence/space_elevator_phase1_real.jpg | belted=50 items; Phase 1 launched; Phase 2 is the next target"
+
+  - id: machine_inventory_and_recipe
+    wave: 2
+    proves: Read and transfer items in/out of machine input and output inventories; select exact recipe (including alternates/multi-recipe products); read productivity, power state, and clock speed.
+    prerequisites: [basic_power_and_automation]
+    tools: [get_machine_status, set_recipe]
+    scenario: scenario_machine_inventory_and_recipe
+    status: missing
+    evidence: ""
+
+  - id: overclock_and_somersloop
+    wave: 2
+    proves: Insert Power Shards and Somersloops, set clock speed and standby state, and verify productivity and power scaling.
+    prerequisites: [machine_inventory_and_recipe]
+    tools: []
+    scenario: scenario_overclock_and_somersloop
+    status: missing
+    evidence: ""
+
+  - id: pipes_and_water_coal_power
+    wave: 2
+    proves: Place Water Extractor on water, lay Pipeline + Junction + Pump + Fluid Buffer to Coal Generator, belt Coal, and assert fluid flow, head lift, and MW generation.
+    prerequisites: [space_elevator_phase1_real, machine_inventory_and_recipe]
+    tools: [build, build_belt, wire, power_check]
+    scenario: scenario_pipes_and_water_coal_power
+    status: missing
+    evidence: ""
+
+  - id: oil_refinery_packager_fuel_power
+    wave: 2
+    proves: Place Oil Extractor, pipe Crude Oil to Refinery (Plastic/Rubber + Heavy Oil Residue -> Fuel), run Packager, and power Fuel-Powered Generator.
+    prerequisites: [pipes_and_water_coal_power]
+    tools: [build, wire, power_check]
+    scenario: scenario_oil_refinery_packager_fuel_power
+    status: missing
+    evidence: ""
+
+  - id: awesome_sink_and_shop
+    wave: 2
+    proves: Build AWESOME Sink, belt items in, verify points and coupon generation, print coupon, and purchase an AWESOME Shop schematic.
+    prerequisites: [hub_milestone_real]
+    tools: [build, build_belt]
+    scenario: scenario_awesome_sink_and_shop
+    status: missing
+    evidence: ""
+
+  - id: dimensional_depot
+    wave: 2
+    proves: Unlock Alien Tech, build Dimensional Depot Uploader, belt items in, verify central storage increases and withdraw back to player inventory.
+    prerequisites: [mam_research_real, basic_power_and_automation]
+    tools: [build, build_belt]
+    scenario: scenario_dimensional_depot
+    status: missing
+    evidence: ""
+
+  - id: resource_well_and_blender
+    wave: 2
+    proves: Place Resource Well Pressurizer + Extractors (Nitrogen Gas), pipe gas + liquid + solids into Blender, and verify output produced.
+    prerequisites: [oil_refinery_packager_fuel_power]
+    tools: [build, wire]
+    scenario: scenario_resource_well_and_blender
+    status: missing
+    evidence: ""
+
+  - id: drop_pods_and_hard_drives
+    wave: 3
+    proves: Discover and open a drop pod, research Hard Drive in MAM, inspect choices, reroll and claim an alternate recipe, and verify it is selectable on a manufacturer.
+    prerequisites: [mam_research_real, machine_inventory_and_recipe]
+    tools: [get_mam_status, start_mam_research, claim_mam_research]
+    scenario: scenario_drop_pods_and_hard_drives
+    status: missing
+    evidence: ""
+
+  - id: all_mam_trees
+    wave: 3
+    proves: Verify every non-event MAM research tree in the live game is readable and completable end to end.
+    prerequisites: [drop_pods_and_hard_drives]
+    tools: [get_mam_status, start_mam_research, claim_mam_research, unlock_mam_tree]
+    scenario: scenario_all_mam_trees
+    status: missing
+    evidence: ""
+
+  - id: wheeled_vehicles_e2e
+    wave: 3
+    proves: Build Truck Stations (load/unload) and Tractor/Truck, configure fuel and autopilot route, and verify cargo transfer.
+    prerequisites: [space_elevator_phase1_real]
+    tools: [build]
+    scenario: scenario_wheeled_vehicles_e2e
+    status: missing
+    evidence: ""
+
+  - id: trains_e2e
+    wave: 3
+    proves: Build Railroad Track loop/line, Train Stations, Freight Platforms (solid + fluid), Locomotive + Freight Cars, configure timetable and self-driving, and verify cargo transfer.
+    prerequisites: [oil_refinery_packager_fuel_power]
+    tools: [list_trains, set_train_timetable, set_train_self_driving]
+    scenario: scenario_trains_e2e
+    status: missing
+    evidence: ""
+
+  - id: drones_e2e
+    wave: 3
+    proves: Build 2 Drone Ports, pair destination, supply fuel and cargo, and verify drone launches and delivers items.
+    prerequisites: [resource_well_and_blender]
+    tools: [build]
+    scenario: scenario_drones_e2e
+    status: missing
+    evidence: ""
+
+  - id: nuclear_power
+    wave: 3
+    proves: Build Nuclear Power Plant, belt Uranium Fuel Rods + pipe Water, verify 2500 MW output and Uranium Waste handling.
+    prerequisites: [resource_well_and_blender]
+    tools: [build, power_check]
+    scenario: scenario_nuclear_power
+    status: missing
+    evidence: ""
+
+  - id: tier9_quantum_and_portals
+    wave: 3
+    proves: Unlock Tier 9 milestones, run Particle Accelerator, Converter, Quantum Encoder, Alien Power Augmenter, and link Main Portal <-> Satellite Portal.
+    prerequisites: [nuclear_power, drones_e2e]
+    tools: [unlock_schematic, build, set_recipe]
+    scenario: scenario_tier9_quantum_and_portals
+    status: missing
+    evidence: ""
+
+  - id: all_hub_tiers_0_to_9
+    wave: 3
+    proves: Verify every HUB tier 0-9 schematic (derived dynamically from game data) is unlockable and completable.
+    prerequisites: [tier9_quantum_and_portals, hub_milestone_real]
+    tools: [list_schematics, select_milestone, submit_milestone, unlock_schematic]
+    scenario: scenario_all_hub_tiers_0_to_9
+    status: missing
+    evidence: ""
+
+  - id: space_elevator_phases_1_to_5_and_victory
+    wave: 3
+    proves: Complete Space Elevator Phases 1-5 using live game costs and trigger the final Project Assembly launch, asserting isGameCompleted == true.
+    prerequisites: [all_hub_tiers_0_to_9, space_elevator_phase1_real]
+    tools: [get_space_elevator, submit_space_elevator, get_progression]
+    scenario: scenario_space_elevator_phases_1_to_5_and_victory
+    status: missing
+    evidence: ""

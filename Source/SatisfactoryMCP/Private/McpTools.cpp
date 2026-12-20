@@ -1,4 +1,5 @@
 #include "McpTools.h"
+#include "McpToolsInternal.h"
 
 #include "Async/Async.h"
 #include "HAL/PlatformProcess.h"
@@ -26,6 +27,7 @@
 #include "Resources/FGBuildDescriptor.h"
 #include "Resources/FGResourceDescriptor.h"
 #include "Resources/FGResourceNode.h"
+#include "Resources/FGResourceDeposit.h"
 #include "FGBuildableSubsystem.h" // FNetConstructionID lives here
 #include "FGLightweightBuildableSubsystem.h"
 #include "FGGamePhaseManager.h"
@@ -90,6 +92,18 @@ namespace
 			}
 		}
 		return nullptr;
+	}
+
+	FString SaveSessionName(const AGameModeBase* GameMode)
+	{
+		if (GameMode)
+		{
+			if (const FStrProperty* Property = FindFProperty<FStrProperty>(GameMode->GetClass(), TEXT("mSaveSessionName")))
+			{
+				return Property->GetPropertyValue_InContainer(GameMode);
+			}
+		}
+		return FString();
 	}
 
 	// Runs Fn on the game thread and blocks until it has finished.
@@ -627,6 +641,7 @@ namespace
 				const int32 Purity = (int32)(*It)->GetResourcePurity();
 				TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
 				J->SetStringField(TEXT("resource"), ItemName((*It)->GetResourceClass()));
+				J->SetBoolField(TEXT("isDeposit"), It->IsA<AFGResourceDeposit>());
 				J->SetStringField(TEXT("purity"), Purity >= 0 && Purity < 3 ? PurityNames[Purity] : TEXT("Unknown"));
 				const FVector Loc = (*It)->GetActorLocation();
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
@@ -1086,7 +1101,7 @@ namespace
 
 	// Validate + construct + reconcile build cost against the player inventory.
 	// Destroys the hologram on every path. Returns a JSON result string.
-	FString FinishHoloBuild(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun = false)
+	FString FinishHoloBuild(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun = false, bool bAllowSnappedNodePlacement = false)
 	{
 		if (!H) return FString::Printf(TEXT("{\"error\":\"%s: hologram spawn failed\"}"), *Label);
 
@@ -1122,6 +1137,12 @@ namespace
 		}
 
 		H->ValidatePlacementAndCost(Inv);
+		const auto CanIgnoreDisqualifier = [bAllowSnappedNodePlacement](TSubclassOf<UFGConstructDisqualifier> D)
+		{
+			return D && (LowerUnicode(D->GetName()).Contains(TEXT("initializing"))
+				|| UFGConstructDisqualifier::GetIsSoftDisqualifier(D)
+				|| (bAllowSnappedNodePlacement && D->GetFName() == FName(TEXT("FGCDInvalidPlacement"))));
+		};
 		if (bDryRun)
 		{
 			const FString Dq = HoloDisqualifierText(H);
@@ -1134,7 +1155,7 @@ namespace
 				bValid = DqDry.Num() > 0;
 				for (TSubclassOf<UFGConstructDisqualifier> D : DqDry)
 				{
-					if (!D || !(LowerUnicode(D->GetName()).Contains(TEXT("initializing")) || UFGConstructDisqualifier::GetIsSoftDisqualifier(D)))
+					if (!CanIgnoreDisqualifier(D))
 					{
 						bValid = false;
 						break;
@@ -1150,14 +1171,14 @@ namespace
 		{
 			// FGCDInitializing is UI noise: Construct() succeeds without it cleared
 			// (verified live). Soft disqualifiers (yellow clearance warnings) are
-			// buildable in vanilla too. Only when EVERY remaining reason is init/soft
-			// do we reset the list and construct; genuine hard rejections still fail.
+			// buildable in vanilla too. The explicit synthetic-node option also
+			// allows the placement warning for an extractor that snapped successfully.
 			TArray<TSubclassOf<UFGConstructDisqualifier>> DqSoft;
 			H->GetConstructDisqualifiers(DqSoft);
 			bool bOnlyInit = DqSoft.Num() > 0;
 			for (TSubclassOf<UFGConstructDisqualifier> D : DqSoft)
 			{
-				if (!D || !(LowerUnicode(D->GetName()).Contains(TEXT("initializing")) || UFGConstructDisqualifier::GetIsSoftDisqualifier(D)))
+				if (!CanIgnoreDisqualifier(D))
 				{
 					bOnlyInit = false;
 					break;
@@ -1312,6 +1333,8 @@ namespace
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
 		bool DryRun = false;
 		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
+		bool bAllowSyntheticNodePlacement = false;
+		Args->TryGetBoolField(TEXT("allow_synthetic_node_placement"), bAllowSyntheticNodePlacement);
 		// grid: snap x,y to world-grid cell centers (cell size g, centers at k*g + g/2,
 		// which is exactly how the game's 8m foundation grid sits around world origin).
 		double Grid = 0;
@@ -1329,7 +1352,7 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, DryRun, &Result]()
+		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Result]()
 		{
 			TSubclassOf<UFGRecipe> Recipe = nullptr;
 			FString ProductName;
@@ -1352,6 +1375,10 @@ namespace
 				Result = FString::Printf(TEXT("{\"error\":\"recipe %s has no hologram or spawn failed\"}"), *Recipe->GetName());
 				return;
 			}
+			if (!H->HasActorBegunPlay())
+			{
+				H->DispatchBeginPlay();
+			}
 
 			// Extractor holograms must snap onto a real resource-node actor: the vanilla
 			// build gun hits the node's collider; a plain ground trace fails NeedsResourceNode.
@@ -1363,7 +1390,7 @@ namespace
 				{
 					AFGResourceNodeBase* N = *It;
 					if (!N || !IsValid(N) || N->IsValidLowLevelFast(true) == false) continue;
-					if (!N || !IsValid(N)) continue;
+				if (N->GetWorld() != World || N->IsA<AFGResourceDeposit>()) continue;
 					const double D = FVector::DistSquared(N->GetActorLocation(), Target);
 					if (D < BestD) { BestD = D; BestNode = N; }
 				}
@@ -1372,14 +1399,19 @@ namespace
 					FVector NodeLoc = BestNode->GetActorLocation();
 					FHitResult NodeHit;
 					bool bRealNodeHit = false;
-					// Real trace onto the deposit mesh (like the player's aim ray).
+				// Trace the selected node's components directly. Deposits and foliage
+				// can occlude the node in a world trace even when it can host a miner.
 					const FVector NUp = NodeLoc + FVector(0, 0, 2000.0);
 					const FVector NDn = NodeLoc - FVector(0, 0, 3000.0);
 					FCollisionQueryParams NP(FName(TEXT("McpNodeTrace")));
-					for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
-					{
-						if (World->LineTraceSingleByChannel(NodeHit, NUp, NDn, Ch, NP) && NodeHit.GetActor() == BestNode)
+				TArray<UPrimitiveComponent*> Components;
+				BestNode->GetComponents<UPrimitiveComponent>(Components);
+				for (UPrimitiveComponent* Component : Components)
+				{
+					FHitResult Candidate;
+					if (Component && Component->LineTraceComponent(Candidate, NUp, NDn, NP) && H->IsValidHitResult(Candidate))
 						{
+						NodeHit = Candidate;
 							bRealNodeHit = true;
 							break;
 						}
@@ -1388,11 +1420,13 @@ namespace
 					{
 						NodeLoc.Z += 150.0;
 						NodeHit = MakePointHit(NodeLoc, BestNode, FVector::UpVector);
-						TArray<UActorComponent*> Comps;
-						BestNode->GetComponents(Comps);
-						for (UActorComponent* C : Comps)
+					NodeHit.TraceStart = NUp;
+					NodeHit.TraceEnd = NDn;
+					for (UPrimitiveComponent* Component : Components)
 						{
-							if (UPrimitiveComponent* P = Cast<UPrimitiveComponent>(C)) { NodeHit.Component = P; break; }
+						if (!Component) continue;
+						NodeHit.Component = Component;
+						if (H->IsValidHitResult(NodeHit)) break;
 						}
 					}
 					H->PreHologramPlacement(NodeHit, false);
@@ -1401,10 +1435,13 @@ namespace
 					H->UpdateHologramPlacement(NodeHit);
 					H->UpdateHologramPlacement(NodeHit);
 					const FVector HL = H->GetActorLocation();
-					Result = FinishHoloBuild(H, World, TEXT("build"), bDry);
-					if (Result.StartsWith(TEXT("{\"built\"")))
+				const bool bUseSyntheticSnap = bAllowSyntheticNodePlacement && bSnap && !bRealNodeHit;
+				Result = FinishHoloBuild(H, World, TEXT("build"), bDry, bUseSyntheticSnap);
+				if (Result.StartsWith(TEXT("{\"built\"")) || Result.StartsWith(TEXT("{\"dryRun\"")))
 					{
-						Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\",\"nodeSnap\":true}"), *ProductName);
+					Result = Result.Left(Result.Len() - 1) + FString::Printf(
+						TEXT(",\"product\":\"%s\",\"nodeSnap\":%s,\"syntheticNodeHit\":%s}"),
+						*ProductName, bSnap ? TEXT("true") : TEXT("false"), bRealNodeHit ? TEXT("false") : TEXT("true"));
 					}
 					else if (Result.StartsWith(TEXT("{\"error\"")))
 					{
@@ -2049,6 +2086,8 @@ namespace
 		}
 		double Radius = 50.0;
 		Args->TryGetNumberField(TEXT("radius_m"), Radius);
+		bool bIncludeInventory = false;
+		Args->TryGetBoolField(TEXT("include_inventory"), bIncludeInventory);
 		FString ClassFilter;
 		Args->TryGetStringField(TEXT("class"), ClassFilter);
 		int32 Limit = 15;
@@ -2061,7 +2100,7 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, NX, NY, NZ, Radius, &ClassFilter, Limit, &Result]()
+		RunOnGameThread([&World, NX, NY, NZ, Radius, &ClassFilter, Limit, bIncludeInventory, &Result]()
 		{
 			const FVector Center(NX * 100.0, NY * 100.0, NZ * 100.0);
 			const FString F = LowerUnicode(ClassFilter);
@@ -2084,6 +2123,34 @@ namespace
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
 				J->SetNumberField(TEXT("y"), Loc.Y / 100.0);
 				J->SetNumberField(TEXT("z"), Loc.Z / 100.0);
+
+				J->SetBoolField(TEXT("hasPower"), McpInternal::ReflectBoolField(M, TEXT("mHasPower")));
+				J->SetBoolField(TEXT("isProducing"), McpInternal::ReflectBoolField(M, TEXT("mIsProducing")));
+				J->SetBoolField(TEXT("isPaused"), McpInternal::ReflectBoolField(M, TEXT("mIsProductionPaused")));
+				float Progress = 0.f;
+				if (UFunction* Function = M->FindFunction(TEXT("GetProductionProgress")))
+				{
+					M->ProcessEvent(Function, &Progress);
+				}
+				J->SetNumberField(TEXT("productionProgress"), Progress);
+				if (const AActor* Resource = Cast<AActor>(ReflectObjectField(M, TEXT("mExtractableResource"))))
+				{
+					J->SetStringField(TEXT("resourceNodeClass"), Resource->GetClass()->GetName());
+				}
+				if (bIncludeInventory)
+				{
+					const auto AddInventory = [&J, M](const TCHAR* Field, const TCHAR* Key)
+					{
+						if (UFGInventoryComponent* Inventory = Cast<UFGInventoryComponent>(ReflectObjectField(M, Field)))
+						{
+							TArray<FInventoryStack> Stacks;
+							Inventory->GetInventoryStacks(Stacks, false);
+							J->SetArrayField(Key, StacksToJson(Stacks));
+						}
+					};
+					AddInventory(TEXT("mInputInventory"), TEXT("inputInventory"));
+					AddInventory(TEXT("mOutputInventory"), TEXT("outputInventory"));
+				}
 
 				if (AFGBuildableManufacturer* Manu = Cast<AFGBuildableManufacturer>(M))
 				{
@@ -3209,13 +3276,7 @@ FMcpToolResult ToolSaveGame(const TSharedPtr<FJsonObject>& Args)
 	RunOnGameThread([&]()
 	{
 		// Session name via reflection (inline getters read stale offsets across game versions).
-		if (AGameModeBase* GM = World->GetAuthGameMode())
-		{
-			if (FStrProperty* P = FindFProperty<FStrProperty>(GM->GetClass(), TEXT("mSaveSessionName")))
-			{
-				SessionName = P->GetPropertyValue_InContainer(GM);
-			}
-		}
+		SessionName = SaveSessionName(World->GetAuthGameMode());
 		UFGSaveSession* SS = UFGSaveSession::Get(World);
 		if (!SS) { Err = TEXT("save session unavailable (not the host?)"); return; }
 		FileName = Name.IsEmpty() ? (SessionName.IsEmpty() ? FString(TEXT("MCP_Save")) : SessionName + TEXT("_mcp")) : Name;
@@ -3272,8 +3333,8 @@ FMcpToolResult ToolListSaves(const TSharedPtr<FJsonObject>& Args)
 		{
 			if (!Session.IsEmpty() && !H.SessionName.Contains(Session)) continue;
 			if (Items.Num() >= Limit) break;
-			Items.Add(FString::Printf(TEXT("{\"saveName\":\"%s\",\"sessionName\":\"%s\",\"savedAt\":\"%s\",\"playHours\":%.2f}"),
-				*McpJsonEscape(H.SaveName), *McpJsonEscape(H.SessionName), *H.SaveDateTime.ToIso8601(), H.PlayDurationSeconds / 3600.0));
+			Items.Add(FString::Printf(TEXT("{\"saveName\":\"%s\",\"sessionName\":\"%s\",\"mapName\":\"%s\",\"savedAt\":\"%s\",\"playHours\":%.2f}"),
+				*McpJsonEscape(H.SaveName), *McpJsonEscape(H.SessionName), *McpJsonEscape(H.MapName), *H.SaveDateTime.ToIso8601(), H.PlayDurationSeconds / 3600.0));
 		}
 		Result = FString::Printf(TEXT("{\"total\":%d,\"saves\":[%s]}"), Saves.Num(), *FString::Join(Items, TEXT(",")));
 	});
@@ -3305,6 +3366,11 @@ FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 		if (!Name.IsEmpty())
 		{
 			bFound = Sys->LoadSaveGameHeaderSync(Name, Header);
+			if (bFound && !Session.IsEmpty() && Header.SessionName != Session)
+			{
+				Result = TEXT("{\"error\":\"named save belongs to a different session\"}");
+				return;
+			}
 		}
 		else
 		{
@@ -3368,13 +3434,13 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonA2 = LR"json(
 	{"name":"set_phase","description":"Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]}},
 	{"name":"give_item","description":"Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]}},
-	{"name":"build","description":"Build through the game's hologram pipeline exactly like a player: recipe match -> hologram placement/snapping/ground adjust -> game validates (clearance, floor, materials) -> Construct. Consumes cost from player inventory. Args: query (product display name or class substring, e.g. 'Smelter', 'Foundation'), x,y,z (meters), yaw (deg), grid (number: snap x,y to world-grid cell centers, use 8 for foundations), flat_z (number meters: force the whole piece onto one absolute Z plane, level floors over uneven terrain), dry_run (bool: run full placement+validation, report valid/reasons WITHOUT constructing).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}},
+	{"name":"build","description":"Build through the game's hologram pipeline and pay from player inventory. query is a product display name or class substring. x,y,z,grid and flat_z use meters and yaw uses degrees. dry_run returns placement validation. allow_synthetic_node_placement opts into placing an extractor after a successful resource-node snap when its synthetic hit only fails the generic placement check.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"}},"required":["query","x","y","z"]}},
 	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to OUTPUT connector near from_* and INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)).","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"build_many","description":"Batch build in one call: items[] where each item has the same fields as build (query,x,y,z,yaw,grid,flat_z,dry_run). Runs sequentially through the same hologram pipeline; returns per-item results plus built/failed counts.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}}},"required":["items"]}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
 	{"name":"wire","description":"Run a power line like a player: wire hologram snaps between the power connector near x1,y1,z1 and the one near x2,y2,z2 (machine<->pole or pole<->pole), then verifies both ends share one power circuit. Args: x1,y1,z1,x2,y2,z2 (meters), r1,r2 search radius m.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"}},"required":["x1","y1","z1","x2","y2","z2"]}},
-	{"name":"get_machine_status","description":"Factories near point: class, location, current recipe products, connections (in/out, connected, item on output). Args: near_x,near_y,near_z,radius_m (default 50), class substring filter, limit (default 15).","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
+	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"power_check","description":"Power diagnostics near point: generators (canStart, capacity MW) and consumers actual vs target consumption MW (0 actual = unpowered or idle). Args: near_x,near_y,radius_m.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number"}},"required":["near_x","near_y"]}},
 	{"name":"dismantle","description":"Dismantle nearest buildable to x,y,z within radius_m (optional name substring filter). Args: x,y,z,radius_m,name,apply (default true; false = preview target only),force (hard-destroy if the game event leaves the actor alive).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"}},"required":["x","y","z"]}}
 ])json";
@@ -3389,11 +3455,25 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"quit_game","description":"Exit the game cleanly. Args: save_first (bool; saves via save_game first and aborts the quit if saving fails), name (save name when save_first).","inputSchema":{"type":"object","properties":{"save_first":{"type":"boolean"},"name":{"type":"string"}}}},
 	{"name":"set_train_self_driving","description":"Enable or disable self-driving for a specific train by name. Args: train_name (string), enabled (bool, default true).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["train_name"]}}
 )json";
+	static const TCHAR* ToolsJsonProgression = LR"json(
+	,{"name":"new_game","description":"Create a new game session and travel into it (works from the main menu or in-game). Args: session_name (required), starting_location (default 'Grass Fields'; e.g. 'Grass Fields', 'Rocky Desert', 'Northern Forest', 'Dune Desert'), skip_onboarding (bool, default true), map_asset (optional full soft object path). Poll get_game_info until inMainMenu=false and hasPawn=true.","inputSchema":{"type":"object","properties":{"session_name":{"type":"string"},"starting_location":{"type":"string"},"skip_onboarding":{"type":"boolean"},"map_asset":{"type":"string"}},"required":["session_name"]}},
+	{"name":"get_progression","description":"Snapshot of progression: game phase, active/remaining phase costs, HUB status & active milestone, Space Elevator status & input inventory, and MAM status.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"list_schematics","description":"List game schematics (HUB milestones, tutorials, MAM, alternates, AWESOME Shop, etc.). Args: type ('all'|'milestone'|'tutorial'|'mam'|'alternate'|'resource_sink'|'hard_drive'|'story'|'customization'|'custom'|'cheat'|'prototype'), tier (int), state ('available'|'purchased'|'locked'|'hidden'), query (substring), include_unlocks (bool), limit (default 100, max 1000).","inputSchema":{"type":"object","properties":{"type":{"type":"string"},"tier":{"type":"integer"},"state":{"type":"string"},"query":{"type":"string"},"include_unlocks":{"type":"boolean"},"limit":{"type":"integer"}}}},
+	{"name":"select_milestone","description":"Select a HUB milestone/tutorial schematic as the active schematic. Args: schematic (class name, display name, or substring).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"}},"required":["schematic"]}},
+	{"name":"submit_milestone","description":"Pay off and optionally launch the HUB freighter for a milestone (defaults to the active schematic). Args: schematic (optional), from_player_inventory (bool, default true; false cheats the cost directly), launch (bool, default true).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"}}}},
+	{"name":"unlock_schematic","description":"Cheat/fast-forward unlock a schematic or all HUB schematics up to a tier. Args: schematic (class/display/substring) and/or tier (int, inclusive).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tier":{"type":"integer"}}}},
+	{"name":"get_space_elevator","description":"Read Space Elevator actor state, input ports, input inventory, readiness, upgrade timer, and target phase remaining costs.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"submit_space_elevator","description":"Pay remaining phase costs and optionally launch. Set pay_remaining=false to launch using only previously delivered parts. With pay_remaining=true (default), from_player_inventory chooses inventory payment (default) or free payment. launch defaults to true and complete_final defaults to false.","inputSchema":{"type":"object","properties":{"pay_remaining":{"type":"boolean"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"complete_final":{"type":"boolean"}}}},
+	{"name":"get_mam_status","description":"Read MAM activation, all research trees and their nodes (costs, state, afford/initiate flags), completed research, and unclaimed hard drives. Args: tree (optional substring), include_nodes (bool, default true).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"include_nodes":{"type":"boolean"}}}},
+	{"name":"start_mam_research","description":"Start a MAM research node (or hard drive research) using items from player inventory. Args: schematic (required: class/display/substring), tree (optional tree filter).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tree":{"type":"string"}},"required":["schematic"]}},
+	{"name":"claim_mam_research","description":"Claim completed MAM research (optionally finishing ongoing research timer immediately). Args: schematic (optional; defaults to first completed or ongoing), finish_now (bool, default false).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"finish_now":{"type":"boolean"}}}},
+	{"name":"unlock_mam_tree","description":"Fast-forward unlock one MAM research tree (or 'all'), optionally unlocking all non-event node schematics inside it. Args: tree (required: name/class substring or 'all'), unlock_all_nodes (bool, default false).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"unlock_all_nodes":{"type":"boolean"}},"required":["tree"]}}
+)json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
 	if (BStr.EndsWith(TEXT("]"))) {
 		BStr.LeftChopInline(1);
 	}
-	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad) + TEXT("]");
+	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad) + FString(ToolsJsonProgression) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3409,13 +3489,20 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 				Result = World
 					? [World]()
 					{
+						static TWeakObjectPtr<UWorld> LastWorld;
+						static uint32 WorldId = 0;
+						if (LastWorld.Get() != World)
+						{
+							LastWorld = World;
+							++WorldId;
+						}
 						const AGameModeBase* GM = World->GetAuthGameMode();
 						const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
-						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
-							*World->GetMapName(), World->GetTimeSeconds(), *GMName, bMenu ? TEXT("true") : TEXT("false"),
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
+							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
 							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
@@ -3559,9 +3646,137 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolSetTrainSelfDriving(Args);
 	}
+	if (ToolName == TEXT("new_game"))
+	{
+		return ToolNewGame(Args);
+	}
+	if (ToolName == TEXT("get_progression"))
+	{
+		return ToolGetProgression(Args);
+	}
+	if (ToolName == TEXT("list_schematics"))
+	{
+		return ToolListSchematics(Args);
+	}
+	if (ToolName == TEXT("select_milestone"))
+	{
+		return ToolSelectMilestone(Args);
+	}
+	if (ToolName == TEXT("submit_milestone"))
+	{
+		return ToolSubmitMilestone(Args);
+	}
+	if (ToolName == TEXT("unlock_schematic"))
+	{
+		return ToolUnlockSchematic(Args);
+	}
+	if (ToolName == TEXT("get_space_elevator"))
+	{
+		return ToolGetSpaceElevator(Args);
+	}
+	if (ToolName == TEXT("submit_space_elevator"))
+	{
+		return ToolSubmitSpaceElevator(Args);
+	}
+	if (ToolName == TEXT("get_mam_status"))
+	{
+		return ToolGetMamStatus(Args);
+	}
+	if (ToolName == TEXT("start_mam_research"))
+	{
+		return ToolStartMamResearch(Args);
+	}
+	if (ToolName == TEXT("claim_mam_research"))
+	{
+		return ToolClaimMamResearch(Args);
+	}
+	if (ToolName == TEXT("unlock_mam_tree"))
+	{
+		return ToolUnlockMamTree(Args);
+	}
 
 	FMcpToolResult Unknown;
 	Unknown.bIsError = true;
 	Unknown.Text = FString::Printf(TEXT("{\"error\":\"unknown tool: %s\"}"), *ToolName);
 	return Unknown;
+}
+
+namespace McpInternal
+{
+	UWorld* GetGameWorld() { return ::GetGameWorld(); }
+	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec) { return ::RunOnGameThread(MoveTemp(Fn), TimeoutSec); }
+
+	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field) { return ::ReflectObjectField(Obj, Field); }
+
+	bool ReflectBoolField(UObject* Obj, const TCHAR* Field, bool DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		if (FBoolProperty* P = FindFProperty<FBoolProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		return DefaultVal;
+	}
+
+	int32 ReflectIntField(UObject* Obj, const TCHAR* Field, int32 DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		if (FIntProperty* P = FindFProperty<FIntProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		return DefaultVal;
+	}
+
+	uint8 ReflectByteField(UObject* Obj, const TCHAR* Field, uint8 DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		if (FByteProperty* P = FindFProperty<FByteProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		if (FEnumProperty* EP = FindFProperty<FEnumProperty>(Obj->GetClass(), Field))
+		{
+			if (FNumericProperty* UP = EP->GetUnderlyingProperty())
+			{
+				const void* Addr = EP->ContainerPtrToValuePtr<void>(Obj);
+				return static_cast<uint8>(UP->GetUnsignedIntPropertyValue(Addr));
+			}
+		}
+		return DefaultVal;
+	}
+
+	FText ReflectTextField(UObject* Obj, const TCHAR* Field)
+	{
+		if (!IsValid(Obj)) return FText::GetEmpty();
+		if (FTextProperty* P = FindFProperty<FTextProperty>(Obj->GetClass(), Field))
+		{
+			return P->GetPropertyValue_InContainer(Obj);
+		}
+		return FText::GetEmpty();
+	}
+
+	FString ItemName(TSubclassOf<UFGItemDescriptor> Cls) { return ::ItemName(Cls); }
+	TSharedPtr<FJsonObject> StackToJson(const FInventoryStack& S) { return ::StackToJson(S); }
+	TArray<TSharedPtr<FJsonValue>> StacksToJson(const TArray<FInventoryStack>& Stacks) { return ::StacksToJson(Stacks); }
+
+	TArray<TSharedPtr<FJsonValue>> AmountsToJson(const TArray<FItemAmount>& Amounts)
+	{
+		TArray<TSharedPtr<FJsonValue>> Arr;
+		for (const FItemAmount& A : Amounts)
+		{
+			TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+			J->SetStringField(TEXT("item"), ::ItemName(A.ItemClass));
+			J->SetStringField(TEXT("class"), A.ItemClass ? A.ItemClass->GetName() : TEXT(""));
+			J->SetNumberField(TEXT("count"), A.Amount);
+			Arr.Add(MakeShared<FJsonValueObject>(J));
+		}
+		return Arr;
+	}
+
+	FString LowerUnicode(const FString& S) { return ::LowerUnicode(S); }
+	FString FinishJson(TSharedRef<FJsonObject> Root) { return ::FinishJson(Root); }
+	FString McpJsonEscape(const FString& In) { return ::McpJsonEscape(In); }
+	TSharedPtr<FJsonObject> ParseArgs(const FString& ArgsJson) { return ::ParseArgs(ArgsJson); }
+	TSubclassOf<UFGItemDescriptor> FindItemDescriptor(const FString& Query, TArray<FString>& OutNearMatches) { return ::FindItemDescriptor(Query, OutNearMatches); }
 }

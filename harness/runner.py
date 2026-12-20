@@ -1,0 +1,1004 @@
+#!/usr/bin/env python3
+"""Repeatable Satisfactory MCP full-playthrough verification harness (stdlib only)."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import math
+import pathlib
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+ROOT = pathlib.Path(__file__).resolve().parent
+CAPABILITIES_PATH = ROOT / "capabilities.yaml"
+GAME_DATA_PATH = ROOT / "game_data.json"
+EVIDENCE_DIR = ROOT / "evidence"
+DEFAULT_MCP_URL = "http://127.0.0.1:8898/mcp"
+HARNESS_SESSION = "MCP Harness"
+HARNESS_BASELINE_SAVE = "harness_fresh_start"
+FOUNDATION = "Foundation (1\u202fm)"
+GRASS_FIELDS_FACTORY_SITE = (-365.0, 2438.9)
+
+
+class McpError(RuntimeError):
+    """Raised when an MCP tool call fails or returns isError=true."""
+
+
+class McpClient:
+    def __init__(self, url: str = DEFAULT_MCP_URL, timeout: int = 90):
+        self.url = url
+        self.timeout = timeout
+        self._id = 0
+
+    def _post(self, payload: dict[str, Any], timeout: int | None = None) -> dict[str, Any]:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        self._id += 1
+        res = self._post({"jsonrpc": "2.0", "id": self._id, "method": "tools/list", "params": {}})
+        return res["result"]["tools"]
+
+    def call_raw(
+        self,
+        tool: str,
+        args: dict[str, Any] | None = None,
+        *,
+        timeout: int | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
+        self._id += 1
+        payload = {
+            "jsonrpc": "2.0",
+            "id": self._id,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": args or {}},
+        }
+        res = self._post(payload, timeout=timeout)
+        if "error" in res:
+            raise McpError(f"RPC error calling {tool}: {res['error']}")
+        result = res.get("result", {})
+        content = result.get("content", [])
+        text = content[0].get("text", "{}") if content else "{}"
+        images = [c for c in content if c.get("type") == "image"]
+        is_error = bool(result.get("isError", False))
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = {"raw": text}
+        return parsed, images, is_error
+
+    def call(
+        self,
+        tool: str,
+        args: dict[str, Any] | None = None,
+        *,
+        allow_error: bool = False,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
+        parsed, _, is_error = self.call_raw(tool, args, timeout=timeout)
+        if (is_error or (isinstance(parsed, dict) and "error" in parsed)) and not allow_error:
+            raise McpError(f"{tool} failed: {json.dumps(parsed)}")
+        return parsed
+
+    def save_capture(self, node_id: str, args: dict[str, Any]) -> str:
+        EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+        shot_args = {"max_width": 640, "format": "jpeg", "quality": 65, **args}
+        parsed, images, is_error = self.call_raw("capture_view", shot_args)
+        if is_error or not images:
+            raise McpError(f"capture_view failed for {node_id}: {parsed}")
+        out_path = EVIDENCE_DIR / f"{node_id}.jpg"
+        out_path.write_bytes(base64.b64decode(images[0]["data"]))
+        return f"harness/evidence/{node_id}.jpg"
+
+    def save_screenshot(self, node_id: str) -> str:
+        EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+        parsed, images, is_error = self.call_raw(
+            "screenshot", {"max_width": 640, "format": "jpeg", "quality": 65}
+        )
+        if is_error or not images:
+            raise McpError(f"screenshot failed for {node_id}: {parsed}")
+        out_path = EVIDENCE_DIR / f"{node_id}_screen.jpg"
+        out_path.write_bytes(base64.b64decode(images[0]["data"]))
+        return f"harness/evidence/{node_id}_screen.jpg"
+
+
+# ---------------------------------------------------------------------------
+# Minimal stdlib YAML loader/updater for capabilities.yaml's fixed schema
+# ---------------------------------------------------------------------------
+
+
+def parse_capabilities(path: pathlib.Path) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line == "nodes:":
+            continue
+        if line.startswith("- id:"):
+            if cur:
+                nodes.append(cur)
+            cur = {"id": line.split(":", 1)[1].strip()}
+            continue
+        if cur is None or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        k, v = k.strip(), v.strip()
+        if k == "wave":
+            cur[k] = int(v)
+        elif k in ("prerequisites", "tools"):
+            inner = v.strip("[]").strip()
+            cur[k] = [x.strip() for x in inner.split(",") if x.strip()] if inner else []
+        elif k == "evidence":
+            cur[k] = v.strip('"')
+        else:
+            cur[k] = v
+    if cur:
+        nodes.append(cur)
+    return nodes
+
+
+def update_capabilities_file(path: pathlib.Path, updates: dict[str, tuple[str, str]]) -> None:
+    """Update status and evidence lines in-place, preserving comments and formatting."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    cur_id: str | None = None
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("- id:"):
+            cur_id = stripped.split(":", 1)[1].strip()
+            out.append(line)
+            continue
+        if cur_id in updates and stripped.startswith("status:"):
+            indent = line[: len(line) - len(line.lstrip())]
+            out.append(f"{indent}status: {updates[cur_id][0]}")
+            continue
+        if cur_id in updates and stripped.startswith("evidence:"):
+            indent = line[: len(line) - len(line.lstrip())]
+            ev = updates[cur_id][1].replace("\\", "\\\\").replace('"', '\\"')
+            out.append(f'{indent}evidence: "{ev}"')
+            continue
+        out.append(line)
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def topo_sort(nodes: list[dict[str, Any]], wanted: set[str]) -> list[dict[str, Any]]:
+    by_id = {n["id"]: n for n in nodes}
+    if len(by_id) != len(nodes):
+        raise ValueError("Capability IDs must be unique")
+    ordered: list[dict[str, Any]] = []
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(nid: str) -> None:
+        if nid in visited:
+            return
+        if nid in visiting:
+            raise ValueError(f"Capability dependency cycle at {nid}")
+        if nid not in by_id:
+            raise ValueError(f"Unknown capability dependency: {nid}")
+        visiting.add(nid)
+        for dep in by_id[nid]["prerequisites"]:
+            visit(dep)
+        visiting.remove(nid)
+        visited.add(nid)
+        ordered.append(by_id[nid])
+
+    for nid in [n["id"] for n in nodes if n["id"] in wanted]:
+        visit(nid)
+    return ordered
+
+
+# ---------------------------------------------------------------------------
+# World / inventory / polling helpers
+# ---------------------------------------------------------------------------
+
+
+def in_harness_world(info: dict[str, Any]) -> bool:
+    return (
+        info.get("sessionName") == HARNESS_SESSION
+        and info.get("inMainMenu") is False
+        and info.get("hasPawn") is True
+    )
+
+
+def wait_for_world(client: McpClient, previous_world_id: int, timeout_sec: int = 240) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_sec
+    last_err = ""
+    while time.monotonic() < deadline:
+        try:
+            info = client.call("get_game_info", timeout=10, allow_error=True)
+            world_id = info.get("worldId")
+            if in_harness_world(info) and world_id is not None and world_id != previous_world_id:
+                return info
+            last_err = json.dumps(info)
+        except (OSError, ValueError, McpError) as exc:  # Travel can interrupt HTTP.
+            last_err = str(exc)
+        time.sleep(3)
+    raise McpError(f"{HARNESS_SESSION} did not finish loading within {timeout_sec}s: {last_err}")
+
+
+def inv_counts(client: McpClient) -> dict[str, int]:
+    inv = client.call("get_player_inventory")
+    counts: dict[str, int] = {}
+    for entry in inv.get("items", []):
+        name = entry.get("item", "")
+        counts[name] = counts.get(name, 0) + int(entry.get("count", 0))
+    return counts
+
+
+def ensure_items(client: McpClient, needed: list[dict[str, Any]]) -> None:
+    """Give items so player holds at least the requested counts (for build/test cost)."""
+    have = inv_counts(client)
+    for req in needed:
+        item = req["item"]
+        want = int(req["count"])
+        short = want - have.get(item, 0)
+        if short > 0:
+            res = client.call("give_item", {"item": item, "count": short})
+            assert res.get("added", 0) >= short, f"Could not add {short}x {item}: {res}"
+            have[item] = have.get(item, 0) + int(res["added"])
+
+
+def clear_items_for_exact(client: McpClient, exact: list[dict[str, Any]]) -> None:
+    """Ensure player holds exact counts of each requested item (useful for deduction asserts)."""
+    have = inv_counts(client)
+    for req in exact:
+        item = req["item"]
+        want = int(req["count"])
+        diff = want - have.get(item, 0)
+        if diff > 0:
+            res = client.call("give_item", {"item": item, "count": diff})
+            assert res.get("added", 0) >= diff, f"give_item shortfall for {item}: {res}"
+        elif diff < 0:
+            client.call("give_item", {"item": item, "count": diff})
+
+
+def ground_z(client: McpClient, x: float, y: float) -> float:
+    res = client.call("get_ground_z", {"x": x, "y": y})
+    gz = res.get("groundZ_m")
+    assert gz is not None, f"No ground surface at ({x}, {y})"
+    return float(gz)
+
+
+def build_with_recipe_cost(
+    client: McpClient, query: str, x: float, y: float, z: float, yaw: float = 0.0, **extra: Any
+) -> dict[str, Any]:
+    """Ensure recipe cost is in inventory if known, then build (omitting dry_run!)."""
+    recipes = client.call("list_recipes", {"item": query, "limit": 10}).get("items", [])
+    chosen = None
+    q_low = query.lower()
+    for r in recipes:
+        if not r.get("buildable"):
+            continue
+        prods = [p.get("item", "").lower() for p in r.get("products", [])]
+        if q_low in prods or r.get("recipe", "").lower() == q_low:
+            chosen = r
+            break
+    if not chosen:
+        for r in recipes:
+            if r.get("buildable"):
+                chosen = r
+                break
+    if chosen and chosen.get("ingredients"):
+        ensure_items(client, chosen["ingredients"])
+    args: dict[str, Any] = {"query": query, "x": x, "y": y, "z": z, "yaw": yaw, **extra}
+    args.pop("dry_run", None)
+    return client.call("build", args)
+
+
+def nearby_iron_nodes(client: McpClient, px: float, py: float) -> list[dict[str, Any]]:
+    res = client.call("get_resource_nodes", {"resource": "Iron Ore", "limit": 2000})
+    iron = [
+        n for n in res.get("nodes", [])
+        if n.get("resource", "").lower() == "iron ore" and n.get("isDeposit") is False
+    ]
+    assert iron, "No Iron Ore nodes returned by get_resource_nodes"
+    iron.sort(key=lambda n: (n["x"] - px) ** 2 + (n["y"] - py) ** 2)
+    return iron
+
+
+def find_clear_flat_origin(client: McpClient, base_x: float, base_y: float) -> tuple[float, float, float]:
+    """Return a foundation-grid-aligned origin near the player with clear vertical space."""
+    gz = ground_z(client, base_x, base_y)
+    ox = math.floor(base_x / 8.0) * 8.0 + 4.0
+    oy = math.floor(base_y / 8.0) * 8.0 + 4.0
+    # Elevate slightly above terrain so a flat platform sits cleanly without terrain clipping
+    oz = gz + 2.5
+    return ox, oy, oz
+
+
+def build_platform(client: McpClient, ox: float, oy: float, oz: float, nx: int, ny: int) -> None:
+    """Build an nx * ny grid of 8m x 8m x 1m foundations centered at (ox, oy) at plane oz."""
+    # Ensure plenty of Concrete & Iron Plate for foundations
+    ensure_items(
+        client,
+        [
+            {"item": "Concrete", "count": nx * ny * 10 + 100},
+            {"item": "Iron Plate", "count": nx * ny * 5 + 100},
+        ],
+    )
+    for ix in range(nx):
+        for iy in range(ny):
+            fx = ox + ix * 8.0
+            fy = oy + iy * 8.0
+            client.call(
+                "build",
+                {
+                    "query": FOUNDATION,
+                    "x": fx,
+                    "y": fy,
+                    "z": oz,
+                    "grid": 8,
+                    "flat_z": oz,
+                },
+            )
+
+
+def get_or_create_harness_session(client: McpClient, *, force_fresh: bool = False) -> dict[str, Any]:
+    info = client.call("get_game_info")
+    if "sessionName" not in info or "worldId" not in info:
+        raise McpError("Install the harness mod build with sessionName and worldId in get_game_info")
+    if in_harness_world(info) and not force_fresh:
+        return {"action": "using_current_world", "save": HARNESS_BASELINE_SAVE, "info": info}
+
+    saves = client.call("list_saves", {"session": HARNESS_SESSION, "limit": 500}).get("saves", [])
+    baseline = next(
+        (s for s in saves if s.get("saveName") == HARNESS_BASELINE_SAVE and s.get("sessionName") == HARNESS_SESSION),
+        None,
+    )
+    if baseline:
+        loaded = client.call("load_game", {"name": HARNESS_BASELINE_SAVE, "session": HARNESS_SESSION})
+        if loaded.get("ok") is not True or loaded.get("sessionName") != HARNESS_SESSION:
+            raise McpError(f"Could not load {HARNESS_SESSION} baseline: {loaded}")
+        info = wait_for_world(client, info["worldId"])
+        return {"action": "reloaded_baseline", "save": HARNESS_BASELINE_SAVE, "info": info}
+
+    result = client.call(
+        "new_game",
+        {"session_name": HARNESS_SESSION, "starting_location": "Grass Fields", "skip_onboarding": True},
+    )
+    if result.get("ok") is not True:
+        raise McpError(f"Could not create {HARNESS_SESSION}: {result}")
+    info = wait_for_world(client, info["worldId"])
+    for attempt in range(6):
+        active = client.call("get_game_info")
+        if not in_harness_world(active) or active.get("worldId") != info["worldId"]:
+            raise McpError(f"Active world changed before saving the baseline: {active}")
+        saved = client.call("save_game", {"name": HARNESS_BASELINE_SAVE}, allow_error=True)
+        if saved.get("ok") is True and saved.get("sessionName") == HARNESS_SESSION:
+            return {"action": "created_new_game", "save": HARNESS_BASELINE_SAVE, "info": info}
+        # The pawn can spawn before the game's save directory is ready.
+        if saved.get("message") != "Failed to save game, game has a invalid filename" or attempt == 5:
+            raise McpError(f"Could not save {HARNESS_SESSION} baseline: {saved}")
+        time.sleep(2)
+
+
+# ---------------------------------------------------------------------------
+# Wave 1 Scenarios (each returns a short assertion summary + evidence path)
+# ---------------------------------------------------------------------------
+
+
+def scenario_session_new_game(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    saves = client.call("list_saves", {"session": HARNESS_SESSION, "limit": 20}).get("saves", [])
+    baseline = next((s for s in saves if s.get("saveName") == HARNESS_BASELINE_SAVE), None)
+    assert baseline is not None, f"Missing baseline save {HARNESS_BASELINE_SAVE} in session {HARNESS_SESSION}"
+    assert baseline.get("sessionName") == HARNESS_SESSION
+
+    # Ensure we really are in the harness baseline (no accidental edits to AI v1).
+    info = client.call("get_game_info")
+    assert in_harness_world(info), f"Unexpected active world: {info}"
+    prog = client.call("get_progression")
+    assert prog["phase"]["currentIndex"] == 0, f"Expected fresh phase 0, got {prog['phase']}"
+    buildables = client.call("get_buildables_summary")
+    assert buildables["totalBuildables"] == 0, f"Expected 0 buildables in fresh world, got {buildables}"
+    time.sleep(2)
+    ev = client.save_capture("session_new_game", {"mode": "perspective"})
+    return (
+        f"{ctx.get('session_action', 'ok')}; phase=0; buildables=0; baseline={HARNESS_BASELINE_SAVE}",
+        ev,
+    )
+
+
+def scenario_world_sensing(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    info = client.call("get_game_info")
+    assert info.get("mapName") and info.get("hasPawn") is True
+    ps = client.call("get_player_state")
+    pos = ps["positionMeters"]
+    assert all(k in pos for k in ("x", "y", "z"))
+    ctx["player_pos"] = pos
+    gz = ground_z(client, pos["x"], pos["y"])
+    nodes = client.call("get_resource_nodes", {"limit": 500})
+    assert nodes.get("totalNodes", 0) > 10, f"Too few resource nodes: {nodes.get('totalNodes')}"
+    iron = nearby_iron_nodes(client, pos["x"], pos["y"])[0]
+    ev_top = client.save_capture(
+        "world_sensing",
+        {"mode": "top_down", "x": pos["x"], "y": pos["y"], "z": gz, "span_m": 120, "height_m": 100},
+    )
+    ev_perspective = client.save_capture("world_sensing_perspective", {"mode": "perspective"})
+    ev_screen = client.save_screenshot("world_sensing")
+    return (
+        f"pos=({pos['x']:.1f},{pos['y']:.1f},{pos['z']:.1f}) gz={gz:.1f} nodes={nodes['totalNodes']} nearestIron=({iron['x']:.1f},{iron['y']:.1f})",
+        f"{ev_top}, {ev_perspective}, {ev_screen}",
+    )
+
+
+def scenario_foundations_and_dismantle(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    pos = ctx.get("player_pos") or client.call("get_player_state")["positionMeters"]
+    ox, oy, oz = find_clear_flat_origin(client, pos["x"] + 24.0, pos["y"])
+    ensure_items(client, [{"item": "Concrete", "count": 50}, {"item": "Iron Plate", "count": 25}])
+    b1 = client.call(
+        "build", {"query": FOUNDATION, "x": ox, "y": oy, "z": oz, "grid": 8, "flat_z": oz}
+    )
+    b2 = client.call(
+        "build", {"query": FOUNDATION, "x": ox + 8.0, "y": oy, "z": oz, "grid": 8, "flat_z": oz}
+    )
+    assert "built" in b1 and "built" in b2
+    lw = client.call("lightweight_list", {"x": ox + 4.0, "y": oy, "z": oz, "radius_m": 20})
+    expected = {(ox, oy, round(oz, 1)), (ox + 8, oy, round(oz, 1))}
+    located = {(item["x"], item["y"], item["z"]) for item in lw["items"]}
+    assert located == expected, f"Expected two grid-aligned foundations at {expected}, got {lw}"
+    ev = client.save_capture(
+        "foundations_and_dismantle",
+        {"mode": "top_down", "x": ox + 4, "y": oy, "z": oz, "span_m": 36, "height_m": 24},
+    )
+
+    rm = client.call("lightweight_remove", {"x": ox + 4.0, "y": oy, "z": oz, "radius_m": 20})
+    assert rm.get("removed", 0) >= 2, f"Expected >=2 removed lightweights, got {rm}"
+    lw_after = client.call("lightweight_list", {"x": ox + 4.0, "y": oy, "z": oz, "radius_m": 20})
+    assert lw_after.get("total", 0) == 0, f"Foundations remained after remove: {lw_after}"
+
+    # Use the flatter ground just south of the foundation site.
+    sx, sy = ox, oy - 8
+    sz = ground_z(client, sx, sy) + 0.2
+    st = build_with_recipe_cost(client, "Storage Container", sx, sy, sz)
+    at = st["at"]
+    dm = client.call("dismantle", {**at, "radius_m": 5, "name": "Storage"})
+    assert dm.get("dismantled") == st["built"], f"Dismantled the wrong actor: {dm}"
+    nearby = {"name": st["built"], **{f"near_{k}": v for k, v in at.items()}, "radius_m": 5}
+    deadline = time.monotonic() + 5
+    while client.call("find_buildables", nearby)["totalMatches"]:
+        assert time.monotonic() < deadline, f"Storage Container did not dismantle: {dm}"
+        time.sleep(0.25)
+
+    return f"lw_built=2 lw_removed={rm['removed']} actor_dismantled={dm['dismantled']}", ev
+
+
+def scenario_hub_milestone_real(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    pos = ctx.get("player_pos") or client.call("get_player_state")["positionMeters"]
+    ox, oy, oz = find_clear_flat_origin(client, pos["x"] + 28.0, pos["y"] + 28.0)
+    build_platform(client, ox, oy, oz, 4, 4)
+    ctx["platform_origin"] = (ox, oy, oz)
+
+    hub_x, hub_y, hub_z = ox + 12.0, oy + 12.0, oz + 0.6
+    hub_built = build_with_recipe_cost(client, "The HUB", hub_x, hub_y, hub_z)
+    assert "built" in hub_built, f"Failed to build The HUB: {hub_built}"
+    prog = client.call("get_progression")
+    assert prog["hub"]["tradingPostBuilt"] is True, f"HUB not detected: {prog['hub']}"
+
+    # Query Tier 1 available milestones dynamically from live game data.
+    schems = client.call("list_schematics", {"type": "milestone", "tier": 1, "state": "available", "limit": 50})
+    candidates = [s for s in schems.get("schematics", []) if not s.get("purchased") and s.get("cost")]
+    assert candidates, f"No available Tier 1 milestones found: {schems}"
+    candidates.sort(key=lambda s: sum(c["count"] for c in s["cost"]))
+    target = candidates[0]
+    t_class = target["class"]
+    t_cost = target["cost"]
+
+    sel = client.call("select_milestone", {"schematic": t_class})
+    assert sel.get("ok") is True and sel.get("isActive") is True, f"select_milestone failed: {sel}"
+
+    # Verify inventory deduction on the real path: set exact item counts in player inventory.
+    clear_items_for_exact(client, t_cost)
+    before_inv = inv_counts(client)
+    sub = client.call(
+        "submit_milestone",
+        {"schematic": t_class, "from_player_inventory": True, "launch": True},
+    )
+    after_inv = inv_counts(client)
+    assert sub.get("isPaidOff") is True, f"Milestone not paid off: {sub}"
+    assert sub.get("purchased") is True, f"Milestone not purchased after launch: {sub}"
+    assert sub.get("launched") is True, f"HUB freighter did not launch: {sub}"
+    for req in t_cost:
+        item = req["item"]
+        delta = before_inv.get(item, 0) - after_inv.get(item, 0)
+        assert delta == req["count"], f"Inventory deduction mismatch for {item}: expected {req['count']}, got {delta}"
+
+    # Wait a moment so freighter/HUB state settles, then capture evidence.
+    ev = client.save_capture(
+        "hub_milestone_real",
+        {"mode": "perspective", "x": hub_x - 20, "y": hub_y - 22, "z": hub_z + 14, "yaw": 48, "pitch": -26},
+    )
+    ctx["hub_milestone"] = t_class
+    return (
+        f"HUB built; milestone={target['name']} ({t_class}) paid={len(t_cost)} items deducted & purchased=True",
+        ev,
+    )
+
+
+def scenario_basic_power_and_automation(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    recipes = client.call("list_recipes", {"item": "Miner Mk.1"})["items"]
+    miner_recipe = next(r for r in recipes if r.get("buildable"))
+    ensure_items(client, miner_recipe["ingredients"])
+
+    # 1. Miner Mk.1 on Iron Ore node
+    site_x, site_y = GRASS_FIELDS_FACTORY_SITE
+    for iron in nearby_iron_nodes(client, site_x, site_y)[:20]:
+        ix, iy, iz = iron["x"], iron["y"], iron["z"]
+        client.call("teleport_player", {"x": ix - 14, "y": iy - 14, "z": iz + 5})
+        time.sleep(2)
+        placement = {
+            "query": "Miner Mk.1", "x": ix, "y": iy, "z": iz, "yaw": 0,
+            "allow_synthetic_node_placement": True,
+        }
+        probe = client.call("build", {**placement, "dry_run": True})
+        if probe.get("valid") is True and probe.get("nodeSnap") is True:
+            miner = client.call("build", placement)
+            break
+    else:
+        raise McpError(f"No suitable miner placement among the 20 nearest iron nodes: {probe}")
+    mx, my, mz = miner["at"]["x"], miner["at"]["y"], miner["at"]["z"]
+
+    # Flat foundation strip east of the miner for Smelter -> Constructor -> Storage + Biomass Burner
+    ox = mx + 16.0
+    oy = my
+    oz = mz + 0.5
+    build_platform(client, ox, oy - 8.0, oz - 0.5, 5, 3)
+
+    # 2. Smelter (Iron Ingot)
+    smelter = build_with_recipe_cost(client, "Smelter", ox, oy, oz + 0.1, yaw=0)
+    sx, sy, sz = smelter["at"]["x"], smelter["at"]["y"], smelter["at"]["z"]
+    r_sm = client.call("set_recipe", {"x": sx, "y": sy, "z": sz, "product": "Iron Ingot", "radius_m": 8})
+    assert r_sm.get("recipeSet") is True
+
+    # 3. Constructor (Iron Plate)
+    ctor = build_with_recipe_cost(client, "Constructor", ox + 14.0, oy, oz + 0.1, yaw=0)
+    cx, cy, cz = ctor["at"]["x"], ctor["at"]["y"], ctor["at"]["z"]
+    r_ct = client.call("set_recipe", {"x": cx, "y": cy, "z": cz, "product": "Iron Plate", "radius_m": 8})
+    assert r_ct.get("recipeSet") is True
+
+    # 4. Storage Container
+    stor = build_with_recipe_cost(client, "Storage Container", ox + 28.0, oy + 8.0, oz + 0.1, yaw=0)
+    tx, ty, tz = stor["at"]["x"], stor["at"]["y"], stor["at"]["z"]
+
+    # 5. Belts: Miner -> Smelter -> Constructor -> Storage
+    ensure_items(client, [{"item": "Iron Plate", "count": 200}])
+    area = {"near_x": ox + 8, "near_y": oy, "near_z": oz, "radius_m": 60}
+    machines = {m["class"]: m for m in client.call("get_machine_status", area)["machines"]}
+    for source, target in [(miner, smelter), (smelter, ctor), (ctor, stor)]:
+        output = next(p for p in machines[source["built"]]["connections"] if p["dir"] == "out")
+        input_port = next(p for p in machines[target["built"]]["connections"] if p["dir"] == "in")
+        belt = client.call(
+            "build_belt",
+            {
+                **{f"from_{axis}": output[f"c{axis}"] for axis in ("x", "y", "z")},
+                **{f"to_{axis}": input_port[f"c{axis}"] for axis in ("x", "y", "z")},
+                "radius_m": 1,
+                "query": "Conveyor Belt Mk.1",
+            },
+        )
+        assert belt["from"]["class"] == source["built"] and belt["to"]["class"] == target["built"], belt
+
+    # 6. Biomass Burner + fuel + Power Pole Mk.1 + Wires
+    biomass_recipes = client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+    biomass = next(r for r in biomass_recipes if r["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
+    ensure_items(client, biomass["ingredients"])
+    gen = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + 7.0, oy + 10.0, oz + 0.1, yaw=0)
+    gx, gy, gz_g = gen["at"]["x"], gen["at"]["y"], gen["at"]["z"]
+    fuel = client.call("give_item", {"item": "Solid Biofuel", "count": 50, "storage_x": gx, "storage_y": gy, "storage_z": gz_g})
+    assert fuel.get("added") == 50 and fuel.get("target") == gen["built"], f"Could not fuel Biomass Burner: {fuel}"
+
+    pole_recipe = next(r for r in client.call("list_recipes", {"item": "Power Pole Mk.1"})["items"] if r.get("buildable"))
+    ensure_items(client, pole_recipe["ingredients"])
+    for dx, dy in ((7, 4), (8, 5), (5, 6), (9, 7), (0, 9), (14, 8)):
+        pole_x, pole_y = ox + dx, oy + dy
+        placement = {"query": "Power Pole Mk.1", "x": pole_x, "y": pole_y, "z": ground_z(client, pole_x, pole_y) + 0.2}
+        probe = client.call("build", {**placement, "dry_run": True})
+        if probe.get("valid") is True:
+            pole = client.call("build", placement)
+            break
+    else:
+        raise McpError(f"No suitable power pole placement near the factory: {probe}")
+    px, py, pz = pole["at"]["x"], pole["at"]["y"], pole["at"]["z"]
+    ensure_items(client, [{"item": "Cable", "count": 100}])
+    machines = {m["class"]: m for m in client.call("get_machine_status", area)["machines"]}
+    for machine in (gen, miner, smelter, ctor):
+        socket = machines[machine["built"]]["powerSockets"][0]
+        wire = client.call(
+            "wire",
+            {"x1": px, "y1": py, "z1": pz, "x2": socket["px"], "y2": socket["py"], "z2": socket["pz"], "r1": 8, "r2": 1},
+        )
+        assert wire.get("sameCircuit") is True and wire["b"]["class"] == machine["built"], wire
+
+    # Wait for ore -> ingot -> plate pipeline to produce items in storage.
+    plates = 0
+    last_power: dict[str, Any] = {}
+    # Allow for the miner's startup and the first items to traverse all three belts.
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
+        last_power = client.call("power_check", {"near_x": ox + 10, "near_y": oy, "radius_m": 50})
+        st_res = client.call("list_storages", {"near_x": tx, "near_y": ty, "near_z": tz, "radius_m": 10, "include_empty": True})
+        for s in st_res.get("storages", []):
+            for it in s.get("items", []):
+                if it.get("item") == "Iron Plate":
+                    plates += int(it.get("count", 0))
+        if plates >= 1:
+            break
+        plates = 0
+        time.sleep(5)
+
+    gens = last_power.get("generators", [])
+    assert gens and any(g.get("canStart") for g in gens), f"No active generator: {last_power}"
+    consumers = {c["owner"]: c for c in last_power["powerConsumers"]}
+    assert all(consumers[b["built"]]["actual"] > 0 for b in (miner, smelter, ctor)), last_power
+    if plates < 1:
+        state = client.call("get_machine_status", {**area, "include_inventory": True})
+        raise AssertionError(f"No Iron Plates reached storage. Power: {last_power}; machines: {state}")
+    ms = client.call("get_machine_status", {"near_x": cx, "near_y": cy, "near_z": cz, "radius_m": 10})
+    assert ms.get("machines"), "Constructor missing from get_machine_status"
+    ev = client.save_capture(
+        "basic_power_and_automation",
+        {"mode": "top_down", "x": ox + 10, "y": oy + 2, "z": oz, "span_m": 70, "height_m": 60},
+    )
+    actual_mw = sum(consumers[b["built"]]["actual"] for b in (miner, smelter, ctor))
+    return f"consumption={actual_mw:.1f} MW; Iron Plates in storage={plates}", ev
+
+
+def scenario_mam_research_real(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    if "platform_origin" in ctx:
+        ox, oy, oz = ctx["platform_origin"]
+        mx, my, mz = ox - 2.0, oy + 12.0, oz + 0.6
+    else:
+        pos = client.call("get_player_state")["positionMeters"]
+        mx, my = pos["x"] + 12.0, pos["y"] + 12.0
+        mz = ground_z(client, mx, my) + 0.5
+    client.call("teleport_player", {"x": mx - 6, "y": my - 6, "z": mz + 2})
+    time.sleep(1)
+
+    mam_built = build_with_recipe_cost(client, "MAM", mx, my, mz)
+    assert "built" in mam_built, f"Failed to build MAM: {mam_built}"
+    mx, my, mz = (mam_built["at"][k] for k in ("x", "y", "z"))
+
+    mam = client.call("get_mam_status", {"include_nodes": True})
+    assert mam.get("treeCount", 0) > 0, f"No MAM research trees found: {mam}"
+
+    # Find the shortest-duration initiatable non-event research node across any tree.
+    # If all trees are locked at tier 0/1, unlock Alien Organisms or Caterium tree via unlock_mam_tree only for visibility.
+    def find_candidate(status: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        cands = []
+        for t in status.get("trees", []):
+            if t.get("isEventTree"):
+                continue
+            for n in t.get("nodes", []):
+                if n.get("purchased") or n.get("isResearching") or n.get("isComplete"):
+                    continue
+                duration = float(n.get("timeToComplete", 0))
+                if n.get("canInitiate") and n.get("cost") and duration > 0:
+                    cands.append((duration, t, n))
+        cands.sort(key=lambda x: x[0])
+        return (cands[0][1], cands[0][2]) if cands else None
+
+    pick = find_candidate(mam)
+    if not pick:
+        # Unlock one starter tree (first non-event locked tree) so we can run a real research timer & cost deduction.
+        locked = [t for t in mam.get("trees", []) if not t.get("isEventTree") and not t.get("isUnlocked")]
+        assert locked, f"No MAM tree candidates available: {mam}"
+        client.call("unlock_mam_tree", {"tree": locked[0]["class"], "unlock_all_nodes": False})
+        mam = client.call("get_mam_status", {"include_nodes": True})
+        pick = find_candidate(mam)
+    assert pick is not None, f"Still no initiatable MAM node found: {json.dumps(mam)[:800]}"
+    tree, node = pick
+    schem = node["schematicClass"]
+    cost = node["cost"]
+    wait_s = max(5.0, float(node.get("timeToComplete", 3.0)) + 2.0)
+
+    clear_items_for_exact(client, cost)
+    before_inv = inv_counts(client)
+    started = client.call("start_mam_research", {"schematic": schem, "tree": tree["class"]})
+    assert started.get("isResearching") is True and started.get("timeLeft", 0) > 0, (
+        f"MAM timer did not start: {started}"
+    )
+    after_inv = inv_counts(client)
+    for req in cost:
+        delta = before_inv.get(req["item"], 0) - after_inv.get(req["item"], 0)
+        assert delta == req["count"], f"MAM cost mismatch for {req['item']}: expected {req['count']}, got {delta}"
+
+    # Wait for the shortest available research to finish on the game's own timer.
+    deadline = time.monotonic() + wait_s + 15.0
+    done = False
+    while time.monotonic() < deadline:
+        st = client.call("get_mam_status", {"tree": tree["class"], "include_nodes": True})
+        cur_node = next(
+            (n for t in st.get("trees", []) for n in t.get("nodes", []) if n["schematicClass"] == schem),
+            None,
+        )
+        if cur_node and cur_node.get("isComplete"):
+            done = True
+            break
+        time.sleep(1.5)
+    assert done, f"MAM research {schem} did not complete within timer"
+
+    claimed = client.call("claim_mam_research", {"schematic": schem, "finish_now": False})
+    assert claimed.get("purchased") is True, f"MAM research not purchased after claim: {claimed}"
+    ev = client.save_capture(
+        "mam_research_real",
+        {"mode": "perspective", "x": mx - 8, "y": my - 8, "z": mz + 6, "yaw": 45, "pitch": -28},
+    )
+    return f"tree={tree['name']} node={node['name']} ({schem}) cost_deducted & claimed=True", ev
+
+
+def scenario_space_elevator_phase1_real(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    pos = ctx.get("player_pos") or client.call("get_player_state")["positionMeters"]
+    ox, oy, oz = pos["x"] - 64.0, pos["y"] + 48.0, ground_z(client, pos["x"] - 64.0, pos["y"] + 48.0) + 3.0
+    client.call("teleport_player", {"x": ox - 20, "y": oy - 20, "z": oz + 6})
+    time.sleep(2)
+    build_platform(client, ox, oy, oz, 6, 6)
+
+    ex, ey, ez = ox + 20.0, oy + 20.0, oz + 0.6
+    elev_built = build_with_recipe_cost(client, "Space Elevator", ex, ey, ez)
+    assert "built" in elev_built, f"Failed to build Space Elevator: {elev_built}"
+
+    se = client.call("get_space_elevator")
+    assert se.get("built") is True, f"Space Elevator not detected: {se}"
+    phase_before = int(se["currentPhaseIndex"])
+    target_before = int(se["targetPhaseIndex"])
+    assert (phase_before, target_before) == (0, 1), f"Expected a fresh Phase 1 target: {se}"
+    rem_costs = se.get("remainingCosts", [])
+    assert rem_costs, f"No remaining phase costs returned: {se}"
+    ports = [p for p in se.get("inputPorts", []) if p["dir"] == "in" and not p["connected"]]
+    assert ports, f"No inputPorts returned for Space Elevator: {se}"
+
+    # Use the south-facing row of ports. A yaw-zero container outputs north.
+    ex, ey, ez = (se["location"][axis] for axis in ("x", "y", "z"))
+    port = min(ports, key=lambda p: (p["y"], abs(p["x"] - ex - 15)))
+    sx, sy = port["x"], port["y"] - 18.0
+    stor = build_with_recipe_cost(client, "Storage Container", sx, sy, ground_z(client, sx, sy) + 0.2)
+    st_at = stor["at"]
+    area = {f"near_{axis}": st_at[axis] for axis in ("x", "y", "z")}
+    stor_status = next(
+        m for m in client.call("get_machine_status", {**area, "radius_m": 3})["machines"]
+        if m["class"] == stor["built"]
+    )
+    output = next(p for p in stor_status["connections"] if p["dir"] == "out")
+    ensure_items(client, [{"item": "Iron Plate", "count": 100}])
+    belt = client.call(
+        "build_belt",
+        {
+            **{f"from_{axis}": output[f"c{axis}"] for axis in ("x", "y", "z")},
+            **{f"to_{axis}": port[axis] for axis in ("x", "y", "z")},
+            "radius_m": 1, "query": "Conveyor Belt Mk.1",
+        },
+    )
+    assert "SpaceElevator" in belt["to"]["class"], belt
+
+    # Feed exact Phase 1 items into the storage container so the real conveyor belt delivers them.
+    for rc in rem_costs:
+        if int(rc.get("remaining", 0)) > 0:
+            res = client.call(
+                "give_item",
+                {
+                    "item": rc["class"],
+                    "count": int(rc["remaining"]),
+                    "storage_x": st_at["x"], "storage_y": st_at["y"], "storage_z": st_at["z"],
+                },
+            )
+            assert res.get("added") == int(rc["remaining"]) and res.get("target") == stor["built"], res
+
+    # Mk.1 delivers one item per second, with time for factory setup and polling.
+    total_items = sum(int(rc.get("remaining", 0)) for rc in rem_costs)
+    wait_budget = max(60, int(total_items * 1.6) + 30)
+    deadline = time.time() + wait_budget
+    ready = False
+    se_now: dict[str, Any] = se
+    while time.time() < deadline:
+        se_now = client.call("get_space_elevator")
+        if se_now.get("isReadyToUpgrade") or se_now.get("readyToGoToNextPhase"):
+            ready = True
+            break
+        time.sleep(5)
+    assert ready, f"Space Elevator did not consume belted Phase 1 items within {wait_budget}s: {se_now}"
+
+    assert all(rc["remaining"] == 0 for rc in se_now["remainingCosts"]), se_now
+    sub = client.call("submit_space_elevator", {"pay_remaining": False, "launch": True})
+    assert sub.get("paidTotal") == 0 and sub.get("launched") is True, sub
+    # Wait briefly if an upgrade timer runs before phase index flips.
+    phase_after = int(sub.get("phaseAfter", phase_before))
+    if phase_after == phase_before:
+        deadline2 = time.time() + 45
+        while time.time() < deadline2:
+            se_after = client.call("get_space_elevator")
+            phase_after = int(se_after.get("currentPhaseIndex", phase_before))
+            if phase_after > phase_before:
+                break
+            time.sleep(2)
+    assert phase_after == target_before, f"Phase 1 did not advance ({phase_before} -> {phase_after}): {sub}"
+    progression = client.call("get_progression")["phase"]
+    assert progression["currentIndex"] == 1 and progression["targetIndex"] == 2, progression
+
+    ev = client.save_capture(
+        "space_elevator_phase1_real",
+        {"mode": "perspective", "x": ex - 38, "y": ey - 42, "z": ez + 28, "yaw": 48, "pitch": -24},
+    )
+    return f"belted={total_items} items; Phase 1 launched; Phase 2 is the next target", ev
+
+
+SCENARIOS = {
+    "scenario_session_new_game": scenario_session_new_game,
+    "scenario_world_sensing": scenario_world_sensing,
+    "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,
+    "scenario_hub_milestone_real": scenario_hub_milestone_real,
+    "scenario_basic_power_and_automation": scenario_basic_power_and_automation,
+    "scenario_mam_research_real": scenario_mam_research_real,
+    "scenario_space_elevator_phase1_real": scenario_space_elevator_phase1_real,
+}
+
+
+# ---------------------------------------------------------------------------
+# Game data dump
+# ---------------------------------------------------------------------------
+
+
+def dump_game_data(client: McpClient) -> None:
+    prog = client.call("get_progression")
+    hub_all = client.call("list_schematics", {"type": "milestone", "include_unlocks": True, "limit": 500})
+    tut_all = client.call("list_schematics", {"type": "tutorial", "include_unlocks": True, "limit": 100})
+    mam_all = client.call("get_mam_status", {"include_nodes": True})
+    alt_all = client.call("list_schematics", {"type": "alternate", "include_unlocks": True, "limit": 500})
+    shop_all = client.call("list_schematics", {"type": "resource_sink", "limit": 500})
+    recipes_count = client.call("list_recipes", {"limit": 1})
+
+    by_tier: dict[str, list[dict[str, Any]]] = {}
+    for s in hub_all.get("schematics", []) + tut_all.get("schematics", []):
+        tk = str(s.get("tier", -1))
+        by_tier.setdefault(tk, []).append(
+            {
+                "class": s["class"],
+                "name": s["name"],
+                "type": s["type"],
+                "cost": s["cost"],
+                "unlockCount": len(s.get("unlocks", [])),
+            }
+        )
+
+    out = {
+        "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "phase": prog.get("phase", {}),
+        "hubTiers": {k: by_tier[k] for k in sorted(by_tier.keys(), key=lambda x: int(x))},
+        "mamTrees": mam_all.get("trees", []),
+        "counts": {
+            "milestones": hub_all.get("totalMatched", 0),
+            "tutorials": tut_all.get("totalMatched", 0),
+            "alternates": alt_all.get("totalMatched", 0),
+            "resourceSink": shop_all.get("totalMatched", 0),
+            "mamTrees": mam_all.get("treeCount", 0),
+            "totalRecipes": recipes_count.get("totalRecipes", 0),
+        },
+    }
+    GAME_DATA_PATH.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {GAME_DATA_PATH} ({json.dumps(out['counts'])})")
+
+
+# ---------------------------------------------------------------------------
+# Main runner
+# ---------------------------------------------------------------------------
+
+
+def print_table(rows: list[tuple[str, str, float, str]]) -> None:
+    print("\n" + "=" * 100)
+    print(f"{'NODE':<38} {'STATUS':<10} {'SEC':>6}  SUMMARY")
+    print("-" * 100)
+    for nid, status, secs, msg in rows:
+        print(f"{nid:<38} {status:<10} {secs:>6.1f}  {msg}")
+    print("=" * 100)
+
+
+def main() -> int:
+    if not __debug__:
+        print("The harness requires Python assertions. Run without -O or PYTHONOPTIMIZE.", file=sys.stderr)
+        return 2
+    ap = argparse.ArgumentParser(description="Satisfactory MCP playthrough harness")
+    ap.add_argument("--url", default=DEFAULT_MCP_URL)
+    ap.add_argument("--wave", type=int, help="Run every capability in a wave and its prerequisites")
+    ap.add_argument("--node", action="append", default=[], help="Run specific capabilities and their prerequisites")
+    ap.add_argument("--all", action="store_true", help="Run every capability and fail if any cannot run")
+    ap.add_argument("--fresh", action="store_true", help="Ensure/reload MCP Harness fresh baseline save")
+    ap.add_argument("--dump-game-data", action="store_true", help="Dump live game data to harness/game_data.json")
+    ap.add_argument("--no-write", action="store_true", help="Do not update harness/capabilities.yaml")
+    args = ap.parse_args()
+
+    client = McpClient(args.url)
+    tools = client.list_tools()
+    print(f"Connected to {args.url} ({len(tools)} tools)")
+
+    if args.dump_game_data:
+        dump_game_data(client)
+        if not args.wave and not args.node and not args.all:
+            return 0
+
+    nodes = parse_capabilities(CAPABILITIES_PATH)
+    by_id = {n["id"]: n for n in nodes}
+
+    wanted: set[str] = set()
+    if args.node:
+        for nid in args.node:
+            if nid not in by_id:
+                print(f"Unknown node id: {nid}", file=sys.stderr)
+                return 2
+            wanted.add(nid)
+    elif args.wave is not None:
+        for n in nodes:
+            if n.get("wave") == args.wave:
+                wanted.add(n["id"])
+    elif args.all:
+        wanted.update(by_id)
+    else:
+        print("Specify --wave, --node, --all, or --dump-game-data", file=sys.stderr)
+        return 2
+    if not wanted:
+        print("No capabilities match the requested selection", file=sys.stderr)
+        return 2
+
+    ordered = topo_sort(nodes, wanted)
+    ctx: dict[str, Any] = {}
+    new_game_test = any(n["id"] == "session_new_game" for n in ordered)
+    sess = get_or_create_harness_session(client, force_fresh=args.fresh or new_game_test)
+    ctx["session_action"] = sess["action"]
+    print(f"Session ready: {sess['action']} ({sess['save']})")
+
+    results: list[tuple[str, str, float, str]] = []
+    updates: dict[str, tuple[str, str]] = {}
+    passed: set[str] = set()
+
+    for n in ordered:
+        nid = n["id"]
+        fn = SCENARIOS.get(n.get("scenario", ""))
+        if not fn:
+            results.append((nid, "MISSING", 0.0, "scenario not implemented"))
+            continue
+        blocked = [dep for dep in n["prerequisites"] if dep not in passed]
+        if blocked:
+            results.append((nid, "BLOCKED", 0.0, f"Prerequisites did not pass: {', '.join(blocked)}"))
+            continue
+        print(f"Running {nid}", flush=True)
+        t0 = time.monotonic()
+        try:
+            info = client.call("get_game_info")
+            if not in_harness_world(info) or info.get("worldId") != sess["info"]["worldId"]:
+                raise McpError(f"Active world changed since harness setup: {info}")
+            summary, ev = fn(client, ctx)
+            elapsed = time.monotonic() - t0
+            results.append((nid, "PASS", elapsed, summary))
+            updates[nid] = ("passing", f"{ev} | {summary}")
+            passed.add(nid)
+        except Exception as exc:
+            elapsed = time.monotonic() - t0
+            msg = str(exc).replace("\n", " ")
+            print(f"{nid} failed: {msg}", file=sys.stderr)
+            msg = msg[:180]
+            results.append((nid, "FAIL", elapsed, msg))
+            updates[nid] = ("failing", msg)
+
+    print_table(results)
+    if updates and not args.no_write:
+        update_capabilities_file(CAPABILITIES_PATH, updates)
+        print(f"Updated {CAPABILITIES_PATH}")
+
+    return 0 if len(passed) == len(ordered) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
