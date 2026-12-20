@@ -80,9 +80,25 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: part_assembly
+  - id: restart_plate_production
+    wave: 1
+    prerequisites: [iron_viaduct]
+    scenario: restart_plate_production
+    proves: Restore power to the west span and verify fresh Iron Plates in its native buffer.
+    status: implemented
+    evidence: ""
+
+  - id: restart_cable_production
     wave: 1
     prerequisites: [iron_viaduct, copper_pavilion]
+    scenario: restart_cable_production
+    proves: Restore power to the Pavilion and verify fresh Cable in its native buffer.
+    status: implemented
+    evidence: ""
+
+  - id: part_assembly
+    wave: 1
+    prerequisites: [restart_plate_production, restart_cable_production]
     scenario: part_assembly
     proves: Pay Part Assembly with the outputs of the starter factories.
     status: planned
