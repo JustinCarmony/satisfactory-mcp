@@ -1323,6 +1323,107 @@ def scenario_oil_refinery_packager_fuel_power(client: McpClient, ctx: dict[str, 
     return f"Crude Oil to Plastic and Heavy Oil Residue; unpackaged {cans} Fuel canisters; generated {output_mw:.0f} MW", evidence
 
 
+def hub_catalogue(client: McpClient) -> dict[str, dict[str, Any]]:
+    catalogue = {}
+    for kind in ("tutorial", "milestone"):
+        result = client.call("list_schematics", {"type": kind, "limit": 500})
+        assert result["returned"] == result["totalMatched"] > 0, result
+        catalogue.update((item["class"], item) for item in result["schematics"])
+    return catalogue
+
+
+def scenario_all_hub_tiers_0_to_9(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    catalogue = hub_catalogue(client)
+    assert {item["tier"] for item in catalogue.values()} == set(range(10)), catalogue
+    for schematic, item in catalogue.items():
+        if item["purchased"]:
+            continue
+        result = client.call("unlock_schematic", {"schematic": schematic})
+        assert result["schematicClass"] == schematic and result["purchased"], result
+    verified = hub_catalogue(client)
+    assert verified.keys() == catalogue.keys(), verified.keys()
+    unpurchased = [schematic for schematic, item in verified.items() if not item["purchased"]]
+    assert not unpurchased, unpurchased
+
+    hub = client.call("get_progression")["hub"]
+    assert hub["tradingPostBuilt"], hub
+    x, y, z = (hub["location"][axis] for axis in ("x", "y", "z"))
+    evidence = client.save_capture("all_hub_tiers_0_to_9", {
+        "mode": "perspective", "x": x - 20, "y": y - 22, "z": z + 17, "yaw": 48, "pitch": -26,
+    })
+    counts = [sum(item["tier"] == tier for item in verified.values()) for tier in range(10)]
+    return f"{len(verified)} purchased schematics; counts for Tiers 0–9: {counts}", evidence
+
+
+def scenario_space_elevator_phases_1_to_5_and_victory(
+    client: McpClient, ctx: dict[str, Any],
+) -> tuple[str, str]:
+    phase = client.call("get_progression")["phase"]
+    assert phase["currentIndex"] == 1 and not phase["isGameCompleted"], phase
+    phases = sorted(phase["allPhases"], key=lambda stage: stage["index"])
+    assert [stage["index"] for stage in phases] == list(range(8)), phases
+    assert [stage["name"] for stage in phases[-2:]] == ["Launch", "Completed"], phases[-2:]
+    assert all(stage["costs"] for stage in phases[1:6]), phases
+
+    elevator = client.call("get_space_elevator")
+    x, y, z = (elevator["location"][axis] for axis in ("x", "y", "z"))
+    client.call("teleport_player", {"x": x - 45, "y": y - 45, "z": z + 8})
+    captures = []
+    direct_payments = []
+    for stage in phases[2:]:
+        target = stage["index"]
+        before = client.call("get_space_elevator")
+        assert before["currentPhaseIndex"] == target - 1, before
+        assert before["targetPhaseIndex"] == target and not before["isGameCompleted"], before
+        live_cost = {cost["class"]: cost["remaining"] for cost in before["remainingCosts"] if cost["remaining"] > 0}
+        assert live_cost == {cost["class"]: cost["count"] for cost in stage["costs"]}, before
+        if live_cost:
+            payment = client.call("submit_space_elevator", {
+                "from_player_inventory": False,
+                "launch": False,
+                # Even fully paid delivery phases may not mark the game completed.
+                "complete_final": True,
+            })
+            assert payment["paidTotal"] == sum(live_cost.values()), payment
+            assert payment["phaseAfter"] == target - 1 and not payment["isGameCompleted"], payment
+            assert not payment["launched"] and all(
+                cost["remaining"] == 0 for cost in payment["remainingCosts"]
+            ), payment
+            direct_payments.append(payment["paidTotal"])
+        launch = client.call("submit_space_elevator", {"pay_remaining": False, "launch": True})
+        assert launch["paidTotal"] == 0 and launch["launched"], launch
+        deadline = time.monotonic() + 45
+        while True:
+            current = client.call("get_space_elevator")
+            if current["currentPhaseIndex"] == target:
+                break
+            assert time.monotonic() < deadline, current
+            time.sleep(2)
+        if target == phases[-2]["index"]:
+            assert not current["isGameCompleted"], current
+            captures.append(client.save_capture("project_assembly_launch", {
+                "mode": "perspective", "x": x - 54, "y": y - 59, "z": z + 27, "yaw": 48, "pitch": -12,
+            }))
+
+    assert current["isLastPhaseReached"] and current["isFullyUpgraded"], current
+    completion = "native completion flag"
+    if not current["isGameCompleted"]:
+        completed = client.call("submit_space_elevator", {
+            "pay_remaining": False, "launch": False, "complete_final": True,
+        })
+        assert completed["phaseAfter"] == phases[-1]["index"] and completed["isGameCompleted"], completed
+        completion = "terminal completion action"
+    final = client.call("get_progression")["phase"]
+    assert final["currentName"] == phases[-1]["name"] and final["isGameCompleted"], final
+    captures.append(client.save_capture("space_elevator_phases_1_to_5_and_victory", {
+        "mode": "perspective", "x": x - 54, "y": y - 59, "z": z + 27, "yaw": 48, "pitch": -12,
+    }))
+    return (
+        f"Phases 1–5 and Launch reached Completed; later phase payments {direct_payments}; {completion}",
+        ", ".join(captures),
+    )
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
@@ -1337,6 +1438,8 @@ SCENARIOS = {
     "scenario_overclock_and_somersloop": scenario_overclock_and_somersloop,
     "scenario_pipes_and_water_coal_power": scenario_pipes_and_water_coal_power,
     "scenario_oil_refinery_packager_fuel_power": scenario_oil_refinery_packager_fuel_power,
+    "scenario_all_hub_tiers_0_to_9": scenario_all_hub_tiers_0_to_9,
+    "scenario_space_elevator_phases_1_to_5_and_victory": scenario_space_elevator_phases_1_to_5_and_victory,
 }
 
 

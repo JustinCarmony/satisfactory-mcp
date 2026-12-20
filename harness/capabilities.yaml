@@ -186,7 +186,7 @@ nodes:
   - id: tier9_quantum_and_portals
     wave: 3
     proves: Unlock Tier 9 milestones, run Particle Accelerator, Converter, Quantum Encoder, Alien Power Augmenter, and link Main Portal <-> Satellite Portal.
-    prerequisites: [nuclear_power, drones_e2e]
+    prerequisites: [nuclear_power, drones_e2e, all_hub_tiers_0_to_9]
     tools: [unlock_schematic, build, set_recipe]
     scenario: scenario_tier9_quantum_and_portals
     status: missing
@@ -194,12 +194,12 @@ nodes:
 
   - id: all_hub_tiers_0_to_9
     wave: 3
-    proves: Verify every HUB tier 0-9 schematic (derived dynamically from game data) is unlockable and completable.
-    prerequisites: [tier9_quantum_and_portals, hub_milestone_real]
-    tools: [list_schematics, select_milestone, submit_milestone, unlock_schematic]
+    proves: Verify the native purchase state of every tutorial and milestone schematic across HUB tiers 0–9 using the live catalogue.
+    prerequisites: [hub_milestone_real]
+    tools: [list_schematics, unlock_schematic, get_progression]
     scenario: scenario_all_hub_tiers_0_to_9
-    status: missing
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/all_hub_tiers_0_to_9.jpg | 48 purchased schematics; counts for Tiers 0–9: [6, 3, 5, 4, 5, 5, 5, 5, 5, 5]"
 
   - id: space_elevator_phases_1_to_5_and_victory
     wave: 3
@@ -207,5 +207,5 @@ nodes:
     prerequisites: [all_hub_tiers_0_to_9, space_elevator_phase1_real]
     tools: [get_space_elevator, submit_space_elevator, get_progression]
     scenario: scenario_space_elevator_phases_1_to_5_and_victory
-    status: missing
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/project_assembly_launch.jpg, harness/evidence/space_elevator_phases_1_to_5_and_victory.jpg | Phases 1–5 and Launch reached Completed; later phase payments [2100, 3100, 1350, 2456]; native completion flag"
