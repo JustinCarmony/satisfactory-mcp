@@ -249,6 +249,68 @@ class FactoryRun:
         return build_concrete_quarry(self)
 
 
+    def copper_pavilion(self):
+        return build_copper_pavilion(self)
+
+
+def connect_belt(run, source, destination):
+    start_status = machine_status_at(run.client, source["at"], source["built"])
+    end_status = machine_status_at(run.client, destination["at"], destination["built"])
+    start = next(port for port in start_status["connections"] if port["dir"] == "out")
+    end = next(port for port in end_status["connections"] if port["dir"] == "in")
+    belt = run.mutate("build_belt", {
+        **{f"from_{axis}": start[f"c{axis}"] for axis in ("x", "y", "z")},
+        **{f"to_{axis}": end[f"c{axis}"] for axis in ("x", "y", "z")},
+        "radius_m": 1, "query": "Conveyor Belt Mk.1",
+    })
+    if belt["from"]["class"] != source["built"] or belt["to"]["class"] != destination["built"]:
+        raise McpError(f"The belt did not connect the intended machines: {belt}")
+
+
+def pole_anchor(pole):
+    return {**pole["at"], "z": pole["at"]["z"] + 5}
+
+
+def connect_power(run, pole, machines):
+    anchor = pole_anchor(pole)
+    for machine in machines:
+        socket = machine_status_at(run.client, machine["at"], machine["built"])["powerSockets"][0]
+        wire = run.mutate("wire", {
+            **{f"{axis}1": value for axis, value in anchor.items()},
+            **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 5, "r2": 1,
+        })
+        if not wire["sameCircuit"] or wire["b"]["class"] != machine["built"]:
+            raise McpError(f"The wire did not connect the intended machine: {wire}")
+
+
+def stock_burner(run, burner, count=40):
+    cache = run.log["starter_supply"]["fuelContainers"][0]
+    take = run.mutate("transfer_machine_item", {
+        **cache["at"], "slot": "storage", "item": FUEL, "count": count, "to_machine": False,
+    })
+    if take["moved"] != count:
+        raise McpError(f"The starter cache could not supply the planned fuel: {take}")
+    fuel = run.mutate("transfer_machine_item", {
+        **burner["at"], "slot": "fuel", "item": FUEL, "count": count,
+    })
+    if fuel["moved"] != count:
+        raise McpError(f"Could not transfer the starter Biomass from player inventory to the burner: {fuel}")
+
+
+def wait_for_storage(run, store, item, minimum, timeout):
+    deadline = time.monotonic() + timeout
+    area = {f"near_{axis}": value for axis, value in store["at"].items()}
+    while True:
+        storage = run.client.call("list_storages", {**area, "radius_m": 2})["storages"]
+        count = sum(inventory_item_count(box["items"], item) for box in storage)
+        if count >= minimum:
+            return count
+        if time.monotonic() >= deadline:
+            raise McpError(f"No verified delivery of {minimum} {item}: {storage}")
+        time.sleep(2)
+
+
+
 def build_concrete_quarry(run):
     limestone = run.log["site_survey"]["resources"]["Limestone"][0]
     miner = run.place(
@@ -294,50 +356,71 @@ def build_concrete_quarry(run):
     if recipe["recipe"] != "Recipe_Concrete_C":
         raise McpError(f"The quarry selected the wrong recipe: {recipe}")
 
-    for source, destination in ((miner, quarry), (quarry, store)):
-        from_status = machine_status_at(run.client, source["at"], source["built"])
-        to_status = machine_status_at(run.client, destination["at"], destination["built"])
-        start = next(port for port in from_status["connections"] if port["dir"] == "out")
-        end = next(port for port in to_status["connections"] if port["dir"] == "in")
-        belt = run.mutate("build_belt", {
-            **{f"from_{axis}": start[f"c{axis}"] for axis in ("x", "y", "z")},
-            **{f"to_{axis}": end[f"c{axis}"] for axis in ("x", "y", "z")},
-            "radius_m": 1, "query": "Conveyor Belt Mk.1",
-        })
-        if belt["from"]["class"] != source["built"] or belt["to"]["class"] != destination["built"]:
-            raise McpError(f"A quarry belt snapped to an unexpected machine: {belt}")
-    anchor = {**pole["at"], "z": pole["at"]["z"] + 5}
-    for machine in (miner, quarry, burner):
-        socket = machine_status_at(run.client, machine["at"], machine["built"])["powerSockets"][0]
-        wire = run.mutate("wire", {
-            **{f"{axis}1": value for axis, value in anchor.items()},
-            **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 5, "r2": 1,
-        })
-        if not wire["sameCircuit"] or wire["b"]["class"] != machine["built"]:
-            raise McpError(f"Quarry wiring did not reach the intended machine: {wire}")
-
-    cache = run.log["starter_supply"]["fuelContainers"][0]
-    take = run.mutate("transfer_machine_item", {
-        **cache["at"], "slot": "storage", "item": FUEL, "count": 40, "to_machine": False,
-    })
-    fuel = run.mutate("transfer_machine_item", {
-        **burner["at"], "slot": "fuel", "item": FUEL, "count": take["moved"],
-    })
-    if fuel["moved"] != 40:
-        raise McpError(f"Could not transfer Biomass from the starter cache into the quarry burner: {fuel}")
-    run.mutate("reset_power_fuse", {**anchor, "radius_m": 5})
-    until = time.monotonic() + 160
-    area = {f"near_{axis}": value for axis, value in store["at"].items()}
-    while True:
-        storage = run.client.call("list_storages", {**area, "radius_m": 2})["storages"]
-        concrete = sum(inventory_item_count(box["items"], "Concrete") for box in storage)
-        if concrete >= 5:
-            break
-        if time.monotonic() >= until:
-            raise McpError(f"No Concrete reached the quarry buffer: {storage}")
-        time.sleep(2)
+    connect_belt(run, miner, quarry)
+    connect_belt(run, quarry, store)
+    connect_power(run, pole, (miner, quarry, burner))
+    stock_burner(run, burner)
+    run.mutate("reset_power_fuse", {**pole_anchor(pole), "radius_m": 5})
+    concrete = wait_for_storage(run, store, "Concrete", 5, 160)
     return {"summary": f"Native quarry belt delivered {concrete} Concrete", "buffer": store,
             "save": run.save("factory_first_quarry"), "screenshot": run.viewport("04-quarry-first-output")}
+
+
+
+def build_copper_pavilion(run):
+    copper = run.log["site_survey"]["resources"]["Copper Ore"][0]
+    if math.hypot(copper["x"] + 333, copper["y"] - 2316) > 5:
+        raise McpError(f"The Copper Pavilion layout needs its surveyed ridge: {copper}")
+    miner = run.place(
+        "Miner Mk.1", copper["x"], copper["y"], copper["z"], allow_synthetic_node_placement=True,
+    )
+    # Two long wings and one crossing at the back leave most of the center open.
+    plane = -17.5
+    wings = [(x, y) for x in (-332, -308) for y in range(2340, 2381, 8)]
+    gallery = [(x, y) for x in (-324, -316) for y in (2372, 2380)]
+    utility = [(-324, 2340), (-316, 2340), (-316, 2348)]
+    for x, y in wings + gallery + utility:
+        run.place("Foundation (1\u202fm)", x, y, plane, flat_z=plane, grid=8)
+
+    def deck(name, x, y, yaw=0):
+        return run.place(name, x, y, plane + 0.6, flat_z=plane + 0.51, yaw=yaw)
+
+    smelter = deck("Smelter", -332, 2344)
+    coiler = deck("Constructor", -332, 2358)
+    wire_buffer = deck("Storage Container", -332, 2371)
+    cabler = deck("Constructor", -308, 2372, yaw=180)
+    cable_buffer = deck("Storage Container", -308, 2355, yaw=180)
+    burner = deck("Desc_GeneratorBiomass_Automated_C", -316, 2340)
+    pole_a = deck("Power Pole Mk.1", -325, 2342)
+    pole_b = deck("Power Pole Mk.1", -308, 2380)
+    for actor, recipe in ((smelter, "Recipe_IngotCopper_C"), (coiler, "Recipe_Wire_C"), (cabler, "Recipe_Cable_C")):
+        selected = run.mutate("set_recipe", {**actor["at"], "recipe": recipe})
+        if selected["recipe"] != recipe:
+            raise McpError(f"The pavilion machine did not select {recipe}: {selected}")
+
+    left, right = pole_anchor(pole_a), pole_anchor(pole_b)
+    joined = run.mutate("wire", {
+        **{f"{axis}1": value for axis, value in left.items()},
+        **{f"{axis}2": value for axis, value in right.items()}, "r1": 5, "r2": 5,
+    })
+    if not joined["sameCircuit"]:
+        raise McpError(f"The pavilion power poles did not join: {joined}")
+    connect_power(run, pole_a, (burner, miner, smelter))
+    connect_power(run, pole_b, (coiler, cabler))
+    for a, b in ((miner, smelter), (smelter, coiler), (coiler, wire_buffer), (cabler, cable_buffer)):
+        connect_belt(run, a, b)
+    stock_burner(run, burner)
+    run.mutate("reset_power_fuse", {**left, "radius_m": 5})
+
+    # Fill part of the Wire buffer before opening the Cable wing to prove both outputs.
+    wire = wait_for_storage(run, wire_buffer, "Wire", 10, 170)
+    connect_belt(run, wire_buffer, cabler)
+    cable = wait_for_storage(run, cable_buffer, "Cable", 5, 165)
+    return {
+        "summary": f"U-shaped pavilion delivered {wire} Wire and {cable} Cable into its two buffers",
+        "wireBuffer": wire_buffer, "cableBuffer": cable_buffer,
+        "save": run.save("factory_first_copper"), "screenshot": run.viewport("08-copper-first-output"),
+    }
 
 
 

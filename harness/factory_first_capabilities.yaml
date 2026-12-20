@@ -53,7 +53,7 @@ nodes:
     prerequisites: [concrete_quarry]
     scenario: copper_pavilion
     proves: A courtyard routes copper around the perimeter and fills Wire and Cable buffers.
-    status: planned
+    status: implemented
     evidence: ""
 
   - id: part_assembly
