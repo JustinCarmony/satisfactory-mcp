@@ -104,9 +104,14 @@ movement or turns reported by the game.
 
 Publish the journal receipt before handing off to a new checkout. Until the
 receipt is present, the local attempt holds subsequent runs. If a run stops
-partway, `--status` identifies the attempt and recovery save. Inspect the
-journal and game, then reconcile or restore the campaign before releasing the
-hold with `--acknowledge-interruption NODE`. To pause unattended game changes,
+partway, `--status` identifies the attempt and recovery save, and the attempt
+lists each game change it requested. Inspect the journal and game, then
+reconcile or restore the campaign before releasing the hold with
+`--acknowledge-interruption NODE`. When the Iron Viaduct borrows Wire, it puts
+the Copper Pavilion's Cable Constructor on standby so Wire collects in the
+upstream buffer. A `pavilion-standby.json` marker in the state directory lets
+a resumed run restart Cable production. A standby with no marker stops the run
+before it changes anything. To pause unattended game changes,
 create `satisfactory-factory-first/pause` under `$XDG_STATE_HOME` or
 `~/.local/state`. Remove that file when ready to resume.
 

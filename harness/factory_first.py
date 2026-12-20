@@ -87,6 +87,8 @@ class FactoryRun:
         self.log = read_json(self.state_file)
         self.player_pose = None
         self.unattended = unattended
+        self.attempt = {}
+        self.attempt_file = None
         self.world_id = self.guard()["worldId"]
         if unattended:
             self.player_pose = self.idle_pose()
@@ -118,6 +120,10 @@ class FactoryRun:
             raise McpError(f"This operation is outside the Factory First build loop: {tool}")
         self.guard()
         self.check_takeover()
+        if self.attempt_file is not None and self.attempt:
+            # A held attempt lists every requested change so recovery can be planned from it.
+            self.attempt.setdefault("mutations", []).append({"tool": tool, "args": args})
+            write_json(self.attempt_file, self.attempt)
         return self.client.call(tool, args)
 
     def phase_one_open(self):
@@ -528,45 +534,70 @@ def withdraw(run, actor, item, count, slot="storage"):
         raise McpError(f"Could not withdraw {count} {item}: {result}")
 
 
-def supply_viaduct_wire(run, count):
-    buffer = run.log["copper_pavilion"]["wireBuffer"]
-    if storage_count(run, buffer, "Wire") >= count:
-        withdraw(run, buffer, "Wire", count)
-        return 0
+PAVILION_CABLER = {"at": point(-308, 2372, -17), "built": "Build_ConstructorMk1_C"}
+PAVILION_BURNER = {"at": point(-316, 2340, -17), "built": "Build_GeneratorBiomass_Automated_C"}
+PAVILION_FUSE = point(-325, 2342, -12)
+PAVILION_BOOTSTRAP_FUEL = 12
+WIRE_BOOTSTRAP_TIMEOUT = 150
 
-    # Standby keeps the Cable constructor from spending Wire while its input
-    # accepts new spools from the connected buffer.
-    cabler = {"at": point(-308, 2372, -17), "built": "Build_ConstructorMk1_C"}
-    burner = {"at": point(-316, 2340, -17), "built": "Build_GeneratorBiomass_Automated_C"}
-    status = machine_status_at(run.client, cabler["at"], cabler["built"])
+
+def pavilion_standby_marker():
+    return STATE_DIR / "pavilion-standby.json"
+
+
+def set_pavilion_standby(run, standby):
+    result = run.mutate("configure_machine", {**PAVILION_CABLER["at"], "radius_m": 1, "standby": standby})
+    if result["standby"] != standby:
+        action = "put the Pavilion's Cable Constructor on standby" if standby else "restart the Pavilion's Cable Constructor"
+        raise McpError(f"Could not {action}: {result}")
+
+
+def supply_viaduct_wire(run, count):
+    """Borrow Wire from the Copper Pavilion buffer and return the Biomass spent doing it.
+
+    A Constructor on standby stops pulling from its input belt, so pausing the
+    Cable wing lets new Wire collect in the upstream buffer. A marker file
+    records that this harness owns the standby, so a run that resumes after an
+    interruption restores Cable production instead of leaving it paused.
+    """
+    buffer = run.log["copper_pavilion"]["wireBuffer"]
+    marker = pavilion_standby_marker()
+    status = machine_status_at(run.client, PAVILION_CABLER["at"], PAVILION_CABLER["built"])
     if status["recipe"] != "Recipe_Cable_C":
         raise McpError(f"The Copper Pavilion Cable wing changed: {status}")
-    machine_status_at(run.client, burner["at"], burner["built"])
-    was_paused = status["isPaused"]
-    if not was_paused:
-        standby = run.mutate("configure_machine", {**cabler["at"], "radius_m": 1, "standby": True})
-        if not standby["standby"]:
-            raise McpError(f"Could not put the Pavilion's Cable Constructor on standby: {standby}")
-    stock_burner(run, burner, 12)
-    fuse = run.mutate("reset_power_fuse", {**point(-325, 2342, -12), "radius_m": 5})
-    if fuse["isTripped"]:
-        raise McpError(f"The Copper Pavilion did not restart: {fuse}")
-    deadline = time.monotonic() + 110
-    while True:
-        status = machine_status_at(run.client, cabler["at"], cabler["built"])
-        available = inventory_item_count(status["inputInventory"], "Wire")
-        if available >= count:
-            break
-        if time.monotonic() >= deadline:
-            raise McpError(f"The Copper Pavilion sent {available} of {count} needed Wire to the Cable input")
-        run.check_takeover()
-        time.sleep(2)
-    withdraw(run, cabler, "Wire", count, slot="input")
-    if not was_paused:
-        restored = run.mutate("configure_machine", {**cabler["at"], "radius_m": 1, "standby": False})
-        if restored["standby"]:
-            raise McpError(f"Could not restart the Pavilion's Cable Constructor: {restored}")
-    return 12
+    if status["isPaused"] and not marker.exists():
+        raise McpError(
+            "The Pavilion's Cable Constructor is on standby without a Factory First marker. "
+            "Inspect it, then restore the recovery save or restart it before borrowing Wire"
+        )
+
+    fuel = 0
+    if storage_count(run, buffer, "Wire") < count:
+        machine_status_at(run.client, PAVILION_BURNER["at"], PAVILION_BURNER["built"])
+        if not status["isPaused"]:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            write_json(marker, {
+                "attemptId": (getattr(run, "attempt", None) or {}).get("id"),
+                "setAt": datetime.now(ZoneInfo("America/Denver")).isoformat(timespec="seconds"),
+                "machine": PAVILION_CABLER,
+            })
+            set_pavilion_standby(run, True)
+        stock_burner(run, PAVILION_BURNER, PAVILION_BOOTSTRAP_FUEL)
+        fuel = PAVILION_BOOTSTRAP_FUEL
+        fuse = run.mutate("reset_power_fuse", {**PAVILION_FUSE, "radius_m": 5})
+        if fuse["isTripped"]:
+            raise McpError(f"The Copper Pavilion did not restart: {fuse}")
+        deadline = time.monotonic() + WIRE_BOOTSTRAP_TIMEOUT
+        while (available := storage_count(run, buffer, "Wire")) < count:
+            if time.monotonic() >= deadline:
+                raise McpError(f"The Copper Pavilion buffered {available} of {count} needed Wire")
+            run.check_takeover()
+            time.sleep(2)
+    withdraw(run, buffer, "Wire", count)
+    if marker.exists():
+        set_pavilion_standby(run, False)
+        marker.unlink()
+    return fuel
 
 
 def build_iron_viaduct_plates(run):
@@ -682,6 +713,7 @@ def run_step(run, node, attempt_file=None):
             "recoverySave": f"factory_first_before_{name}_{attempt_id[:8]}",
         }
         write_json(attempt_file, attempt)
+        run.attempt, run.attempt_file = attempt, attempt_file
     try:
         if attempt:
             run.save(attempt["recoverySave"])
