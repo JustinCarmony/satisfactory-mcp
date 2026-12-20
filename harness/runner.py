@@ -1446,13 +1446,13 @@ def scenario_resource_well_and_blender(client: McpClient, ctx: dict[str, Any]) -
     sx, sy = satellite["x"], satellite["y"]
     ox, oy, _ = find_clear_flat_origin(client, sx - 54, sy + 8)
     plane = max(satellite["z"], z, *(ground_z(client, ox + i * 8, oy + j * 8)
-                for i in range(8) for j in range(5))) + 2.5
-    build_platform(client, ox, oy, plane, 8, 5)
+                for i in range(8) for j in range(7))) + 2.5
+    build_platform(client, ox, oy, plane, 8, 7)
 
     def place(name: str, dx: float, dy: float, **options: Any) -> dict[str, Any]:
-        return build_with_recipe_cost(client, name, ox + dx, oy + dy, plane + 0.6, **options)
+        return build_with_recipe_cost(client, name, ox + dx, oy + dy, plane + 0.6, flat_z=plane + 0.51, **options)
 
-    poles = [place("Power Pole Mk.3", offset, 0) for offset in (10, 48)]
+    poles = [place("Power Pole Mk.3", offset, 0) for offset in (8, 48)]
     pole_positions = [{**pole["at"], "z": pole["at"]["z"] + 10} for pole in poles]
 
     def link(start: dict[str, float], end: dict[str, float], r1: int = 3, r2: int = 2) -> None:
@@ -1479,7 +1479,7 @@ def scenario_resource_well_and_blender(client: McpClient, ctx: dict[str, Any]) -
     bio = next(row for row in recipes if row["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
     for ix in range(10):
         ensure_items(client, bio["ingredients"])
-        burner = place("Desc_GeneratorBiomass_Automated_C", 4 + (ix % 5) * 11, 12 + (ix // 5) * 8)
+        burner = place("Desc_GeneratorBiomass_Automated_C", 8 + (ix % 5) * 8, 8 + (ix // 5) * 8)
         load_storage(burner, "Solid Biofuel", 100)
         connect(burner, int(ix % 5 >= 2))
     connect(pressurizer, 1)
@@ -1499,8 +1499,8 @@ def scenario_resource_well_and_blender(client: McpClient, ctx: dict[str, Any]) -
         client, "Resource Well Extractor", sx, sy, satellite["z"], allow_synthetic_node_placement=True,
     )
     assert extractor["nodeSnap"], extractor
-    blender = place("Blender", 35, 37, yaw=180, flat_z=plane + 0.51)
-    packager = place("Packager", 10, 33)
+    blender = place("Blender", 40, 40, yaw=180)
+    packager = place("Packager", 16, 32)
     for actor, recipe in ((blender, "Recipe_NitricAcid_C"), (packager, "Recipe_UnpackageWater_C")):
         result = client.call("set_recipe", {**actor["at"], "recipe": recipe})
         assert result["recipe"] == recipe, result
@@ -1521,7 +1521,11 @@ def scenario_resource_well_and_blender(client: McpClient, ctx: dict[str, Any]) -
     inputs = sorted(ports(blender, "in"), key=lambda port: port["name"])
     assert len(inputs) == 2, inputs
     ensure_items(client, [{"item": "Copper Sheet", "count": 120}])
-    pipe_between(client, ports(extractor, "out")[0], inputs[0])
+    tank = place("Fluid Buffer", 56, 16)
+    tank_ports = sorted(ports(tank, "any"), key=lambda port: port["y"])
+    assert len(tank_ports) == 2, tank_ports
+    pipe_between(client, ports(extractor, "out")[0], tank_ports[0])
+    pipe_between(client, tank_ports[1], inputs[0])
     pipe_between(client, ports(packager, "out")[0], inputs[1])
     deadline = time.monotonic() + 180
     while True:
