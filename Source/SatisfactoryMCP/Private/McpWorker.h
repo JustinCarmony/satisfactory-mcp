@@ -10,6 +10,7 @@ class AFGCharacterPlayer;
 class UCapsuleComponent;
 class UFGInventoryComponent;
 class USkeletalMeshComponent;
+class UStaticMeshComponent;
 class UTextRenderComponent;
 class UWorldPartitionStreamingSourceComponent;
 class FJsonObject;
@@ -61,15 +62,16 @@ public:
 	virtual FVector GetRealActorLocation() override { return GetActorLocation(); }
 	virtual FRotator GetRealActorRotation() override { return GetActorRotation(); }
 	virtual UTexture2D* GetActorRepresentationTexture() override { return MarkerTexture; }
-	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override { return nullptr; }
+	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override { return MarkerMaterial; }
 	virtual FText GetActorRepresentationText() override { return FText::FromString(WorkerName); }
 	virtual FLinearColor GetActorRepresentationColor() override { return FLinearColor(0.1f, 0.8f, 1.0f); }
-	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Player; }
+	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Default; }
 	virtual bool GetActorShouldShowInCompass() override { return true; }
 	virtual bool GetActorShouldShowOnMap() override { return true; }
 
 private:
 	void RefreshAppearance(AFGCharacterPlayer* Pioneer);
+	void ResolveMarkerTexture();
 	void RefreshLabel();
 	void AdvanceMove(float DeltaSeconds);
 	void TickQueue();
@@ -83,6 +85,8 @@ private:
 	UPROPERTY()
 	TObjectPtr<USkeletalMeshComponent> Mesh;
 	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> Helmet;
+	UPROPERTY()
 	TObjectPtr<UTextRenderComponent> Label;
 	UPROPERTY()
 	TObjectPtr<UWorldPartitionStreamingSourceComponent> Streaming;
@@ -90,6 +94,8 @@ private:
 	TObjectPtr<UFGInventoryComponent> Items;
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> MarkerTexture;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> MarkerMaterial;
 
 	UPROPERTY(SaveGame)
 	FString WorkerName;
