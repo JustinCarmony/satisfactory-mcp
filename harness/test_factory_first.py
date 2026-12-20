@@ -40,8 +40,25 @@ class ContinuousCampaignTest(unittest.TestCase):
                          "restart_cable_production")
         self.receipts["restart_cable_production"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["next"], "stockpile_viaduct_rods")
+        self.receipts["stockpile_viaduct_rods"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertIsNone(status["next"])
         self.assertEqual(status["readyForImplementation"], ["part_assembly"])
+
+    def test_stockpile_shortage_does_not_start_an_attempt(self):
+        node = next(node for node in self.nodes if node["id"] == "stockpile_viaduct_rods")
+        run = Mock(log={"iron_viaduct": {"constructor": {}, "buffer": {}},
+                        "iron_viaduct_rods": {"constructor": {}}})
+        run.client.call.return_value = {"positionMeters": campaign.point(0, 0, 0)}
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(campaign, "storage_count", return_value=499)):
+            attempt_file = pathlib.Path(directory) / "attempt.json"
+            with self.assertRaisesRegex(campaign.McpError, "499 of 500"):
+                campaign.run_step(run, node, attempt_file)
+            self.assertFalse(attempt_file.exists())
+        run.save.assert_not_called()
+        run.mutate.assert_not_called()
 
     def test_stop_on_pause_or_missing_opening_receipts(self):
         self.assertIsNone(campaign.campaign_status(self.nodes, self.receipts, {}, True)["next"])

@@ -96,9 +96,17 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: part_assembly
+  - id: stockpile_viaduct_rods
     wave: 1
     prerequisites: [restart_plate_production, restart_cable_production]
+    scenario: stockpile_viaduct_rods
+    proves: The east storage holds at least 500 native Screws and retains fresh Rods with the Screw Constructor in standby.
+    status: implemented
+    evidence: ""
+
+  - id: part_assembly
+    wave: 1
+    prerequisites: [restart_plate_production, restart_cable_production, stockpile_viaduct_rods]
     scenario: part_assembly
     proves: Pay Part Assembly with the outputs of the starter factories.
     status: planned
