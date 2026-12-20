@@ -28,6 +28,9 @@
 #include "Resources/FGResourceDescriptor.h"
 #include "Resources/FGResourceNode.h"
 #include "Resources/FGResourceDeposit.h"
+#include "FGWaterVolume.h"
+#include "Components/BrushComponent.h"
+#include "Hologram/FGWaterPumpHologram.h"
 #include "FGBuildableSubsystem.h" // FNetConstructionID lives here
 #include "FGLightweightBuildableSubsystem.h"
 #include "FGGamePhaseManager.h"
@@ -1411,6 +1414,25 @@ namespace
 			if (!H->HasActorBegunPlay())
 			{
 				H->DispatchBeginPlay();
+			}
+
+			if (H->IsA<AFGWaterPumpHologram>())
+			{
+				AFGWaterVolume* Water = McpInternal::FindWaterVolume(World, Target);
+				if (!Water)
+				{
+					H->Destroy();
+					Result = TEXT("{\"error\":\"water extractor must target an extractable water volume\"}");
+					return;
+				}
+				const FVector Surface = Water->GetPlacementLocation(Target);
+				FHitResult WaterHit = MakePointHit(Surface, Water, FVector::UpVector);
+				WaterHit.Component = Water->GetBrushComponent();
+				H->UpdateHologramPlacement(WaterHit);
+				const float Delta = FMath::UnwindDegrees(Yaw - H->GetActorRotation().Yaw);
+				if (!FMath::IsNearlyZero(Delta)) H->ScrollRotate(FMath::RoundToInt(Delta), 1);
+				Result = FinishHoloBuild(H, World, TEXT("build water extractor"), bDry);
+				return;
 			}
 
 			// Extractor holograms must snap onto a real resource-node actor: the vanilla
@@ -3517,8 +3539,13 @@ FString FMcpTools::GetToolsListJson()
 	,{"name":"transfer_machine_item","description":"Move an item between player inventory and the nearest factory's input, output or potential inventory. to_machine defaults to true. Returns the number moved and resulting inventories' counts. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"slot":{"type":"string","enum":["input","output","potential"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"to_machine":{"type":"boolean"}},"required":["x","y","z","slot","item"]}},
 	{"name":"configure_machine","description":"Set standby, clock speed and/or production multiplier on the nearest factory. The game applies pending clock and multiplier changes at production-cycle boundaries. Installed Power Shards and Somersloops determine the upper limits.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"standby":{"type":"boolean"},"clock_percent":{"type":"number"},"production_multiplier":{"type":"number"}},"required":["x","y","z"]}}
 	)json";
+	static const TCHAR* ToolsJsonPipes = LR"json(
+	,{"name":"get_pipe_status","description":"Read pipe connectors, fluid contents, flow per minute and head lift for nearby buildables. Coordinates and radius are in meters.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
+	{"name":"build_pipe","description":"Snap a pipeline between two nearby fluid ports. The source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. query defaults to Pipeline Mk.1.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3618,6 +3645,18 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	if (ToolName == TEXT("configure_machine"))
 	{
 		return ToolConfigureMachine(Args);
+	}
+	if (ToolName == TEXT("get_pipe_status"))
+	{
+		return ToolGetPipeStatus(Args);
+	}
+	if (ToolName == TEXT("build_pipe"))
+	{
+		return ToolBuildPipe(Args);
+	}
+	if (ToolName == TEXT("get_water_sites"))
+	{
+		return ToolGetWaterSites(Args);
 	}
 	if (ToolName == TEXT("give_item"))
 	{
@@ -3759,6 +3798,19 @@ namespace McpInternal
 	UWorld* GetGameWorld() { return ::GetGameWorld(); }
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec) { return ::RunOnGameThread(MoveTemp(Fn), TimeoutSec); }
 	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm) { return ::FindFactoryNear(World, At, RadiusCm); }
+	bool ResolveBuildRecipe(const FString& Query, TSubclassOf<UFGRecipe>& Recipe, FString& Product, TArray<FString>& Near)
+	{
+		return ::ResolveBuildRecipe(Query, Recipe, Product, Near);
+	}
+	FHitResult MakePointHit(const FVector& Position, AActor* Actor, const FVector& Normal)
+	{
+		return ::MakePointHit(Position, Actor, Normal);
+	}
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun)
+	{
+		return ::FinishHoloBuild(Hologram, World, Label, bDryRun);
+	}
+	FString HoloDisqualifierText(AFGHologram* Hologram) { return ::HoloDisqualifierText(Hologram); }
 
 	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field) { return ::ReflectObjectField(Obj, Field); }
 
