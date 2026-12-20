@@ -49,7 +49,7 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.assertEqual(status["next"], "start_courtyard_wire")
         self.receipts["start_courtyard_wire"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
-        self.assertEqual(status["readyForImplementation"], ["courtyard_reinforced_plates"])
+        self.assertEqual(status["next"], "courtyard_reinforced_plates")
 
     def test_part_assembly_only_counts_retrievable_rods(self):
         node = next(node for node in self.nodes if node["id"] == "part_assembly")
