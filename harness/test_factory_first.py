@@ -25,6 +25,24 @@ class CampaignBurnerRefillTest(unittest.TestCase):
         self.assertEqual(refund["count"], 38)
         self.assertEqual(refund["slot"], "storage")
 
+    def test_repeat_refill_leaves_a_powered_circuit_and_player_fuel_alone(self):
+        burner = campaign.PAVILION_BURNER
+        machine = campaign.PAVILION_CABLER
+        cache = {"at": campaign.point(0, 0, 0), "built": "Build_StorageContainerMk1_C"}
+        status = {"hasPower": True, "isProducing": True, "isPaused": False}
+        circuits = [("Cable", burner, campaign.PAVILION_FUSE, machine, cache, "Recipe_Cable_C")]
+        plan = circuits, [cache], [500], {"Cable": status}
+        run = Mock()
+        with (patch.object(campaign, "refill_campaign_burner", return_value=17),
+              patch.object(campaign, "storage_count", side_effect=[50, 53, 483]),
+              patch.object(campaign, "machine_status_at", return_value=status),
+              patch.object(campaign, "inv_counts", return_value={campaign.FUEL: 5})):
+            receipt = campaign.restore_courtyard_supply(run, plan, checkpoint="refill_test", repeat=True)
+        run.mutate.assert_not_called()
+        run.save.assert_called_once_with("factory_first_refill_test")
+        self.assertEqual(receipt["reserveAfter"], [483])
+        self.assertEqual(receipt["circuits"]["Cable"]["bufferAfter"], 53)
+
 
 class CampaignDispatchTest(unittest.TestCase):
     def test_courtyard_supply_and_plate_batch_dispatch_without_factory_run_methods(self):
