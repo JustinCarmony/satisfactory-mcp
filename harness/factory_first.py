@@ -122,11 +122,18 @@ class FactoryRun:
             raise McpError(f"This operation is outside the Factory First build loop: {tool}")
         self.guard()
         self.check_takeover()
+        entry = None
         if self.attempt_file is not None and self.attempt:
             # A held attempt lists every requested change so recovery can be planned from it.
-            self.attempt.setdefault("mutations", []).append({"tool": tool, "args": args})
+            entry = {"tool": tool, "args": args}
+            self.attempt.setdefault("mutations", []).append(entry)
             write_json(self.attempt_file, self.attempt)
-        return self.client.call(tool, args)
+        result = self.client.call(tool, args)
+        if entry is not None:
+            # The native reply is kept too, so a stopped attempt can be reconciled from it.
+            entry["result"] = result
+            write_json(self.attempt_file, self.attempt)
+        return result
 
     def phase_one_open(self):
         self.guard()
@@ -394,8 +401,11 @@ class FactoryRun:
         paid = self.mutate("submit_milestone", {
             "schematic": PART_ASSEMBLY, "from_player_inventory": True, "launch": True,
         })
-        if (not all(paid.get(key) for key in ("fromPlayerInventory", "isPaidOff", "purchased", "launched"))
-                or paid.get("class") != PART_ASSEMBLY or paid.get("remainingCost")):
+        # LaunchShip clears the native paid-off record, so a purchased schematic reports its
+        # full cost as remainingCost. Purchase, refunds and exact debits are the evidence.
+        if (not all(paid.get(key) is True for key in ("fromPlayerInventory", "isPaidOff", "purchased", "launched"))
+                or paid.get("class") != PART_ASSEMBLY or paid.get("refundedItems") != 0
+                or paid.get("shipAtTradingPost") is not False):
             raise McpError(f"The HUB did not complete Part Assembly: {paid}")
         after = inv_counts(self.client)
         if any(before[item] - after.get(item, 0) != count for item, count in costs.items()):
@@ -1145,6 +1155,116 @@ def part_assembly_plan(run):
     return costs, withdrawals
 
 
+def reconcile_part_assembly(run, attempt):
+    """Prove a stopped Part Assembly attempt already paid and launched, without paying again."""
+    try:
+        return _reconcile_part_assembly(run, attempt)
+    except (KeyError, TypeError, IndexError, AttributeError) as error:
+        raise McpError(f"The held Part Assembly attempt or its receipts are incomplete: {error!r}") from error
+
+
+def _reconcile_part_assembly(run, attempt):
+    mutations = list(attempt.get("mutations") or [])
+    # An earlier reconcile may have saved the receipt checkpoint before stopping; it is safe to retry.
+    receipt_save = {"tool": "save_game", "args": {"name": "factory_first_part_assembly"}}
+    while mutations and {key: mutations[-1].get(key) for key in receipt_save} == receipt_save:
+        mutations.pop()
+    tools = [row["tool"] for row in mutations]
+    if (len(tools) < 3 or {key: mutations[0].get(key) for key in ("tool", "args")}
+            != {"tool": "save_game", "args": {"name": attempt["recoverySave"]}}
+            or any(tool != "transfer_machine_item" for tool in tools[1:-2])
+            or tools[-2:] != ["select_milestone", "submit_milestone"]
+            or mutations[-2]["args"] != {"schematic": PART_ASSEMBLY}
+            or mutations[-1]["args"] != {"schematic": PART_ASSEMBLY, "from_player_inventory": True, "launch": True}):
+        raise McpError(
+            "The held attempt is not a Part Assembly payment (recovery save, factory withdrawals, "
+            f"select, launch) that stopped after submission: {tools}"
+        )
+    paid = mutations[-1].get("result")
+    if paid is not None and (
+            paid.get("class") != PART_ASSEMBLY or paid.get("refundedItems") != 0
+            or paid.get("shipAtTradingPost") is not False
+            or not all(paid.get(key) is True for key in ("fromPlayerInventory", "isPaidOff", "purchased", "launched"))):
+        raise McpError(f"The held submission reply does not show a launched payment: {paid}")
+
+    screw = run.log["iron_viaduct"]["constructor"]
+    sources = {
+        ("Iron Plate", "storage"): run.log["iron_viaduct_plates"]["buffer"],
+        ("Iron Rod", "storage"): run.log["iron_viaduct_rods"]["buffer"],
+        ("Iron Rod", "input"): screw,
+        ("Screws", "storage"): run.log["iron_viaduct"]["buffer"],
+        ("Cable", "storage"): run.log["copper_pavilion"]["cableBuffer"],
+    }
+    withdrawn, actual = {}, {}
+    for row in mutations[1:-2]:
+        args = row["args"]
+        actor = sources.get((args.get("item"), args.get("slot")))
+        if (actor is None or args.get("to_machine") is not False or args.get("radius_m") != 1
+                or {axis: args.get(axis) for axis in ("x", "y", "z")} != actor["at"]
+                or not isinstance(args.get("count"), int) or args["count"] <= 0):
+            raise McpError(f"The held attempt withdrew from outside the recorded factory buffers: {args}")
+        moved = row.get("result")
+        if moved is not None and (moved.get("moved") != args["count"] or moved.get("machine") != actor["built"]):
+            raise McpError(f"A held withdrawal did not move what it requested: {moved}")
+        withdrawn[args["item"]] = withdrawn.get(args["item"], 0) + args["count"]
+        source = actual.setdefault("screwConstructorInput" if args["slot"] == "input" else "storage", {})
+        source[args["item"]] = source.get(args["item"], 0) + args["count"]
+
+    run.guard()
+    milestone = part_assembly_schematic(run)
+    if milestone.get("purchased") is not True:
+        raise McpError("Part Assembly is not purchased in the native schematic catalog; restore the recovery save instead")
+    costs = {row["item"]: row["count"] for row in milestone["cost"]}
+    if costs.keys() != {item for item, _ in sources} or any(withdrawn.get(item, 0) > count for item, count in costs.items()):
+        raise McpError(f"The held withdrawals {withdrawn} do not fit the native Part Assembly cost {costs}")
+    active = run.client.call("get_progression")["hub"].get("activeSchematic") or {}
+    if active.get("class") == PART_ASSEMBLY:
+        raise McpError("The HUB still has Part Assembly selected")
+    # The harness confirmed the player held the full cost before submitting, and the native
+    # payment takes at most the cost. Zero left now means each debit was exactly the cost.
+    inventory = inv_counts(run.client)
+    leftover = {item: inventory.get(item, 0) for item in costs if inventory.get(item, 0)}
+    if leftover:
+        raise McpError(f"The player now holds Part Assembly materials, so the exact debit is unproven: {leftover}")
+    return {
+        "summary": (
+            "Reconciled the launched Part Assembly payment from native factory materials "
+            "without paying again"
+        ),
+        "costs": costs, "withdrawals": actual, "schematic": PART_ASSEMBLY,
+        "reconciledFrom": attempt["id"],
+        **({"freighterReturnSeconds": paid["timeUntilShipReturn"]} if paid and "timeUntilShipReturn" in paid else {}),
+    }
+
+
+RECONCILERS = {"part_assembly": reconcile_part_assembly}
+
+
+def reconcile_attempt(run, attempt, attempt_file, *, check_only=False):
+    """Record a receipt for a held attempt whose game change already landed."""
+    name = attempt["node"]
+    reconciler = RECONCILERS.get(name)
+    if reconciler is None:
+        raise McpError(f"{name} has no forward reconciliation; inspect and restore the recovery save")
+    if attempt.get("worldId") != run.world_id:
+        raise McpError(f"The held attempt ran in world {attempt.get('worldId')}, but world {run.world_id} is loaded")
+    evidence = reconciler(run, attempt)
+    if check_only:
+        return evidence
+    run.attempt, run.attempt_file = attempt, attempt_file
+    outcome = {
+        **evidence,
+        "screenshot": run.viewport(name),
+        "save": run.save(f"factory_first_{name}"),
+    }
+    run.guard()
+    outcome["attemptId"] = attempt["id"]
+    outcome["reconciled"] = True
+    run.record(name, outcome)
+    attempt_file.unlink()
+    return outcome
+
+
 def run_step(run, node, attempt_file=None):
     name = node["id"]
     scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
@@ -1194,7 +1314,13 @@ def main():
     operation.add_argument("--next", action="store_true", help="run at most one verified-ready step, with unattended guards")
     operation.add_argument("--acknowledge-interruption", metavar="NODE",
                            help="release the hold after inspecting and recovering the named attempt")
+    operation.add_argument("--reconcile-interruption", metavar="NODE",
+                           help="record a receipt for a held attempt whose game change already landed")
+    parser.add_argument("--check-only", action="store_true",
+                        help="with --reconcile-interruption, verify the evidence without saving or recording")
     args = parser.parse_args()
+    if args.check_only and args.reconcile_interruption is None:
+        parser.error("--check-only requires --reconcile-interruption")
     nodes = parse_capabilities(GRAPH)
     attempt_file = STATE_DIR / "attempt.json"
     pause_file = STATE_DIR / "pause"
@@ -1219,6 +1345,13 @@ def main():
                 raise McpError("The named step has no unresolved attempt in this journal")
             attempt_file.unlink()
             print(f"Released the inspected hold for {args.acknowledge_interruption}")
+            return
+        if args.reconcile_interruption is not None:
+            if not interruption or interruption["node"] != args.reconcile_interruption:
+                raise McpError("The named step has no unresolved attempt in this journal")
+            run = FactoryRun(args.journal_dir)
+            result = reconcile_attempt(run, interruption, attempt_file, check_only=args.check_only)
+            print(json.dumps(result, indent=2))
             return
         if interruption:
             raise McpError(f"Inspect the unfinished attempt or find its saved receipt before continuing: {interruption}")
