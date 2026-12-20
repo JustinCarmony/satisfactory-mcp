@@ -772,17 +772,19 @@ def belt_from_container(client: McpClient, feeder: dict[str, Any], machine: dict
 def scenario_awesome_sink_and_shop(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
     client.call("unlock_schematic", {"schematic": "Schematic_2-5_C"})
     pos = ctx["player_pos"]
-    ox, oy, oz = commerce_site(client, pos["x"] + 56, pos["y"] + 124)
-    build_platform(client, ox, oy, oz, 5, 4)
-    sink = build_with_recipe_cost(client, "AWESOME Sink", ox + 8, oy + 8, oz + 0.6)
-    shop = build_with_recipe_cost(client, "AWESOME Shop", ox + 28, oy + 8, oz + 0.6)
-    storage = build_with_recipe_cost(client, "Storage Container", ox + 8, oy + 24, oz + 0.6)
+    ox, oy, _ = commerce_site(client, pos["x"] + 56, pos["y"] + 140)
+    # Clear the tallest terrain at this fixture without tracing through streamed foliage.
+    oz = -25.16
+    build_platform(client, ox, oy, oz, 6, 6)
+    sink = build_with_recipe_cost(client, "AWESOME Sink", ox + 8, oy + 32, oz + 0.6, yaw=180, flat_z=oz + 0.51)
+    shop = build_with_recipe_cost(client, "AWESOME Shop", ox + 32, oy + 32, oz + 0.6)
+    storage = build_with_recipe_cost(client, "Storage Container", ox + 8, oy + 8, oz + 0.6)
     biomass = next(
         r for r in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
         if r["recipe"] == "Recipe_GeneratorBiomass_Automated_C"
     )
     ensure_items(client, biomass["ingredients"])
-    burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + 28, oy + 25, oz + 0.6)
+    burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + 27, oy + 16, oz + 0.6)
     fuel = client.call("give_item", {
         **{f"storage_{axis}": burner["at"][axis] for axis in ("x", "y", "z")},
         "item": "Solid Biofuel", "count": 100,
@@ -834,7 +836,7 @@ def scenario_dimensional_depot(client: McpClient, ctx: dict[str, Any]) -> tuple[
     unlocked = client.call("unlock_schematic", {"schematic": "Research_Alien_CentralStorage_C"})
     assert unlocked["purchased"], unlocked
     pos = ctx["player_pos"]
-    ox, oy, oz = commerce_site(client, pos["x"] + 112, pos["y"] + 150)
+    ox, oy, oz = commerce_site(client, pos["x"] + 128, pos["y"] + 150)
     build_platform(client, ox, oy, oz, 4, 3)
     uploader = build_with_recipe_cost(client, "Dimensional Depot Uploader", ox + 8, oy + 8, oz + 0.6)
     storage = build_with_recipe_cost(client, "Storage Container", ox + 24, oy + 8, oz + 0.6)
