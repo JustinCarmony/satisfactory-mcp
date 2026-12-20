@@ -48,6 +48,15 @@ nodes:
     status: passing
     evidence: "harness/evidence/basic_power_and_automation.jpg | consumption=13.0 MW; Iron Plates in storage=2"
 
+  - id: wire_payment
+    wave: 1
+    proves: Charge the exact Power Line recipe to the selected player or storage inventory, reject insufficient items, and leave free and repeat calls uncharged.
+    prerequisites: [session_new_game]
+    tools: [build, wire, list_recipes, get_player_inventory, list_storages, transfer_machine_item, capture_view]
+    scenario: scenario_wire_payment
+    status: implemented
+    evidence: ""
+
   - id: mam_research_real
     wave: 1
     proves: Build MAM, read live MAM trees/nodes, start a real short MAM research paying from player inventory, wait for timer, claim result, and verify schematic purchased + inventory deducted.

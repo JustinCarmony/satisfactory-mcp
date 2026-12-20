@@ -13,6 +13,24 @@ An in-game MCP server for Satisfactory (SML mod): control building and productio
 | Lightweight buildables | `lightweight_list`, `lightweight_remove`, `lightweight_convert` — foundations and walls are stored as lightweight instances that plain actor APIs do not see |
 | Gameplay | `dismantle`, `set_recipe`, `give_item`, `teleport_player`, `set_phase` |
 
+### Power line payment
+
+`wire` takes two connector positions (`x1/y1/z1` and `x2/y2/z2`) and
+optional search radii `r1/r2`, all in meters. Use `charge_from` to choose
+how to pay for the line.
+
+| `charge_from` | Payment |
+|---|---|
+| `"none"` or omitted | Free connection |
+| `"player"` | Power Line recipe ingredients from the player inventory |
+| `"storage"` | Power Line recipe ingredients from the closest storage container to `storage_x/y/z` within `storage_radius_m` (default 3 m) |
+
+A paid request requires the full recipe cost in the selected inventory before
+building. An unavailable inventory or insufficient items returns an error.
+Successful calls report `chargedFrom` and `charged`, and storage payments
+also report the resolved `storageAt`. If both connectors already share a
+circuit, the response reports `alreadyConnected: true` and an empty charge.
+
 ## Security
 
 - Every `POST /mcp` requires `Authorization: Bearer ***`. The token is read from `Mods/SatisfactoryMCP/mcp.ini` (`token=...`, optional `port=...`) or generated once at first launch into `Mods/SatisfactoryMCP/mcp_token.txt` (stable across restarts).
