@@ -54,6 +54,17 @@ class ToolDiscoveryTests(unittest.TestCase):
                 if "default" in schema:
                     self.assertEqual(schema["default"], default)
 
+    def test_worker_marker_icons_are_discoverable(self):
+        names = ["person", "mining", "build", "logistics", "gather", "power", "scout"]
+        for name in ("spawn_worker", "set_worker_status"):
+            with self.subTest(name=name):
+                tool = self.tools[name]
+                self.assertEqual(tool["inputSchema"]["properties"]["icon"]["enum"], names)
+                self.assertTrue(all(icon in tool["description"] for icon in names))
+        status = self.tools["set_worker_status"]["inputSchema"]
+        self.assertEqual(status["required"], ["worker"])
+        self.assertEqual(status["anyOf"], [{"required": ["text"]}, {"required": ["icon"]}])
+
     def test_worker_tools_and_wallets_are_discoverable(self):
         for name, field in (
             ("build", "charge_from"), ("build_many", "charge_from"),
