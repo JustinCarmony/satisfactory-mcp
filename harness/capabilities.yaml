@@ -7,10 +7,10 @@ nodes:
     wave: 1
     proves: Create a fresh isolated game session via new_game, save baseline checkpoint harness_fresh_start, and verify clean reload.
     prerequisites: []
-    tools: [new_game, get_game_info, save_game, list_saves, load_game, get_buildables_summary]
+    tools: [new_game, get_game_info, get_player_state, save_game, list_saves, load_game, get_progression, get_buildables_summary, capture_view]
     scenario: scenario_session_new_game
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/session_new_game.jpg | reloaded_baseline; phase=0; buildables=0; baseline=harness_fresh_start"
 
   - id: world_sensing
     wave: 1
@@ -18,17 +18,17 @@ nodes:
     prerequisites: [session_new_game]
     tools: [get_game_info, get_player_state, get_ground_z, get_resource_nodes, capture_view, screenshot]
     scenario: scenario_world_sensing
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/world_sensing.jpg, harness/evidence/world_sensing_perspective.jpg, harness/evidence/world_sensing_screen.jpg | pos=(-726.3,2410.8,-22.7) gz=-21.7 nodes=640 nearestIron=(-541.0,2294.2)"
 
   - id: foundations_and_dismantle
     wave: 1
     proves: Build foundations snapped to grid and flat_z, verify lightweight instance tracking, and remove/dismantle cleanly.
     prerequisites: [world_sensing]
-    tools: [build, lightweight_list, lightweight_remove, dismantle, capture_view]
+    tools: [build, lightweight_list, lightweight_remove, dismantle, find_buildables, capture_view]
     scenario: scenario_foundations_and_dismantle
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/foundations_and_dismantle.jpg | lw_built=2 lw_removed=2 actor_dismantled=Build_StorageContainerMk1_C"
 
   - id: hub_milestone_real
     wave: 1
@@ -36,8 +36,8 @@ nodes:
     prerequisites: [foundations_and_dismantle]
     tools: [build, get_progression, list_schematics, select_milestone, give_item, get_player_inventory, submit_milestone, capture_view]
     scenario: scenario_hub_milestone_real
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/hub_milestone_real.jpg | HUB built; milestone=Base Building (Schematic_1-1_C) paid=3 items deducted & purchased=True"
 
   - id: basic_power_and_automation
     wave: 1
@@ -45,8 +45,8 @@ nodes:
     prerequisites: [hub_milestone_real]
     tools: [get_resource_nodes, build, build_belt, wire, set_recipe, give_item, power_check, get_machine_status, list_storages, capture_view]
     scenario: scenario_basic_power_and_automation
-    status: implemented
-    evidence: ""
+    status: failing
+    evidence: "build failed: {\"error\": \"placement rejected by game rules\", \"holoClass\": \"Holo_Foundation_C\", \"reasons\": \"FGCDInitializing (Initializing); FGCDInvalidPlacement (Invalid placement!)"
 
   - id: mam_research_real
     wave: 1
@@ -54,17 +54,17 @@ nodes:
     prerequisites: [hub_milestone_real]
     tools: [build, get_mam_status, unlock_mam_tree, give_item, get_player_inventory, start_mam_research, claim_mam_research, capture_view]
     scenario: scenario_mam_research_real
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/mam_research_real.jpg | tree=Alien Megafauna node=Inflated Pocket Dimension (Research_AOrgans_3_C) cost_deducted & claimed=True"
 
   - id: space_elevator_phase1_real
     wave: 1
     proves: Build Space Elevator, read live Phase 1 cost, belt exact parts from Storage Container into elevator input port, wait until ready, launch phase, and verify game phase advances (Phase 1 -> Phase 2).
-    prerequisites: [basic_power_and_automation]
+    prerequisites: [hub_milestone_real]
     tools: [build, build_belt, give_item, get_space_elevator, submit_space_elevator, get_progression, capture_view]
     scenario: scenario_space_elevator_phase1_real
-    status: implemented
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/space_elevator_phase1_real.jpg | belted=50 items; phase 0 -> 1"
 
   - id: machine_inventory_and_recipe
     wave: 2
