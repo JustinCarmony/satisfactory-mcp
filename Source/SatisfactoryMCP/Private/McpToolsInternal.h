@@ -18,6 +18,7 @@ class AFGBuildableFactory;
 class AFGHologram;
 class AActor;
 class AFGWaterVolume;
+class AMcpWorker;
 struct FHitResult;
 
 namespace McpInternal
@@ -104,7 +105,7 @@ FMcpToolResult ToolHandMine(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolHandCraft(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolInitializeStartingInventory();
-FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args, AMcpWorker* ReachingWorker = nullptr);
 bool StartingInventoryGranted(UWorld* World);
 
 FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args);
@@ -112,3 +113,14 @@ FMcpToolResult ToolListWorkers();
 FMcpToolResult ToolDespawnWorker(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolWorkerMove(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolSetWorkerStatus(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolGatherArea(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolRefuelGenerators(const TSharedPtr<FJsonObject>& Args, AMcpWorker* ReachingWorker = nullptr);
+FMcpToolResult ToolFactoryOverview(const TSharedPtr<FJsonObject>& Args);
+
+namespace McpFactory
+{
+	int32 MoveActualStacks(UFGInventoryComponent* Source, UFGInventoryComponent* Destination,
+		TSubclassOf<UFGItemDescriptor> Item, int32 Count);
+}

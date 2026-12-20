@@ -30,14 +30,19 @@ public:
 	FVector GetEyes() const;
 	float GetUseDistance() const { return UseDistance; }
 	bool IsAreaReady() const;
+	bool CanReachActor(AActor* Target) const;
+	bool OwnsQueueJob() const { return !QueueTool.IsEmpty() || QueueDeadline >= 0.0; }
 
-	bool IsBusy() const { return !Task.IsEmpty(); }
+	bool IsBusy() const { return bAreaGathering || !Task.IsEmpty(); }
+	void SetAreaGathering(bool bActive) { bAreaGathering = bActive; }
 	void SetTask(const FString& Text);
 	void SetStatus(const FString& Text);
 	void StartMove(const FVector& Destination, bool bJump);
 	void StopMove(const FString& State, const FString& Reason = {});
 	TSharedRef<FJsonObject> DescribeMove() const;
 	TSharedRef<FJsonObject> Describe();
+	TSharedRef<FJsonObject> DescribeQueueOnly() const;
+	bool UpdateQueue(TArray<FString> Jobs, bool bReplace, TOptional<int32> Passes, FString& Error);
 	bool CanHarvestFoliage(double Now, float Interval) const { return Now - LastFoliagePickup >= Interval; }
 	void RecordFoliageHarvest(double Now) { LastFoliagePickup = Now; }
 
@@ -67,6 +72,11 @@ private:
 	void RefreshAppearance(AFGCharacterPlayer* Pioneer);
 	void RefreshLabel();
 	void AdvanceMove(float DeltaSeconds);
+	void TickQueue();
+	void FinishQueuedJob();
+	void PauseQueue(const FString& Error);
+	void SaveQueueProgress();
+	void DescribeQueue(FJsonObject& Reply) const;
 
 	UPROPERTY()
 	TObjectPtr<UCapsuleComponent> Body;
@@ -92,6 +102,25 @@ private:
 	UPROPERTY(SaveGame)
 	float RunSpeed = 0.0f;
 
+	UPROPERTY(SaveGame)
+	TArray<FString> QueuedJobs;
+	UPROPERTY(SaveGame)
+	int32 QueueIndex = 0;
+	UPROPERTY(SaveGame)
+	int32 QueuePasses = 1;
+	UPROPERTY(SaveGame)
+	int32 QueueProgress = 0;
+	UPROPERTY(SaveGame)
+	FString QueueError;
+	UPROPERTY(SaveGame)
+	double QueueWaitLeft = -1.0;
+
+	FString QueueTool;
+	double QueueDeadline = -1.0;
+	double QueueStalledSince = -1.0;
+	double NextQueueUpdate = 0.0;
+	int32 QueueStartProgress = 0;
+
 	FString Task;
 	FString MoveState = TEXT("idle");
 	FString MoveReason;
@@ -101,6 +130,7 @@ private:
 	double LastFoliagePickup = -100.0;
 	double NextAppearanceAttempt = 0.0;
 	bool bMarker = false;
+	bool bAreaGathering = false;
 };
 
 namespace McpInternal

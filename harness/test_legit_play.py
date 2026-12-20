@@ -82,6 +82,16 @@ class ToolDiscoveryTests(unittest.TestCase):
                 self.assertEqual(endpoint["then"]["required"], ["worker"])
                 self.assertCountEqual(endpoint["else"]["required"], ["x", "y", "z"])
 
+    def test_foreman_jobs_discoverable(self):
+        jobs = self.tools["worker_queue"]["inputSchema"]["properties"]["jobs"]["items"]["oneOf"]
+        self.assertEqual({job["properties"]["type"]["const"] for job in jobs},
+                         {"move", "mine", "craft", "gather", "deposit", "withdraw", "refuel", "wait"})
+        for name in ("worker_queue", "gather_area", "refuel_generators", "build_row", "factory_overview"):
+            with self.subTest(name=name):
+                self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        until = self.tools["hand_mine"]["inputSchema"]["properties"]["until"]
+        self.assertEqual({tuple(case["required"]) for case in until["oneOf"]}, {("count",), ("inventory",)})
+
 
 if __name__ == "__main__":
     unittest.main()
