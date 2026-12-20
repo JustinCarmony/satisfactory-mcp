@@ -81,6 +81,8 @@ class WorkerScenario(Scenario):
         for name, point in zip(NAMES, mining_bodies, strict=True):
             self.jump(name, point)
         labels = self.until(self.workers, self.visible, timeout=10)
+        check(len({row["color"] for row in labels.values()}) == len(NAMES), labels)
+        check(all(row["icon"] == "person" for row in labels.values()), labels)
         check(self.call("spawn_worker", {"name": NAMES[0].lower()}, allow_error=True).get("error"))
         check(distance(mining_bodies[0], original[1]) > 8 and distance(crafting_bodies[0], original[1]) > 8)
         far = self.call("hand_mine", {"worker": NAMES[0], **xyz(benches[0])}, allow_error=True)
@@ -106,7 +108,9 @@ class WorkerScenario(Scenario):
         self.until(self.workers, self.visible, timeout=10)
         crafting = self.parallel("hand_craft", benches, 5, recipe="Recipe_IngotIron_C")
         check(all(self.worker_inventory(name)[ingot] >= 5 for name in NAMES), self.workers())
-        self.call("set_worker_status", {"worker": NAMES[0], "text": "Watching the factory"})
+        self.call("set_worker_status", {"worker": NAMES[0], "text": "Watching the factory", "icon": "build"})
+        invalid = self.call("set_worker_status", {"worker": NAMES[0], "icon": "unknown"}, allow_error=True)
+        check("valid icons" in invalid.get("error", ""), invalid)
         self.unchanged_pioneer(original)
         before = self.workers()
         save = "mcp_loop_worker_persistence"
@@ -118,7 +122,9 @@ class WorkerScenario(Scenario):
         after = self.until(self.workers, self.visible)
         for name in NAMES:
             check(distance(before[name], after[name]) < 0.05 and before[name]["inventory"] == after[name]["inventory"]
-                  and before[name]["status"] == after[name]["status"] and after[name]["task"] == "", before, after)
+                  and before[name]["status"] == after[name]["status"] and after[name]["task"] == ""
+                  and before[name]["color"] == after[name]["color"]
+                  and after[name]["icon"] == ("build" if name == NAMES[0] else "person"), before, after)
         self.unchanged_pioneer(original)
         return {"modBuildTime": build["modBuildTime"], "mining": mining, "crafting": crafting,
                 "walk": walked, "wrongFloor": wrong_floor, "markers": labels, "persisted": after}

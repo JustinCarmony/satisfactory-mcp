@@ -31,16 +31,21 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 Workers are single-player stand-ins. Each has the pioneer’s third-person mesh,
 an overhead name and task label, a map and compass marker, and an empty
 24-slot inventory. Hostile creatures ignore workers. The save keeps each
-worker’s name, position, inventory, and custom status. Each worker streams nearby world cells so it can work away from the pioneer. After a long jump, poll `areaReady` before interacting with local targets. Reloaded workers start
+worker’s name, position, inventory, custom status, marker icon, and color slot. Each worker streams nearby world cells so it can work away from the pioneer. After a long jump, poll `areaReady` before interacting with local targets. Reloaded workers start
 idle.
 
 | Tool | Arguments and behavior |
 |---|---|
-| `spawn_worker` | `name, x?, y?, z?`. Creates one of up to five workers. Supply all three coordinates in meters at capsule-center height, or omit them to spawn on ground near the pioneer. Names are case-insensitive. |
-| `list_workers` | Returns positions, inventories, statuses, tasks, and whether the mesh and map marker are active. |
+| `spawn_worker` | `name, x?, y?, z?, icon?`. Creates one of up to five workers. The default icon is `person`. Supply all three coordinates in meters at capsule-center height, or omit them to spawn on ground near the pioneer. Names are case-insensitive. |
+| `list_workers` | Returns positions, inventories, statuses, tasks, marker icon names, marker colors as `#RRGGBB`, and whether the mesh and map marker are active. |
 | `worker_move` | `worker, x?, y?, z?, mode?, action?`. Use `action: "start"` with all three coordinates, then `"status"` or `"cancel"` with just `worker`. Reports `state`, `travelSeconds`, and `runSpeedMps`. The default `walk` follows the ground in a straight line at the pioneer's configured sprint speed. `jump` relocates instantly to the exact capsule-center coordinates. |
-| `set_worker_status` | `worker, text`. Sets a single line of up to 80 characters. The active job supplies its own label until it ends. |
+| `set_worker_status` | `worker, text?, icon?`. Supply text, icon, or both. Text is a single line of up to 80 characters. The active job supplies its own label until it ends. |
 | `despawn_worker` | `name, storage_x, storage_y, storage_z, storage_radius_m?`. Removes an idle worker after its entire inventory fits in the selected storage container. |
+
+Worker map and compass icons accept `person`, `mining`, `build`, `logistics`,
+`gather`, `power`, and `scout`. Each worker keeps the color of its slot
+across reloads. Workers from older saves start with `person` and receive
+distinct colors.
 
 Walking stops at walls, steep ground, or gaps. It has no pathfinding, climbing,
 swimming, or door interaction. Use waypoints at capsule-center height or `mode: "jump"` for those

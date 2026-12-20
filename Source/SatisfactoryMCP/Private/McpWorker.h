@@ -25,7 +25,8 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
-	void Initialize(const FString& Name, AFGCharacterPlayer* Pioneer);
+	void Initialize(const FString& Name, const FString& Icon, AFGCharacterPlayer* Pioneer);
+	bool SetMarkerIcon(const FString& Icon);
 	UFGInventoryComponent* GetItems();
 	const FString& GetWorkerName() const { return WorkerName; }
 	FVector GetEyes() const;
@@ -64,14 +65,16 @@ public:
 	virtual UTexture2D* GetActorRepresentationTexture() override { return MarkerTexture; }
 	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override { return MarkerMaterial; }
 	virtual FText GetActorRepresentationText() override { return FText::FromString(WorkerName); }
-	virtual FLinearColor GetActorRepresentationColor() override { return FLinearColor(0.1f, 0.8f, 1.0f); }
+	virtual FLinearColor GetActorRepresentationColor() override;
 	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Default; }
 	virtual bool GetActorShouldShowInCompass() override { return true; }
 	virtual bool GetActorShouldShowOnMap() override { return true; }
 
 private:
 	void RefreshAppearance(AFGCharacterPlayer* Pioneer);
-	void ResolveMarkerTexture();
+	void AssignMarkerSlots();
+	UTexture2D* ResolveMarkerTexture(const FString& Icon) const;
+	FColor GetMarkerColor() const;
 	void RefreshLabel();
 	void AdvanceMove(float DeltaSeconds);
 	void TickQueue();
@@ -99,6 +102,10 @@ private:
 
 	UPROPERTY(SaveGame)
 	FString WorkerName;
+	UPROPERTY(SaveGame)
+	FString MarkerIcon = TEXT("person");
+	UPROPERTY(SaveGame)
+	int32 MarkerSlot = INDEX_NONE;
 	UPROPERTY(SaveGame)
 	FString Status;
 	UPROPERTY(SaveGame)

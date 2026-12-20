@@ -14,7 +14,6 @@
 #include "EngineUtils.h"
 #include "FGActorRepresentationManager.h"
 #include "FGCharacterPlayer.h"
-#include "FGIconDatabaseSubsystem.h"
 #include "FGInventoryComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -29,6 +28,48 @@ namespace
 	constexpr double WorkerStepDown = 64.0;
 	constexpr double WorkerFootClearance = 3.0;
 	constexpr double WorkerMaxStepDistance = 25.0;
+
+	const FColor WorkerColors[] = {
+		FColor(74, 190, 255), FColor(255, 151, 57), FColor(93, 236, 142),
+		FColor(244, 104, 210), FColor(247, 229, 80)
+	};
+	static_assert(UE_ARRAY_COUNT(WorkerColors) == WorkerLimit);
+
+	struct FWorkerIcon
+	{
+		const TCHAR* Name;
+		const TCHAR* Texture;
+	};
+
+	constexpr FWorkerIcon WorkerIcons[] = {
+		{TEXT("person"), TEXT("/Game/FactoryGame/Interface/UI/Assets/MonochromeIcons/TXUI_MIcon_Pioneer.TXUI_MIcon_Pioneer")},
+		{TEXT("mining"), TEXT("/Game/FactoryGame/Interface/UI/InGame/MapMarker/Icons/TXUI_Rock_Map.TXUI_Rock_Map")},
+		{TEXT("build"), TEXT("/Game/FactoryGame/Interface/UI/Assets/MonochromeIcons/TXUI_MIcon_Factory.TXUI_MIcon_Factory")},
+		{TEXT("logistics"), TEXT("/Game/FactoryGame/Interface/UI/InGame/MapMarker/Icons/TXUI_Crate_Map.TXUI_Crate_Map")},
+		{TEXT("gather"), TEXT("/Game/FactoryGame/Interface/UI/InGame/MapMarker/Icons/TXUI_Biomass_Map.TXUI_Biomass_Map")},
+		{TEXT("power"), TEXT("/Game/FactoryGame/Interface/UI/Assets/MonochromeIcons/TXUI_MIcon_Power.TXUI_MIcon_Power")},
+		{TEXT("scout"), TEXT("/Game/FactoryGame/Interface/UI/Assets/MonochromeIcons/TXUI_MIcon_Explorer.TXUI_MIcon_Explorer")},
+	};
+
+	const FWorkerIcon* FindWorkerIcon(const FString& Name)
+	{
+		for (const auto& Icon : WorkerIcons)
+			if (Name == Icon.Name) return &Icon;
+		return nullptr;
+	}
+
+	bool ReadWorkerIcon(const TSharedPtr<FJsonObject>& Args, FString& Icon)
+	{
+		return !Args->HasField(TEXT("icon"))
+			|| (Args->TryGetStringField(TEXT("icon"), Icon) && FindWorkerIcon(Icon));
+	}
+
+	FString WorkerIconError()
+	{
+		TArray<FString> Names;
+		for (const auto& Icon : WorkerIcons) Names.Add(Icon.Name);
+		return TEXT("unknown worker icon; valid icons: ") + FString::Join(Names, TEXT(", "));
+	}
 
 	UAnimSequence* FindPioneerIdle(const USkeletalMesh* BodyMesh)
 	{
@@ -128,9 +169,11 @@ AMcpWorker::AMcpWorker()
 	Streaming->EnableStreamingSource();
 }
 
-void AMcpWorker::Initialize(const FString& Name, AFGCharacterPlayer* Pioneer)
+void AMcpWorker::Initialize(const FString& Name, const FString& Icon, AFGCharacterPlayer* Pioneer)
 {
 	WorkerName = Name;
+	MarkerIcon = Icon;
+	AssignMarkerSlots();
 	UseDistance = McpInternal::ReflectFloatField(Pioneer, TEXT("mUseDistance"));
 	RunSpeed = McpInternal::ReflectFloatField(Pioneer->GetCharacterMovement(), TEXT("mMaxSprintSpeed"),
 		Pioneer->GetCharacterMovement()->MaxWalkSpeed);
@@ -185,6 +228,7 @@ FVector AMcpWorker::GetEyes() const
 
 void AMcpWorker::PreSaveGame_Implementation(int32, int32)
 {
+	AssignMarkerSlots();
 	SaveQueueProgress();
 	GetItems()->GetInventoryStacks(SavedItems, false);
 }
@@ -209,7 +253,8 @@ void AMcpWorker::EndPlay(const EEndPlayReason::Type Reason)
 
 bool AMcpWorker::AddAsRepresentation()
 {
-	ResolveMarkerTexture();
+	AssignMarkerSlots();
+	if (!MarkerTexture) MarkerTexture = ResolveMarkerTexture(MarkerIcon);
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
 	if (!Manager || !MarkerTexture || !MarkerMaterial || WorkerName.IsEmpty()) return false;
 	bMarker = Manager->FindActorRepresentation(this) != nullptr
@@ -270,23 +315,60 @@ void AMcpWorker::RefreshAppearance(AFGCharacterPlayer* Pioneer)
 	}
 }
 
-void AMcpWorker::ResolveMarkerTexture()
+void AMcpWorker::AssignMarkerSlots()
 {
-	if (MarkerTexture) return;
-	const auto* Icons = AFGIconDatabaseSubsystem::Get(GetWorld());
-	if (!Icons || !Icons->IsInitialized()) return;
+	if (MarkerSlot >= 0 && MarkerSlot < WorkerLimit) return;
 
-	TArray<FIconData> Stamps;
-	Icons->GetAllIconDataForType(EIconType::ESIT_MapStamp, false, Stamps);
-	for (const FIconData& Stamp : Stamps)
+	bool Used[WorkerLimit]{};
+	TArray<AMcpWorker*> Unassigned;
+	for (TActorIterator<AMcpWorker> It(GetWorld()); It; ++It)
 	{
-		if (!Stamp.Texture.ToSoftObjectPath().GetLongPackageName().StartsWith(TEXT("/Game/FactoryGame/"))) continue;
-		if (auto* Texture = Cast<UTexture2D>(UFGIconLibrary::GetTextureFromIconData(Stamp)))
-		{
-			MarkerTexture = Texture;
-			return;
-		}
+		const int32 Slot = It->MarkerSlot;
+		if (Slot >= 0 && Slot < WorkerLimit) Used[Slot] = true;
+		else if (!It->WorkerName.IsEmpty()) Unassigned.Add(*It);
 	}
+
+	// Older saves have no slots. Give those workers a stable initial ordering.
+	Unassigned.Sort([](const AMcpWorker& Left, const AMcpWorker& Right)
+	{
+		return Left.WorkerName < Right.WorkerName;
+	});
+	int32 Slot = 0;
+	for (auto* Worker : Unassigned)
+	{
+		while (Slot < WorkerLimit && Used[Slot]) ++Slot;
+		if (Slot == WorkerLimit) break;
+		Worker->MarkerSlot = Slot++;
+	}
+}
+
+FColor AMcpWorker::GetMarkerColor() const
+{
+	return WorkerColors[FMath::Clamp(MarkerSlot, 0, WorkerLimit - 1)];
+}
+
+FLinearColor AMcpWorker::GetActorRepresentationColor()
+{
+	return FLinearColor(GetMarkerColor());
+}
+
+UTexture2D* AMcpWorker::ResolveMarkerTexture(const FString& Icon) const
+{
+	const auto* Choice = FindWorkerIcon(Icon);
+	return Choice ? LoadObject<UTexture2D>(nullptr, Choice->Texture) : nullptr;
+}
+
+bool AMcpWorker::SetMarkerIcon(const FString& Icon)
+{
+	UTexture2D* Texture = ResolveMarkerTexture(Icon);
+	if (!Texture) return false;
+	if (MarkerIcon == Icon && MarkerTexture == Texture) return true;
+
+	MarkerIcon = Icon;
+	MarkerTexture = Texture;
+	if (bMarker) RemoveAsRepresentation();
+	AddAsRepresentation();
+	return true;
 }
 
 void AMcpWorker::SetTask(const FString& Text)
@@ -410,8 +492,11 @@ TSharedRef<FJsonObject> AMcpWorker::DescribeMove() const
 
 TSharedRef<FJsonObject> AMcpWorker::Describe()
 {
+	AssignMarkerSlots();
 	auto Reply = McpInternal::WorkerPosition(GetActorLocation());
 	Reply->SetStringField(TEXT("name"), WorkerName);
+	Reply->SetStringField(TEXT("icon"), MarkerIcon);
+	Reply->SetStringField(TEXT("color"), TEXT("#") + GetMarkerColor().ToHex().Left(6));
 	Reply->SetStringField(TEXT("task"), Task);
 	Reply->SetStringField(TEXT("status"), Status);
 	Reply->SetBoolField(TEXT("hasPioneerMesh"), Mesh->GetSkeletalMeshAsset() != nullptr);
@@ -480,7 +565,8 @@ namespace McpInternal
 
 FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args)
 {
-	FString Name;
+	FString Name, Icon = TEXT("person");
+	if (!ReadWorkerIcon(Args, Icon)) return WorkerError(WorkerIconError());
 	FVector At = FVector::ZeroVector;
 	const bool bExplicit = Args->HasField(TEXT("x")) || Args->HasField(TEXT("y")) || Args->HasField(TEXT("z"));
 	if (!McpInternal::ReadWorkerName(Args, Name, TEXT("name")) || Name.IsEmpty() || (bExplicit && !WorkerPoint(Args, At)))
@@ -530,7 +616,7 @@ FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args)
 				: TEXT("no clear ground near the pioneer; supply x,y,z"));
 			return;
 		}
-		Worker->Initialize(Name, Pioneer);
+		Worker->Initialize(Name, Icon, Pioneer);
 		Result = {false, McpInternal::FinishJson(Worker->Describe())};
 	});
 	return Result;
@@ -641,17 +727,25 @@ FMcpToolResult ToolWorkerMove(const TSharedPtr<FJsonObject>& Args)
 
 FMcpToolResult ToolSetWorkerStatus(const TSharedPtr<FJsonObject>& Args)
 {
-	FString Name, Status;
-	if (!McpInternal::ReadWorkerName(Args, Name) || Name.IsEmpty() || !Args->TryGetStringField(TEXT("text"), Status)
-		|| Status.Len() > 80 || Status.Contains(TEXT("\n")) || Status.Contains(TEXT("\r")))
-		return WorkerError(TEXT("worker and a single line of text up to 80 characters required"));
+	FString Name, Status, Icon;
+	if (!ReadWorkerIcon(Args, Icon)) return WorkerError(WorkerIconError());
+	const bool bSetText = Args->HasField(TEXT("text"));
+	if (!McpInternal::ReadWorkerName(Args, Name) || Name.IsEmpty() || (!bSetText && Icon.IsEmpty())
+		|| (bSetText && (!Args->TryGetStringField(TEXT("text"), Status) || Status.Len() > 80
+			|| Status.Contains(TEXT("\n")) || Status.Contains(TEXT("\r")))))
+		return WorkerError(TEXT("worker and either icon or a single line of text up to 80 characters required"));
 
 	FMcpToolResult Result = WorkerError(TEXT("worker unavailable"));
 	McpInternal::RunOnGameThread([&]()
 	{
 		AMcpWorker* Worker = McpInternal::FindWorker(McpInternal::GetGameWorld(), Name);
 		if (!Worker) return;
-		Worker->SetStatus(Status);
+		if (!Icon.IsEmpty() && !Worker->SetMarkerIcon(Icon))
+		{
+			Result = WorkerError(TEXT("the selected stock icon is unavailable in this game build"));
+			return;
+		}
+		if (bSetText) Worker->SetStatus(Status);
 		Result = {false, McpInternal::FinishJson(Worker->Describe())};
 	});
 	return Result;
