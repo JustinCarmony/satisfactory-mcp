@@ -657,21 +657,54 @@ def courtyard_batch_plan(run, output, expected, target, feed):
 
 
 def courtyard_plate_batch_plan(run):
-    return courtyard_batch_plan(
-        run, "Reinforced Iron Plate", {"Reinforced Iron Plate": 1}, 8,
-        {item: count * 7 for item, count in COURTYARD_INPUTS.items()},
-    )
+    batch = COURTYARD_BATCHES["bootstrap_courtyard_plates"]
+    return courtyard_batch_plan(run, batch["item"], batch["before"], batch["target"], batch["feed"])
 
 
 def courtyard_rotor_batch_plan(run):
-    return courtyard_batch_plan(
-        run, "Rotor", {"Reinforced Iron Plate": 8, "Rotor": 0}, 4, {"Iron Rod": 20, "Screws": 100},
-    )
+    batch = COURTYARD_BATCHES["bootstrap_courtyard_rotors"]
+    return courtyard_batch_plan(run, batch["item"], batch["before"], batch["target"], batch["feed"])
+
+
+def courtyard_batch_allowance(feed, recipe):
+    """Seconds for one mixed Mk.1 belt to carry the whole feed, finish its last craft and deliver it.
+
+    One hopper feeds the Assembler over one belt, so the hopper may send every Screw before the first
+    Plate (live: 84 Screws went ahead of the Plates and the first output missed a 90 s window).
+    """
+    conveying = sum(feed.values()) / BELT_ITEMS_PER_SECOND
+    return math.ceil(conveying + COURTYARD_CYCLE_SECONDS[recipe] + COURTYARD_BATCH_TRANSIT_SECONDS)
+
+
+def verify_courtyard_batch(run, courtyard, feed, item, target, recipe, timeout):
+    """Wait, reading only, until the batch is drained into its output buffer at exactly the target."""
+    hopper, buffer, machine = courtyard["hopper"], courtyard["buffer"], courtyard["assembler"]
+    deadline = time.monotonic() + timeout
+    while True:
+        run.guard()
+        have = storage_count(run, buffer, item)
+        if have > target:
+            raise McpError(f"The Courtyard output holds {have} {item}, more than the batch target {target}")
+        status = machine_status_at(run.client, machine["at"], machine["built"])
+        if status["recipe"] != recipe:
+            raise McpError(f"The Courtyard Assembler changed recipe during the batch: {status}")
+        left = {ingredient: storage_count(run, hopper, ingredient) for ingredient in feed}
+        drained = (not any(left.values()) and not status["isProducing"]
+                   and not status["inputInventory"] and not status["outputInventory"])
+        if have == target and drained:
+            return have
+        if time.monotonic() >= deadline:
+            raise McpError(
+                f"The Courtyard batch did not drain to {target} {item} within {timeout} s: output {have}, "
+                f"hopper {left}, producing {status['isProducing']}, input {status['inputInventory']}, "
+                f"output slot {status['outputInventory']}"
+            )
+        time.sleep(2)
 
 
 def load_courtyard_batch(run, plan, checkpoint, recipe=None):
     courtyard, sources, feed, item, before, target = plan
-    hopper, buffer, machine = courtyard["hopper"], courtyard["buffer"], courtyard["assembler"]
+    hopper, machine = courtyard["hopper"], courtyard["assembler"]
     if recipe:
         reply = run.mutate("set_recipe", {**machine["at"], "radius_m": 1, "recipe": recipe})
         status = machine_status_at(run.client, machine["at"], machine["built"])
@@ -684,21 +717,25 @@ def load_courtyard_batch(run, plan, checkpoint, recipe=None):
         })
         if reply["machine"] != hopper["built"] or reply["moved"] != count:
             raise McpError(f"The Courtyard hopper did not accept {count} {ingredient}: {reply}")
-    output = wait_for_storage(run, buffer, item, before + 1, 90)
+    recipe = recipe or COURTYARD_RECIPE
+    allowance = courtyard_batch_allowance(feed, recipe)
+    output = verify_courtyard_batch(run, courtyard, feed, item, target, recipe, allowance)
     return {
-        "summary": f"Loaded native Viaduct materials to reach {target} {item} and verified the first delivery of the batch",
+        "summary": f"Loaded native Viaduct materials and verified the drained batch at {target} {item} in native storage",
         "inputs": feed, "bufferBefore": before, "bufferAfter": output, "target": target,
+        "allowanceSeconds": allowance,
         "screenshot": run.viewport(checkpoint),
         "save": run.save(f"factory_first_{checkpoint}"),
     }
 
 
 def bootstrap_courtyard_plates(run, plan):
-    return load_courtyard_batch(run, plan, "courtyard_plate_batch")
+    return load_courtyard_batch(run, plan, COURTYARD_BATCHES["bootstrap_courtyard_plates"]["checkpoint"])
 
 
 def bootstrap_courtyard_rotors(run, plan):
-    return load_courtyard_batch(run, plan, "courtyard_rotor_batch", recipe="Recipe_Rotor_C")
+    batch = COURTYARD_BATCHES["bootstrap_courtyard_rotors"]
+    return load_courtyard_batch(run, plan, batch["checkpoint"], recipe=batch["recipe"])
 
 
 def wait_for_storage(run, store, item, minimum, timeout):
@@ -942,6 +979,25 @@ COURTYARD_AREA = {"near_x": -564, "near_y": 2388, "near_z": COURTYARD_FLOOR, "ra
 COURTYARD_RECIPE = "Recipe_IronPlateReinforced_C"
 COURTYARD_INPUTS = {"Iron Plate": 6, "Screws": 12}
 COURTYARD_FUEL = 40
+# Live Mk.1 belt rate and native cycle times. The transit term covers the hopper-to-Assembler belt,
+# the output belt and polling (live: the eighth plate of the first batch reached the buffer well
+# after the Assembler had drained).
+BELT_ITEMS_PER_SECOND = 1.0
+COURTYARD_CYCLE_SECONDS = {COURTYARD_RECIPE: 12, "Recipe_Rotor_C": 15}
+COURTYARD_BATCH_TRANSIT_SECONDS = 45
+COURTYARD_RECONCILE_WAIT = 60
+COURTYARD_BATCHES = {
+    "bootstrap_courtyard_plates": {
+        "recipe": COURTYARD_RECIPE, "item": "Reinforced Iron Plate", "target": 8,
+        "before": {"Reinforced Iron Plate": 1}, "checkpoint": "courtyard_plate_batch",
+        "feed": {item: count * 7 for item, count in COURTYARD_INPUTS.items()},
+    },
+    "bootstrap_courtyard_rotors": {
+        "recipe": "Recipe_Rotor_C", "item": "Rotor", "target": 4, "setRecipe": True,
+        "before": {"Reinforced Iron Plate": 8, "Rotor": 0}, "checkpoint": "courtyard_rotor_batch",
+        "feed": {"Iron Rod": 20, "Screws": 100},
+    },
+}
 COURTYARD_ASSEMBLER = (-562, 2387)
 # Clearance was measured live with dry-run holograms beside the placed Assembler, whose inlets sit at
 # y 2381 and outlet at y 2392. A Storage Container at x -564 or -568 is refused from y 2373.5 north
@@ -1831,9 +1887,89 @@ def _courtyard_recovery_plan(run, attempt):
     }
 
 
+def reconcile_courtyard_batch(run, attempt, check_only=False):
+    """Record a Courtyard batch whose feed landed but whose output outlived the first wait.
+
+    The hold must be exactly the recovery save, an optional recipe switch and one native withdrawal
+    and hopper deposit per ingredient, each with its native reply. The batch is then verified in
+    place, read only: hopper and Assembler drained and the output buffer at exactly the target.
+    Nothing is fed again and no save is loaded.
+    """
+    try:
+        batch, courtyard = _courtyard_batch_hold(run, attempt)
+    except (KeyError, TypeError, IndexError, AttributeError, ValueError) as error:
+        raise McpError(f"The held Courtyard batch or its receipts are incomplete: {error!r}") from error
+    run.guard()
+    output = verify_courtyard_batch(run, courtyard, batch["feed"], batch["item"], batch["target"],
+                                    batch["recipe"], COURTYARD_RECONCILE_WAIT)
+    evidence = {
+        "summary": (f"Verified the held Courtyard batch drained to {output} {batch['item']} in native "
+                    "storage from its recorded Viaduct feed, without feeding it again"),
+        "inputs": batch["feed"], "bufferBefore": batch["before"][batch["item"]], "bufferAfter": output,
+        "target": batch["target"], "reconciledFrom": attempt["id"],
+    }
+    if check_only:
+        return evidence
+    return {
+        **evidence,
+        "screenshot": run.viewport(batch["checkpoint"]),
+        "save": run.save(f"factory_first_{batch['checkpoint']}"),
+    }
+
+
+def _courtyard_batch_hold(run, attempt):
+    batch = COURTYARD_BATCHES[attempt["node"]]
+    courtyard = run.log["courtyard_reinforced_plates"]
+    hopper, machine = courtyard["hopper"], courtyard["assembler"]
+    sources = courtyard_buffers(run)
+    mutations = list(attempt.get("mutations") or [])
+    # An earlier reconcile may have saved the receipt checkpoint before stopping; it is safe to retry.
+    receipt = {"tool": "save_game", "args": {"name": f"factory_first_{batch['checkpoint']}"}}
+    while mutations and {key: mutations[-1].get(key) for key in receipt} == receipt:
+        mutations.pop()
+    expected = [{"tool": "save_game", "args": {"name": attempt["recoverySave"]}}]
+    if batch.get("setRecipe"):
+        expected.append({"tool": "set_recipe", "args": {**machine["at"], "radius_m": 1, "recipe": batch["recipe"]}})
+    for item, count in batch["feed"].items():
+        expected += [
+            {"tool": "transfer_machine_item", "args": {
+                **sources[item]["at"], "radius_m": 1, "slot": "storage", "item": item,
+                "count": count, "to_machine": False}},
+            {"tool": "transfer_machine_item", "args": {
+                **hopper["at"], "radius_m": 1, "slot": "storage", "item": item, "count": count}},
+        ]
+    if [{key: row.get(key) for key in ("tool", "args")} for row in mutations] != expected:
+        raise McpError(
+            "The held attempt is not a complete Courtyard batch feed (recovery save, "
+            f"{'recipe, ' if batch.get('setRecipe') else ''}one withdrawal and hopper deposit per ingredient): "
+            f"{[row.get('tool') for row in mutations]}"
+        )
+    saved = mutations[0].get("result") or {}
+    if saved.get("ok") is not True or saved.get("sessionName") != SESSION:
+        raise McpError(f"The held recovery save has no successful native reply: {saved}")
+    rows = mutations[1:]
+    if batch.get("setRecipe"):
+        if (rows[0].get("result") or {}).get("recipeSet") is not True:
+            raise McpError(f"The held recipe switch has no successful native reply: {rows[0]}")
+        rows = rows[1:]
+    for (item, count), taken, given in zip(batch["feed"].items(), rows[::2], rows[1::2]):
+        out, into = taken.get("result") or {}, given.get("result") or {}
+        if (out.get("moved") != count or out.get("requested") != count or out.get("item") != item
+                or out.get("machine") != sources[item]["built"]):
+            raise McpError(f"The held {item} withdrawal has no native reply moving exactly {count}: {taken}")
+        # The hopper was empty before the feed and the deposit returned the player to their own count.
+        if (into.get("moved") != count or into.get("requested") != count or into.get("item") != item
+                or into.get("machine") != hopper["built"] or into.get("machineCount") != count
+                or into.get("playerCount") != out.get("playerCount", -1) - count):
+            raise McpError(f"The held {item} deposit has no native reply placing exactly {count} in the hopper: {given}")
+    return batch, courtyard
+
+
 RECONCILERS = {
     "part_assembly": reconcile_part_assembly,
     "courtyard_reinforced_plates": reconcile_courtyard_plates,
+    "bootstrap_courtyard_plates": reconcile_courtyard_batch,
+    "bootstrap_courtyard_rotors": reconcile_courtyard_batch,
 }
 
 
