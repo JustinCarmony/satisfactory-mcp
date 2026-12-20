@@ -1044,6 +1044,13 @@ def scenario_wire_payment(client: McpClient, ctx: dict[str, Any]) -> tuple[str, 
     for args in ({**third_line, "charge_from": "none"}, wire_args(3, 4)):
         free = client.call("wire", args)
         assert free.get("sameCircuit") and free["chargedFrom"] == "none" and free["charged"] == [], free
+    free_repeat = client.call("wire", wire_args(3, 4))
+    assert free_repeat.get("alreadyConnected") and free_repeat["charged"] == [], free_repeat
+    lines = [
+        b for b in client.call("find_buildables", {"near_x": x + 20, "near_y": y, "near_z": poles[0]["at"]["z"], "radius_m": 30})["items"]
+        if b["class"] == "Build_PowerLine_C"
+    ]
+    assert len(lines) == 4, lines
     assert inv_counts(client).get("Cable", 0) == amount and stored_cable() == 0
     evidence = client.save_capture("wire_payment", {
         "mode": "perspective", "x": x - 10, "y": y - 27, "z": poles[0]["at"]["z"] + 14,
