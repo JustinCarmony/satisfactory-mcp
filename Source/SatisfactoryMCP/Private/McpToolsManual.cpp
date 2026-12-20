@@ -3,6 +3,7 @@
 
 #include "Buildables/FGBuildable.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "Equipment/FGResourceMiner.h"
 #include "FGCharacterPlayer.h"
@@ -60,6 +61,27 @@ namespace
 		const FCollisionQueryParams Trace(SCENE_QUERY_STAT(McpManualUse), true, Character);
 		return !Character->GetWorld()->LineTraceSingleByChannel(Hit, From, At, ECC_Visibility, Trace)
 			|| Hit.GetActor() == Target || (Hit.GetActor() && Hit.GetActor() == Target->GetAttachParentActor());
+	}
+
+	bool CanReachFoliage(AFGCharacterPlayer* Player, UHierarchicalInstancedStaticMeshComponent* Component,
+		int32 Id, const FVector& Location)
+	{
+		if (!IsValid(Component) || Id == INDEX_NONE) return false;
+		AActor* Owner = Component->GetOwner();
+		const float Reach = McpInternal::ReflectFloatField(Player, TEXT("mUseDistance"));
+		if (Reach <= 0.0f || FVector::DistSquared(Eyes(Player), Location) > FMath::Square(Reach)) return false;
+		if (CanReach(Player, Owner, Location)) return true;
+
+		// The instance root can be planted below the terrain. Trace to the
+		// selected plant's mesh, still within normal use distance.
+		const UStaticMesh* Mesh = Component->GetStaticMesh();
+		FTransform Transform;
+		if (!Mesh || !Component->GetInstanceTransform(Id, Transform, true)) return false;
+		const FBox Bounds = Mesh->GetBoundingBox();
+		const FVector Center = Bounds.GetCenter();
+		const FVector Top(Center.X, Center.Y, Bounds.Max.Z);
+		return CanReach(Player, Owner, Transform.TransformPosition(Center))
+			|| CanReach(Player, Owner, Transform.TransformPosition(Top));
 	}
 
 	bool CanReachCollision(AFGCharacterPlayer* Player, AActor* Actor)
@@ -505,7 +527,8 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			FVector Location;
 			TEnumAsByte<EProximityEffectTypes> Type = PET_None;
 			if (Foliage && Foliage->GetClosestFoliage(From, McpInternal::ReflectFloatField(Player, TEXT("mUseDistance")),
-				UFGFoliageIdentifier_Pickupable::StaticClass(), Component, Id, Location, Type))
+				UFGFoliageIdentifier_Pickupable::StaticClass(), Component, Id, Location, Type)
+				&& CanReachFoliage(Player, Component, Id, Location))
 			{
 				Reply->SetObjectField(TEXT("foliage"), Point(Location));
 			}
@@ -517,8 +540,12 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			const FVector From = Eyes(Player);
 			const float Reach = McpInternal::ReflectFloatField(Player, TEXT("mUseDistance"));
 			const double Now = World->GetTimeSeconds();
-			if (!Proxy || !Foliage || Reach <= 0.0f || FVector::DistSquared(From, At) > FMath::Square(Reach))
+			if (!Proxy || !Foliage)
+			{
+				Result = McpManualError(TEXT("native foliage pickup is unavailable"));
 				return;
+			}
+			if (Reach <= 0.0f || FVector::DistSquared(From, At) > FMath::Square(Reach)) return;
 			const float Interval = McpInternal::ReflectFloatField(Proxy, TEXT("mPickupRepeatInterval"), 0.5f);
 			if (LastFoliageWorld.Get() == World && Now - LastFoliagePickupTime < Interval)
 			{
@@ -530,9 +557,13 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			FVector Location;
 			TEnumAsByte<EProximityEffectTypes> Type = PET_None;
 			if (!Foliage->GetClosestFoliage(At, 75.0f, UFGFoliageIdentifier_Pickupable::StaticClass(), Component, Id, Location, Type)
-				|| !Component || Id == INDEX_NONE || !CanReach(Player, Component->GetOwner(), Location)) return;
+				|| !CanReachFoliage(Player, Component, Id, Location)) return;
 			const FFoliageInstanceStableId StableId = Foliage->GetStableInstanceId(Component, Id);
-			if (!StableId) return;
+			if (!StableId)
+			{
+				Result = McpManualError(TEXT("native foliage instance ID is unavailable; try again"));
+				return;
+			}
 			UFunction* Pickup = Proxy->FindFunction(TEXT("Server_PickUpFoliage"));
 			if (!Pickup) return;
 			FStructOnScope Params(Pickup);
