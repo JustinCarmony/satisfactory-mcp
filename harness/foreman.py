@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 import json
+import re
 
 from legit_play import check, xyz
 from runner import DEFAULT_MCP_URL, McpClient
@@ -68,8 +69,24 @@ class ForemanScenario(WorkerScenario):
         paused = self.until(lambda: self.queue_status(worker), lambda row: row["queuePaused"], timeout=10)
         check(paused["queueLength"] == 1 and paused.get("lastError"), paused)
         self.call("worker_queue", {"worker": worker, "mode": "replace", "jobs": []})
+        stocked = self.storage(storage)["Iron Ingot"]
+        carried = self.worker_inventory(worker)["Iron Ingot"]
+        self.call("worker_queue", {"worker": worker, "mode": "replace", "jobs": [
+            {"type": "move", **xyz(storage_body), "mode": "jump"},
+            {"type": "withdraw", "endpoint": {**xyz(storage), "slot": "storage"},
+             "item": "Iron Ingot", "count": "all"},
+        ]})
+        withdraw = self.until(lambda: self.queue_status(worker),
+                              lambda row: not row["queueLength"] or row["queuePaused"], timeout=10)
+        check(not withdraw["queuePaused"] and self.storage(storage)["Iron Ingot"] == 0
+              and self.worker_inventory(worker)["Iron Ingot"] == stocked + carried, withdraw)
+        forever = self.call("worker_queue", {"worker": worker, "mode": "replace", "repeat": "forever",
+                                             "jobs": [{"type": "wait", "seconds": 0.3}]})
+        check(forever["queueRepeat"] == -1 and forever["queueLength"] == 1, forever)
+        self.until(lambda: self.queue_status(worker), lambda row: row.get("task") == "Waiting", timeout=10)
+        self.call("worker_queue", {"worker": worker, "mode": "replace", "jobs": []})
         self.unchanged_pioneer(baseline)
-        return {"repeated": done, "restored": finished, "paused": paused}
+        return {"repeated": done, "restored": finished, "paused": paused, "withdrewAll": stocked}
 
     def compact(self):
         self.bind()
@@ -81,6 +98,10 @@ class ForemanScenario(WorkerScenario):
             check(all(abs(compact[axis] - full[axis]) < 0.051 for axis in "xyz"), compact, full)
             check(all(abs(compact[axis] * 10 - round(compact[axis] * 10)) < 0.0001 for axis in "xyz"), compact)
             check("lastError" not in compact and "lastError" in full, compact, full)
+        wire = self.client._post({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                  "params": {"name": "list_workers", "arguments": {}}})
+        text = wire["result"]["content"][0]["text"]
+        check(not re.search(r'"[xyz]":-?\d+\.\d{2,}', text), text)
         progress = self.call("factory_overview")
         check(progress.get("production") and progress.get("progression")
               and {"circuits", "generators", "storageTotals"} <= progress.keys(), progress.keys())

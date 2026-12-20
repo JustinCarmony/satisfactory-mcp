@@ -362,7 +362,9 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 	GetItems()->GetInventoryStacks(Stacks, false);
 	TArray<FItemAmount> Totals;
 	for (const auto& Stack : Stacks) Totals.Emplace(Stack.Item.GetItemClass(), Stack.NumItems);
-	Reply->SetArrayField(TEXT("inventory"), McpInternal::AmountsToJson(McpInternal::MergeAmounts(Totals)));
+	TArray<FInventoryStack> Summary;
+	for (const auto& Line : McpInternal::MergeAmounts(Totals)) Summary.Emplace(Line.Amount, Line.ItemClass);
+	Reply->SetArrayField(TEXT("inventory"), McpInternal::StacksToJson(Summary));
 	Reply->SetNumberField(TEXT("inventorySlotsUsed"), Stacks.Num());
 	DescribeQueue(*Reply);
 	return Reply;

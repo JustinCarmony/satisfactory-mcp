@@ -37,8 +37,10 @@ namespace McpWorkerQueue
 			int32 Count = 0;
 			if (Job->TryGetObjectField(TEXT("endpoint"), Endpoint)
 				&& Job->TryGetStringField(TEXT("item"), Item) && !Item.IsEmpty()
-				&& ((Job->TryGetNumberField(TEXT("count"), Count) && Count > 0 && Count <= 10000)
-					|| (Job->TryGetStringField(TEXT("count"), CountMode) && CountMode == TEXT("all")))) return true;
+				&& ((Job->HasTypedField<EJson::Number>(TEXT("count")) && Job->TryGetNumberField(TEXT("count"), Count)
+					&& Count > 0 && Count <= 10000)
+					|| (Job->HasTypedField<EJson::String>(TEXT("count"))
+						&& Job->TryGetStringField(TEXT("count"), CountMode) && CountMode == TEXT("all")))) return true;
 			Reason = TEXT("deposit and withdraw require endpoint, item and a positive count or all");
 			return false;
 		}
@@ -306,7 +308,8 @@ void AMcpWorker::TickQueue()
 		Transfer->SetObjectField(TEXT("to"), Type == TEXT("deposit") ? Endpoint : Worker);
 		Transfer->SetStringField(TEXT("item"), Job->GetStringField(TEXT("item")));
 		int32 Requested = 0;
-		const bool bAll = !Job->TryGetNumberField(TEXT("count"), Requested);
+		const bool bAll = Job->HasTypedField<EJson::String>(TEXT("count"));
+		if (!bAll) Job->TryGetNumberField(TEXT("count"), Requested);
 		const int32 Remaining = bAll ? 10000 : Requested - QueueProgress;
 		if (Remaining <= 0)
 		{

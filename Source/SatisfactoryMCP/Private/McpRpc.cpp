@@ -57,8 +57,23 @@ namespace
 			const bool bCoordinate = Key == TEXT("x") || Key == TEXT("y") || Key == TEXT("z")
 				|| Key == TEXT("cx") || Key == TEXT("cy") || Key == TEXT("cz")
 				|| Key == TEXT("px") || Key == TEXT("py") || Key == TEXT("pz");
-			if (bCoordinate && Value->Type == EJson::Number)
-				Value = MakeShared<FJsonValueNumber>(FMath::RoundToDouble(Value->AsNumber() * 10.0) / 10.0);
+			if (Value->Type != EJson::Number) continue;
+			const double Number = Value->AsNumber();
+			if (!FMath::IsFinite(Number)) continue;
+			if (bCoordinate)
+			{
+				const double Rounded = FMath::RoundToDouble(Number * 10.0) / 10.0;
+				Value = MakeShared<FJsonValueNumberString>(FString::Printf(TEXT("%.1f"), Rounded));
+			}
+			else
+			{
+				const FString Original = Value->AsString();
+				if (Original.Contains(TEXT(".")) && Original.Len() > 12)
+				{
+					FString Short = FString::Printf(TEXT("%.12g"), Number);
+					if (Short.Len() < Original.Len()) Value = MakeShared<FJsonValueNumberString>(MoveTemp(Short));
+				}
+			}
 		}
 	}
 
@@ -75,7 +90,8 @@ namespace
 	FString CompactToolText(const FString& Text)
 	{
 		TSharedPtr<FJsonObject> Parsed;
-		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Parsed) || !Parsed) return Text;
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Parsed,
+				FJsonSerializer::EFlags::StoreNumbersAsStrings) || !Parsed) return Text;
 		CompactObject(*Parsed);
 		return JsonToString(Parsed.ToSharedRef());
 	}
