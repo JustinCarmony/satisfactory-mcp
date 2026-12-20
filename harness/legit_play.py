@@ -309,6 +309,30 @@ class Scenario:
         after = self.until(self.inventory, lambda row: row != before, timeout=30)
         return {"reply": reply, "gained": after - before, "spent": before - after}
 
+    def foliage_survey(self):
+        self.bind()
+        # This plant's root sits below the terrain beside the starter iron site.
+        expected = {"x": -564.8201, "y": 2276.9000, "z": -38.6334}
+        self.call("teleport_player", {"x": -565, "y": 2278, "z": -37.25})
+        survey = self.until(lambda: self.call("gather", {"kind": "survey"}),
+                            lambda row: row.get("foliage"), timeout=15)
+        target = survey["foliage"]
+        check(distance(target, expected) < 0.05, target, expected)
+
+        before = self.inventory()
+        reply = self.call("gather", {"kind": "foliage", **target})
+        check(reply.get("requested"), reply)
+        after = self.until(self.inventory, lambda row: row != before, timeout=5)
+        gained = after - before
+        check(gained and gained.keys() <= {"Leaves", "Wood"} and not (before - after), gained)
+        remaining = self.call("gather", {"kind": "survey"}).get("foliage")
+        check(remaining is None or distance(remaining, target) > 0.05, remaining)
+
+        self.call("teleport_player", {"x": -565, "y": 2288, "z": -37.25})
+        distant = self.call("gather", {"kind": "foliage", **target}, allow_error=True)
+        check(distant.get("error") and self.inventory() == after, distant)
+        return {"target": target, "gained": dict(gained)}
+
     def wallet(self, fixture):
         """Exercise a fixture using supplied in-world coordinates and paid items."""
         self.bind()
@@ -343,7 +367,7 @@ class Scenario:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=["from-zero", "starter", "discovery", "gather", "wallet", "logistics"])
+    parser.add_argument("scenario", choices=["from-zero", "starter", "discovery", "gather", "foliage-survey", "wallet", "logistics"])
     parser.add_argument("--url", default=DEFAULT_MCP_URL)
     parser.add_argument("--fixture", help="JSON fixture for gather, wallet or logistics")
     args = parser.parse_args()
