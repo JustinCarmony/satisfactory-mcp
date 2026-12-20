@@ -20,8 +20,12 @@ class ContinuousCampaignTest(unittest.TestCase):
     def test_only_ready_implemented_steps_can_run(self):
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertEqual(status["next"], "stocktake")
-        self.assertEqual(status["waitingFor"]["iron_viaduct"], ["stocktake"])
+        self.assertEqual(status["waitingFor"]["iron_viaduct_plates"], ["stocktake"])
         self.receipts["stocktake"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["next"], "iron_viaduct_plates")
+        self.assertEqual(status["waitingFor"]["iron_viaduct"], ["iron_viaduct_plates"])
+        self.receipts["iron_viaduct_plates"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertIsNone(status["next"])
         self.assertEqual(status["readyForImplementation"], ["iron_viaduct"])
@@ -50,7 +54,7 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.receipts["stocktake"] = {"session": campaign.SESSION, "attemptId": attempt["id"]}
         status = campaign.campaign_status(self.nodes, self.receipts, attempt, False)
         self.assertIsNone(status["interruption"])
-        self.assertEqual(status["readyForImplementation"], ["iron_viaduct"])
+        self.assertEqual(status["next"], "iron_viaduct_plates")
 
     @patch.object(campaign, "McpClient")
     def test_wrong_world_is_rejected(self, client_class):
@@ -75,3 +79,109 @@ class ContinuousCampaignTest(unittest.TestCase):
             with self.assertRaisesRegex(campaign.McpError, "moved or turned"):
                 run.mutate("build", {})
         self.assertTrue(all(call.args[0] == "get_game_info" for call in run.client.call.call_args_list))
+
+
+class PavilionWireBootstrapTest(unittest.TestCase):
+    """The Iron Viaduct borrows Wire from the Copper Pavilion without stranding its Cable wing."""
+
+    BUFFER = {"at": {"x": -332.0, "y": 2371.0, "z": -17.0}, "built": "Build_StorageContainerMk1_C"}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = pathlib.Path(directory.name)
+        for patcher in (
+            patch.object(campaign, "STATE_DIR", self.state),
+            patch.object(campaign.time, "sleep"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.calls = []
+        self.run = Mock(log={
+            "copper_pavilion": {"wireBuffer": self.BUFFER},
+            "starter_supply": {"fuelContainers": [{"at": {"x": -800.0, "y": 2179.0, "z": 0.0}}]},
+        }, attempt={"id": "abc"})
+        self.run.mutate.side_effect = self.mutate
+
+    def mutate(self, tool, args):
+        self.calls.append((tool, {key: args[key] for key in ("standby", "slot", "count") if key in args}))
+        if tool == "configure_machine":
+            return {"standby": args["standby"]}
+        if tool == "reset_power_fuse":
+            return {"isTripped": False}
+        machine = self.BUFFER["built"] if args.get("slot") == "storage" and args.get("to_machine") is False \
+            and args["x"] == self.BUFFER["at"]["x"] else "Build_GeneratorBiomass_Automated_C"
+        return {"moved": args["count"], "machine": machine}
+
+    def status(self, paused):
+        cabler = {"recipe": "Recipe_Cable_C", "isPaused": paused, "inputInventory": [{"item": "Wire", "count": 2}]}
+        return lambda client, at, built: cabler if built == "Build_ConstructorMk1_C" else {}
+
+    def supply(self, paused, buffered):
+        with (patch.object(campaign, "machine_status_at", side_effect=self.status(paused)),
+              patch.object(campaign, "storage_count", side_effect=buffered)):
+            return campaign.supply_viaduct_wire(self.run, 3)
+
+    def test_standby_collects_wire_in_the_buffer_then_restarts_cable(self):
+        fuel = self.supply(False, [0, 0, 1, 3])
+        self.assertEqual(fuel, campaign.PAVILION_BOOTSTRAP_FUEL)
+        self.assertEqual(self.calls, [
+            ("configure_machine", {"standby": True}),
+            ("transfer_machine_item", {"slot": "storage", "count": 12}),
+            ("transfer_machine_item", {"slot": "fuel", "count": 12}),
+            ("reset_power_fuse", {}),
+            ("transfer_machine_item", {"slot": "storage", "count": 3}),
+            ("configure_machine", {"standby": False}),
+        ])
+        self.assertFalse(campaign.pavilion_standby_marker().exists())
+
+    def test_marker_is_written_before_standby_and_survives_a_takeover(self):
+        def takeover():
+            self.assertEqual(campaign.read_json(campaign.pavilion_standby_marker())["attemptId"], "abc")
+            raise campaign.McpError("The player moved or turned during the run")
+        self.run.check_takeover.side_effect = takeover
+        with self.assertRaisesRegex(campaign.McpError, "moved or turned"):
+            self.supply(False, [0, 0, 1])
+        self.assertNotIn(("configure_machine", {"standby": False}), self.calls)
+        self.assertTrue(campaign.pavilion_standby_marker().exists())
+
+    def test_resumed_run_takes_buffered_wire_and_restores_owned_standby(self):
+        campaign.write_json(campaign.pavilion_standby_marker(), {"attemptId": "old"})
+        fuel = self.supply(True, [88])
+        self.assertEqual(fuel, 0)
+        self.assertEqual(self.calls, [
+            ("transfer_machine_item", {"slot": "storage", "count": 3}),
+            ("configure_machine", {"standby": False}),
+        ])
+        self.assertFalse(campaign.pavilion_standby_marker().exists())
+
+    def test_unowned_standby_stops_before_any_change(self):
+        with self.assertRaisesRegex(campaign.McpError, "without a Factory First marker"):
+            self.supply(True, [88])
+        self.assertEqual(self.calls, [])
+
+    def test_running_cable_wing_with_enough_buffered_wire_is_left_running(self):
+        self.assertEqual(self.supply(False, [5]), 0)
+        self.assertEqual(self.calls, [("transfer_machine_item", {"slot": "storage", "count": 3})])
+
+    def test_slow_delivery_times_out_and_keeps_the_marker(self):
+        with patch.object(campaign.time, "monotonic", side_effect=[0, 0, campaign.WIRE_BOOTSTRAP_TIMEOUT]):
+            with self.assertRaisesRegex(campaign.McpError, "buffered 1 of 3"):
+                self.supply(False, [0, 1, 1])
+        self.assertTrue(campaign.pavilion_standby_marker().exists())
+
+
+class AttemptMutationLogTest(unittest.TestCase):
+    @patch.object(campaign, "McpClient")
+    def test_held_attempt_lists_each_requested_change(self, client_class):
+        client_class.return_value.call.return_value = {
+            "sessionName": campaign.SESSION, "worldId": 3, "hasPawn": True, "standby": True,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            run = campaign.FactoryRun(pathlib.Path(directory))
+            attempt_file = pathlib.Path(directory) / "attempt.json"
+            run.attempt, run.attempt_file = {"id": "abc", "node": "iron_viaduct_plates"}, attempt_file
+            run.mutate("configure_machine", {"x": 1, "standby": True})
+            self.assertEqual(campaign.read_json(attempt_file)["mutations"], [
+                {"tool": "configure_machine", "args": {"x": 1, "standby": True}},
+            ])

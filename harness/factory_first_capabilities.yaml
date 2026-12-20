@@ -56,11 +56,19 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: iron_viaduct
+  - id: iron_viaduct_plates
     wave: 1
     prerequisites: [stocktake]
+    scenario: iron_viaduct_plates
+    proves: An upper smelter downfeeds a lower plate constructor which fills a native storage buffer.
+    status: implemented
+    evidence: ""
+
+  - id: iron_viaduct
+    wave: 1
+    prerequisites: [iron_viaduct_plates]
     scenario: iron_viaduct
-    proves: A straight, layered iron line produces Iron Plates, Iron Rods, and Screws.
+    proves: Native rod and screw production joins the verified plate line.
     status: planned
     evidence: ""
 
