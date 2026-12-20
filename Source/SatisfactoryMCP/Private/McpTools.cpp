@@ -1299,7 +1299,7 @@ namespace
 			return false;
 		};
 		Built = DoConstructOnce();
-		bool bSeen = SeenInWorld();
+		bool bSeen = (IsValid(Built) && !Built->IsA<AFGBuildable>()) || SeenInWorld();
 		if (!bSeen)
 		{
 			// ghost retry: construct once more with a fresh net id
@@ -3624,13 +3624,22 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
 	)json";
+	static const TCHAR* ToolsJsonTrack = LR"json(
+	,{"name":"build_railway","description":"Build a Railway between two coordinates using the native hologram and snapping to nearby rail connections.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"get_rail_platform","description":"Read Train Station or Freight Platform rail connections and cargo. Optionally change freight load mode and transfer player inventory to the freight platform.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"load":{"type":"boolean"},"item":{"type":"string"},"count":{"type":"integer"}},"required":["x","y","z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonTrack) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
+
+	if (ToolName == TEXT("build_railway"))
+		return ToolBuildRailway(Args);
+	if (ToolName == TEXT("get_rail_platform"))
+		return ToolRailPlatform(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{
