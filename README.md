@@ -30,7 +30,7 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 Workers are single-player stand-ins. Each has the pioneer’s third-person mesh,
 an overhead name and task label, a map and compass marker, and an empty
 24-slot inventory. Hostile creatures ignore workers. The save keeps each
-worker’s name, position, inventory, and custom status. Reloaded workers start
+worker’s name, position, inventory, and custom status. Each worker streams nearby world cells so it can work away from the pioneer. After a long jump, poll `areaReady` before interacting with local targets. Reloaded workers start
 idle.
 
 | Tool | Arguments and behavior |

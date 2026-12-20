@@ -85,6 +85,8 @@ class WorkerScenario(Scenario):
         mining = self.parallel("hand_mine", nodes, 5)
         for name, job in zip(NAMES, mining["jobs"], strict=True):
             check(self.worker_inventory(name)[ore] == job["itemsCollected"] and job["itemsCollected"] >= 5, job)
+        if spawn_positions:
+            self.jump(NAMES[0], spawn_positions[0])
         started = self.call("worker_move", {"worker": NAMES[0], **xyz(walk_target)})
         check(started["state"] == "running" and started["runSpeedMps"] > 0, started)
         walked = self.until(lambda: self.call("worker_move", {"worker": NAMES[0], "action": "status"}),

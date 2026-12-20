@@ -4,6 +4,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "Components/WorldPartitionStreamingSourceComponent.h"
 #include "EngineUtils.h"
 #include "FGActorRepresentationManager.h"
 #include "FGCharacterPlayer.h"
@@ -77,6 +78,13 @@ AMcpWorker::AMcpWorker()
 	Label->SetVerticalAlignment(EVRTA_TextCenter);
 	Label->SetWorldSize(20.0f);
 	Label->SetTextRenderColor(FColor(158, 238, 255));
+
+	Streaming = CreateDefaultSubobject<UWorldPartitionStreamingSourceComponent>(TEXT("WorkerStreaming"));
+	FStreamingSourceShape Area;
+	Area.bUseGridLoadingRange = false;
+	Area.Radius = 8000.0f;
+	Streaming->Shapes.Add(Area);
+	Streaming->EnableStreamingSource();
 }
 
 void AMcpWorker::Initialize(const FString& Name, AFGCharacterPlayer* Pioneer)
@@ -98,6 +106,11 @@ UFGInventoryComponent* AMcpWorker::GetItems()
 		Items->Resize(WorkerSlots);
 	}
 	return Items;
+}
+
+bool AMcpWorker::IsAreaReady() const
+{
+	return Streaming->IsStreamingCompleted();
 }
 
 FVector AMcpWorker::GetEyes() const
@@ -293,6 +306,7 @@ TSharedRef<FJsonObject> AMcpWorker::DescribeMove() const
 	Reply->SetObjectField(TEXT("destination"), McpInternal::WorkerPosition(MoveTarget));
 	Reply->SetNumberField(TEXT("travelSeconds"), MoveState == TEXT("running") ? GetWorld()->GetTimeSeconds() - MoveStarted : MoveSeconds);
 	Reply->SetNumberField(TEXT("runSpeedMps"), RunSpeed / 100.0);
+	Reply->SetBoolField(TEXT("areaReady"), IsAreaReady());
 	return Reply;
 }
 
@@ -315,6 +329,7 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 		Reply->SetObjectField(TEXT("marker"), Marker);
 	}
 	Reply->SetNumberField(TEXT("reachMeters"), UseDistance / 100.0);
+	Reply->SetBoolField(TEXT("areaReady"), IsAreaReady());
 	TArray<FInventoryStack> Stacks;
 	GetItems()->GetInventoryStacks(Stacks, false);
 	Reply->SetArrayField(TEXT("inventory"), McpInternal::StacksToJson(Stacks));

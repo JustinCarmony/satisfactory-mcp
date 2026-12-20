@@ -11,6 +11,7 @@ class UCapsuleComponent;
 class UFGInventoryComponent;
 class USkeletalMeshComponent;
 class UTextRenderComponent;
+class UWorldPartitionStreamingSourceComponent;
 class FJsonObject;
 
 UCLASS()
@@ -28,6 +29,7 @@ public:
 	const FString& GetWorkerName() const { return WorkerName; }
 	FVector GetEyes() const;
 	float GetUseDistance() const { return UseDistance; }
+	bool IsAreaReady() const;
 
 	bool IsBusy() const { return !Task.IsEmpty(); }
 	void SetTask(const FString& Text);
@@ -72,6 +74,8 @@ private:
 	TObjectPtr<USkeletalMeshComponent> Mesh;
 	UPROPERTY()
 	TObjectPtr<UTextRenderComponent> Label;
+	UPROPERTY()
+	TObjectPtr<UWorldPartitionStreamingSourceComponent> Streaming;
 	UPROPERTY(Transient)
 	TObjectPtr<UFGInventoryComponent> Items;
 	UPROPERTY(Transient)
