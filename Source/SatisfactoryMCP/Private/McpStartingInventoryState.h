@@ -15,7 +15,7 @@ public:
 	bool bGranted = false;
 
 	virtual bool ShouldSave_Implementation() const override { return bGranted; }
-	virtual bool NeedTransform_Implementation() const override { return false; }
+	virtual bool NeedTransform_Implementation() override { return false; }
 	virtual void PreSaveGame_Implementation(int32 SaveVersion, int32 GameVersion) override {}
 	virtual void PostSaveGame_Implementation(int32 SaveVersion, int32 GameVersion) override {}
 	virtual void PreLoadGame_Implementation(int32 SaveVersion, int32 GameVersion) override {}

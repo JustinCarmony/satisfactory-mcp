@@ -241,12 +241,13 @@ namespace
 			if (Kind == EManualJob::Mine)
 			{
 				AFGResourceNode* Node = NearActor<AFGResourceNode>(World, At);
-				if (!Node || !Node->HasAnyResources() || !CanReach(Player, Node, At))
+				if (!Node || !Node->HasAnyResources() || !CanReach(Player, Node, Node->GetActorLocation() + FVector(0, 0, 30.0)))
 				{
 					Result = Error(TEXT("no mineable node or deposit within reach"));
 					return;
 				}
 				Next.Target = Node;
+				Next.At = Node->GetActorLocation() + FVector(0, 0, 30.0);
 				Next.Duration = ReflectFloatField(ReflectObjectField(Player, TEXT("mResourceMiner")), TEXT("mMiningCycleDuration"));
 			}
 			else
@@ -293,7 +294,18 @@ namespace
 				return;
 			}
 			Job = MoveTemp(Next);
-			World->GetTimerManager().SetTimer(Job.Timer, &AdvanceJob, FMath::Min(0.05f, Job.Duration), true);
+			FTimerManager* TimerManager = &World->GetTimerManager();
+			const auto BoundTimer = MakeShared<FTimerHandle>();
+			TimerManager->SetTimer(*BoundTimer, [TimerManager, BoundTimer, JobWorld = TWeakObjectPtr<UWorld>(World)]()
+			{
+				if (!JobWorld.IsValid() || Job.World != JobWorld || Job.Timer != *BoundTimer)
+				{
+					TimerManager->ClearTimer(*BoundTimer);
+					return;
+				}
+				AdvanceJob();
+			}, FMath::Min(0.05f, Job.Duration), true);
+			Job.Timer = *BoundTimer;
 			Result = JobReply(World, Kind);
 		});
 		return Result;
@@ -439,6 +451,7 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			if (!Foliage->GetClosestFoliage(At, 75.0f, UFGFoliageIdentifier_Pickupable::StaticClass(), Component, Id, Location, Type)
 				|| !Component || Id == INDEX_NONE || !CanReach(Player, Component->GetOwner(), Location)) return;
 			const FFoliageInstanceStableId StableId = Foliage->GetStableInstanceId(Component, Id);
+			if (!StableId) return;
 			UFunction* Pickup = Proxy->FindFunction(TEXT("Server_PickUpFoliage"));
 			if (!Pickup) return;
 			FStructOnScope Params(Pickup);
@@ -464,7 +477,7 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 		else if (Kind == TEXT("crash_site"))
 		{
 			AFGDropPod* Pod = NearActor<AFGDropPod>(World, At, 200.0);
-			if (!Pod || !CanReach(Player, Pod, At)) return;
+			if (!Pod || !CanReach(Player, Pod, Pod->GetActorLocation())) return;
 			if (!ReflectBoolField(Pod, TEXT("mHasBeenOpened")))
 			{
 				const FStructProperty* CostField = FindFProperty<FStructProperty>(Pod->GetClass(), TEXT("mUnlockCost"));

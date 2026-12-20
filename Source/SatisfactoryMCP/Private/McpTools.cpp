@@ -15,6 +15,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/WorldSettings.h"
 
 #include "FGCharacterPlayer.h"
 #include "FGHealthComponent.h"
@@ -895,8 +896,7 @@ namespace
 			}
 			const FString Disp = LowerUnicode(UFGItemDescriptor::GetItemName(C).ToString());
 			const FString CName = LowerUnicode(C->GetName());
-			if (Disp == Q || CName == Q || LowerUnicode(RClass->GetName()) == Q
-					|| (Q == TEXT("build_hub_c") && RClass->GetFName() == TEXT("Recipe_TradingPost_C")))
+			if (Disp == Q || CName == Q)
 			{
 				Exact = C;
 				break;
@@ -1128,7 +1128,8 @@ namespace
 				if (!UFGBuildDescriptor::GetHologramClass(TSubclassOf<UFGBuildDescriptor>(PCls))) continue;
 				const FString Disp = LowerUnicode(UFGItemDescriptor::GetItemName(PCls).ToString());
 				const FString CName = LowerUnicode(PCls->GetName());
-				if (Disp == Q || CName == Q)
+				if (Disp == Q || CName == Q || LowerUnicode(RClass->GetName()) == Q
+					|| (Q == TEXT("build_hub_c") && RClass->GetFName() == TEXT("Recipe_TradingPost_C")))
 				{
 					OutRecipe = RClass;
 					OutProduct = UFGItemDescriptor::GetItemName(PCls).ToString();
@@ -1169,7 +1170,7 @@ namespace
 
 	// Validate + construct + reconcile build cost against the player inventory.
 	// Destroys the hologram on every path. Returns a JSON result string.
-	FString FinishHoloBuild(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun,
+	FString CompleteHologram(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun,
 		const McpInternal::FWallet& Wallet, bool bAllowSnappedNodePlacement = false, TArray<FItemAmount>* PreviewCost = nullptr)
 	{
 		if (!H) return FString::Printf(TEXT("{\"error\":\"%s: hologram spawn failed\"}"), *Label);
@@ -1306,35 +1307,31 @@ namespace
 			Children.Append(Kids);
 			return B;
 		};
-		auto SeenInWorld = [&](void) -> bool
+		const auto CountNear = [&]() -> int32
 		{
+			int32 Count = 0;
 			for (TActorIterator<AFGBuildable> It(BuildWorld); It; ++It)
 			{
-				if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-				const AFGBuildable* B = *It;
- if (!B || !IsValid(B) || B->IsValidLowLevelFast(true) == false) continue;
-				if (IsValid(B) && FVector::DistSquared2D(B->GetActorLocation(), HoloPos) < 900.f)
-					return true;
+				if (IsValid(*It) && FVector::DistSquared(It->GetActorLocation(), HoloPos) < 10000.0)
+					++Count;
 			}
-			// Lightweight classes (foundations, walls...) are stored as instances
-			// in the subsystem - no actor is left behind on purpose. Check there too.
 			if (AFGLightweightBuildableSubsystem* LW = AFGLightweightBuildableSubsystem::Get(BuildWorld))
 			{
-				for (const auto& Kv : LW->GetAllLightweightBuildableInstances())
+				for (const auto& Group : LW->GetAllLightweightBuildableInstances())
 				{
-					for (const FRuntimeBuildableInstanceData& D : Kv.Value)
+					for (const FRuntimeBuildableInstanceData& Instance : Group.Value)
 					{
-						if (!D.BuiltWithRecipe) continue;
-						if (FVector::DistSquared2D(D.Transform.GetTranslation(), HoloPos) < 900.f)
-							return true;
+						if (Instance.BuiltWithRecipe && FVector::DistSquared(Instance.Transform.GetTranslation(), HoloPos) < 10000.0)
+							++Count;
 					}
 				}
 			}
-			return false;
+			return Count;
 		};
-		const bool bExisted = SeenInWorld();
+		const int32 Before = CountNear();
 		Built = DoConstructOnce();
-		const bool bVerified = IsValid(Built) || (!bExisted && SeenInWorld());
+		const bool bVerified = IsValid(Built) || CountNear() > Before
+			|| Children.ContainsByPredicate([](AActor* Child) { return IsValid(Child); });
 		H->Destroy();
 
 		if (!bVerified)
@@ -1446,7 +1443,7 @@ namespace
 				H->UpdateHologramPlacement(WaterHit);
 				const float Delta = FMath::UnwindDegrees(Yaw - H->GetActorRotation().Yaw);
 				if (!FMath::IsNearlyZero(Delta)) H->ScrollRotate(FMath::RoundToInt(Delta), 1);
-				Result = FinishHoloBuild(H, World, TEXT("build water extractor"), bDry, Wallet, false, PreviewCost);
+				Result = CompleteHologram(H, World, TEXT("build water extractor"), bDry, Wallet, false, PreviewCost);
 				return;
 			}
 
@@ -1506,7 +1503,7 @@ namespace
 					H->UpdateHologramPlacement(NodeHit);
 					const FVector HL = H->GetActorLocation();
 				const bool bUseSyntheticSnap = bAllowSyntheticNodePlacement && bSnap && !bRealNodeHit;
-				Result = FinishHoloBuild(H, World, TEXT("build"), bDry, Wallet, bUseSyntheticSnap, PreviewCost);
+				Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, bUseSyntheticSnap, PreviewCost);
 				if (Result.StartsWith(TEXT("{\"built\"")) || Result.StartsWith(TEXT("{\"dryRun\"")))
 					{
 					Result = Result.Left(Result.Len() - 1) + FString::Printf(
@@ -1530,7 +1527,7 @@ namespace
 			FHitResult PlaceHit;
 			const FVector TraceStart = Target + FVector(0, 0, 3000.0);
 			const FVector TraceEnd = Target - FVector(0, 0, 5000.0);
-			FCollisionQueryParams Params(FName(TEXT("McpBuildTrace")));
+			FCollisionQueryParams Params(FName(TEXT("McpBuildTrace")), false, Char);
 			bool bRealHit = false;
 			for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
 			{
@@ -1608,7 +1605,7 @@ namespace
 				}
 			}
 
-			Result = FinishHoloBuild(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost);
+			Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost);
 			if (Result.StartsWith(TEXT("{\"built\"")))
 			{
 				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\"}"), *ProductName);
@@ -1721,6 +1718,12 @@ namespace
 			if (!bCanDismantle || !RefundFn || !DismantleFn || !Wallet.Resolve(World))
 			{
 				Result = TEXT("{\"error\":\"target cannot be dismantled or refund destination unavailable\"}");
+				return;
+			}
+
+			if (Wallet.Inventory && Wallet.Inventory->GetOwner() == Target)
+			{
+				Result = TEXT("{\"error\":\"choose a refund destination other than the target being dismantled\"}");
 				return;
 			}
 
@@ -2051,7 +2054,7 @@ namespace
 				}
 			}
 
-			Result = FinishHoloBuild(H, World, TEXT("build_belt"), bDry, Wallet);
+			Result = CompleteHologram(H, World, TEXT("build_belt"), bDry, Wallet);
 			if (Result.StartsWith(TEXT("{\"built\"")))
 			{
 				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\",\"from\":%s,\"to\":%s%s}"), *ProductName, *AInfo, BInfo.IsEmpty() ? TEXT("null") : *BInfo, ModeNote.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(",\"mode\":\"%s\""), *ModeNote));
@@ -2184,6 +2187,16 @@ namespace
 				return;
 			}
 
+			if (ChargeFrom != TEXT("none") && !Wallet.Debit(Cost))
+			{
+				Result = TEXT("{\"error\":\"wire payment failed\"}");
+				return;
+			}
+			const auto RestoreCost = [&]()
+			{
+				for (const FItemAmount& Line : Cost) Wallet.Credit(FInventoryStack(Line.Amount, Line.ItemClass));
+			};
+
 			const FVector P0 = CompA->GetComponentLocation();
 			const FVector P1 = CompB->GetComponentLocation();
 			FTransform WT;
@@ -2192,6 +2205,7 @@ namespace
 			AFGBuildableWire* Wire = World->SpawnActorDeferred<AFGBuildableWire>(WireCls, WT, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 			if (!Wire)
 			{
+				RestoreCost();
 				Result = TEXT("{\"error\":\"wire spawn failed\"}");
 				return;
 			}
@@ -2211,14 +2225,9 @@ namespace
 			{
 				// Clean up a dangling wire so we do not litter the world on failure.
 				Wire->Destroy();
+				RestoreCost();
 				Result = FString::Printf(TEXT("{\"error\":\"wire connect failed\",\"connect\":%s,\"sameCircuit\":%s,\"a\":%s,\"b\":%s}"),
 					bConn ? TEXT("true") : TEXT("false"), bSame ? TEXT("true") : TEXT("false"), *AInfo, *BInfo);
-				return;
-			}
-			if (ChargeFrom != TEXT("none") && !Wallet.Debit(Cost))
-			{
-				Wire->Destroy();
-				Result = TEXT("{\"error\":\"wire payment failed and line was removed\"}");
 				return;
 			}
 			TSharedRef<FJsonObject> Payment = MakeShared<FJsonObject>();
@@ -2404,6 +2413,7 @@ namespace
 				if (Machines.Num() >= Limit) continue;
 
 				TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+				J->SetNumberField(TEXT("basePowerMW"), ReflectFloatField(M->GetClass()->GetDefaultObject(), TEXT("mPowerConsumption")));
 				J->SetStringField(TEXT("class"), Cls);
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
 				J->SetNumberField(TEXT("y"), Loc.Y / 100.0);
@@ -3807,7 +3817,8 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
 	)json";
 	static const TCHAR* ToolsJsonManual = LR"json(
-	,{"name":"hand_mine","description":"Start, check or cancel a timed job mining a nearby resource node or deposit into the pioneer inventory. Coordinates in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
+	,{"name":"construct_test","description":"[CHEAT] Diagnose construction by bypassing placement and cost.","_meta":{"satisfactory-mcp/cheat":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["query","x","y","z"]}},
+	{"name":"hand_mine","description":"Start, check or cancel a timed job mining a nearby resource node or deposit into the pioneer inventory. Coordinates in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
 	{"name":"hand_craft","description":"Start, check or cancel a timed job crafting an unlocked recipe at a reachable Crafting Bench or Equipment Workshop.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"recipe":{"type":"string"}}}},
 	{"name":"gather","description":"Collect a nearby pickup, harvest hand-pickable foliage, or open and collect crash-site loot. survey shows nearby target coordinates.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"kind":{"type":"string","enum":["pickup","foliage","crash_site","survey"],"default":"pickup"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}}}},
 	{"name":"initialize_starting_inventory","description":"[CHEAT] Grant the fixed starter kit in a world crate once per save.","inputSchema":{"type":"object","properties":{}},"_meta":{"satisfactory-mcp/cheat":true}},
@@ -4090,7 +4101,7 @@ namespace McpInternal
 	}
 	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet)
 	{
-		return ::FinishHoloBuild(Hologram, World, Label, bDryRun, Wallet);
+		return ::CompleteHologram(Hologram, World, Label, bDryRun, Wallet);
 	}
 	FString HoloDisqualifierText(AFGHologram* Hologram) { return ::HoloDisqualifierText(Hologram); }
 

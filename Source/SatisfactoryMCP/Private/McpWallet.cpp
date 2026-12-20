@@ -6,11 +6,30 @@
 #include "FGCentralStorageSubsystem.h"
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
+#include "FGItemPickup_Spawnable.h"
 #include "GameFramework/PlayerController.h"
 #include "UObject/UnrealType.h"
 
 namespace McpInternal
 {
+	namespace
+	{
+		void Restore(const FWallet& Wallet, const FInventoryStack& Stack)
+		{
+			FInventoryStack Remainder = Stack;
+			Remainder.NumItems -= Wallet.Credit(Stack);
+			if (Remainder.NumItems <= 0) return;
+			AActor* Anchor = Wallet.Inventory ? Wallet.Inventory->GetOwner() : Wallet.Depot;
+			if (!Anchor) return;
+			UWorld* World = Anchor->GetWorld();
+			AFGCharacterPlayer* Player = LocalCharacter(World);
+			AFGCrate* Crate = nullptr;
+			const FVector Location = Player ? Player->GetActorLocation() : Anchor->GetActorLocation();
+			AFGItemPickup_Spawnable::SpawnInventoryCrate(World, {Remainder}, Location, {Anchor}, Crate);
+			if (!Crate) UE_LOG(LogTemp, Error, TEXT("SatisfactoryMCP: could not return %d wallet items"), Remainder.NumItems);
+		}
+	}
+
 	AFGCharacterPlayer* LocalCharacter(UWorld* World)
 	{
 		APlayerController* Controller = World->GetFirstPlayerController();
@@ -34,8 +53,10 @@ namespace McpInternal
 	{
 		Mode = Default;
 		if (Args->HasField(Field) && !Args->TryGetStringField(Field, Mode)) return false;
-		if (Mode == TEXT("none")) return FCString::Strcmp(Default, TEXT("none")) == 0;
-		if (Mode != TEXT("storage")) return Mode == TEXT("player") || Mode == TEXT("depot");
+		const bool bStorageFields = Args->HasField(TEXT("storage_x")) || Args->HasField(TEXT("storage_y"))
+			|| Args->HasField(TEXT("storage_z")) || Args->HasField(TEXT("storage_radius_m"));
+		if (Mode == TEXT("none")) return !bStorageFields && FCString::Strcmp(Default, TEXT("none")) == 0;
+		if (Mode != TEXT("storage")) return !bStorageFields && (Mode == TEXT("player") || Mode == TEXT("depot"));
 		double Radius = 3.0;
 		if (!Args->TryGetNumberField(TEXT("storage_x"), StorageAt.X)
 			|| !Args->TryGetNumberField(TEXT("storage_y"), StorageAt.Y)
@@ -98,12 +119,18 @@ namespace McpInternal
 		if (!Depot) return 0;
 
 		UFGInventoryComponent* Buffer = NewObject<UFGInventoryComponent>(Depot);
-		Buffer->Resize(1);
+		Buffer->Resize(Stack.NumItems);
 		const int32 Stocked = Buffer->AddStack(Stack, true);
 		int32 Credited = 0;
-		while (Credited < Stocked && Depot->UploadItemFromInventoryToCentralStorage(Buffer, 0))
+		for (int32 Index = 0; Index < Stack.NumItems && Credited < Stocked; ++Index)
 		{
-			++Credited;
+			FInventoryStack Slot;
+			if (!Buffer->GetStackFromIndex(Index, Slot) || !Slot.HasItems()) break;
+			for (int32 Item = 0; Item < Slot.NumItems; ++Item)
+			{
+				if (!Depot->UploadItemFromInventoryToCentralStorage(Buffer, Index)) return Credited;
+				++Credited;
+			}
 		}
 		return Credited;
 	}
@@ -121,7 +148,7 @@ namespace McpInternal
 			const int32 Removed = Before - Count(Line.ItemClass);
 			if (Removed > 0) Paid.Emplace(Line.ItemClass, Removed);
 			if (Removed == Line.Amount) continue;
-			for (const FItemAmount& Refund : Paid) Credit(FInventoryStack(Refund.Amount, Refund.ItemClass));
+			for (const FItemAmount& Refund : Paid) Restore(*this, FInventoryStack(Refund.Amount, Refund.ItemClass));
 			return false;
 		}
 		return true;
@@ -153,7 +180,7 @@ namespace McpInternal
 		for (const FItemAmount& Line : Total)
 		{
 			const int32 Remaining = Buffer->GetNumItems(Line.ItemClass);
-			if (Remaining > 0) Wallet.Credit(FInventoryStack(Remaining, Line.ItemClass));
+			if (Remaining > 0) Restore(Wallet, FInventoryStack(Remaining, Line.ItemClass));
 		}
 		return true;
 	}
