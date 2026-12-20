@@ -1,0 +1,551 @@
+#include "McpWorker.h"
+#include "McpToolsInternal.h"
+
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Components/WorldPartitionStreamingSourceComponent.h"
+#include "EngineUtils.h"
+#include "FGActorRepresentationManager.h"
+#include "FGCharacterPlayer.h"
+#include "FGInventoryComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+
+namespace
+{
+	constexpr int32 WorkerLimit = 5;
+	constexpr int32 WorkerSlots = 24;
+	constexpr float WorkerRadius = 36.0f;
+	constexpr float WorkerHalfHeight = 88.0f;
+	constexpr double WorkerStepUp = 45.0;
+	constexpr double WorkerStepDown = 64.0;
+	constexpr double WorkerFootClearance = 3.0;
+	constexpr double WorkerMaxStepDistance = 25.0;
+
+	FMcpToolResult WorkerError(const FString& Message)
+	{
+		const auto Reply = MakeShared<FJsonObject>();
+		Reply->SetStringField(TEXT("error"), Message);
+		return {true, McpInternal::FinishJson(Reply)};
+	}
+
+	bool WorkerPoint(const TSharedPtr<FJsonObject>& Args, FVector& At)
+	{
+		if (!Args->TryGetNumberField(TEXT("x"), At.X) || !Args->TryGetNumberField(TEXT("y"), At.Y)
+			|| !Args->TryGetNumberField(TEXT("z"), At.Z)) return false;
+		At *= 100.0;
+		return !At.ContainsNaN() && At.GetAbsMax() < WORLD_MAX;
+	}
+
+	bool WorkerGround(UWorld* World, const AActor* Worker, FVector& Center, double Up, double Down)
+	{
+		const FVector Feet = Center - FVector(0, 0, WorkerHalfHeight + WorkerFootClearance);
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(McpWorkerGround), false, Worker);
+		if (const AFGCharacterPlayer* Pioneer = McpInternal::LocalCharacter(World)) Query.AddIgnoredActor(Pioneer);
+		FHitResult Ground;
+		if (!World->LineTraceSingleByChannel(Ground, Feet + FVector(0, 0, Up), Feet - FVector(0, 0, Down),
+			ECC_Visibility, Query) || Ground.ImpactNormal.Z < 0.7) return false;
+		Center.Z = Ground.ImpactPoint.Z + WorkerHalfHeight + WorkerFootClearance;
+		return true;
+	}
+}
+
+AMcpWorker::AMcpWorker()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	SetCanBeDamaged(false);
+
+	Body = CreateDefaultSubobject<UCapsuleComponent>(TEXT("Body"));
+	SetRootComponent(Body);
+	Body->InitCapsuleSize(WorkerRadius, WorkerHalfHeight);
+	Body->SetCollisionProfileName(TEXT("Pawn"));
+	Body->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Body->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+	Body->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+	Body->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	Body->SetGenerateOverlapEvents(false);
+	Body->SetCanEverAffectNavigation(false);
+
+	Mesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("PioneerMesh"));
+	Mesh->SetupAttachment(Body);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("WorkerLabel"));
+	Label->SetupAttachment(Body);
+	Label->SetRelativeLocation(FVector(0, 0, WorkerHalfHeight + 42.0));
+	Label->SetHorizontalAlignment(EHTA_Center);
+	Label->SetVerticalAlignment(EVRTA_TextCenter);
+	Label->SetWorldSize(20.0f);
+	Label->SetTextRenderColor(FColor(158, 238, 255));
+
+	Streaming = CreateDefaultSubobject<UWorldPartitionStreamingSourceComponent>(TEXT("WorkerStreaming"));
+	FStreamingSourceShape Area;
+	Area.bUseGridLoadingRange = false;
+	Area.Radius = 8000.0f;
+	Streaming->Shapes.Add(Area);
+	Streaming->EnableStreamingSource();
+}
+
+void AMcpWorker::Initialize(const FString& Name, AFGCharacterPlayer* Pioneer)
+{
+	WorkerName = Name;
+	UseDistance = McpInternal::ReflectFloatField(Pioneer, TEXT("mUseDistance"));
+	RunSpeed = McpInternal::ReflectFloatField(Pioneer->GetCharacterMovement(), TEXT("mMaxSprintSpeed"),
+		Pioneer->GetCharacterMovement()->MaxWalkSpeed);
+	RefreshAppearance(Pioneer);
+	RefreshLabel();
+	AddAsRepresentation();
+}
+
+UFGInventoryComponent* AMcpWorker::GetItems()
+{
+	if (!Items)
+	{
+		Items = NewObject<UFGInventoryComponent>(this, NAME_None, RF_Transient);
+		Items->Resize(WorkerSlots);
+	}
+	return Items;
+}
+
+bool AMcpWorker::IsAreaReady() const
+{
+	return Streaming->IsStreamingCompleted();
+}
+
+FVector AMcpWorker::GetEyes() const
+{
+	return GetActorLocation() + FVector(0, 0, 64.0);
+}
+
+void AMcpWorker::PreSaveGame_Implementation(int32, int32)
+{
+	GetItems()->GetInventoryStacks(SavedItems, false);
+}
+
+void AMcpWorker::PostSaveGame_Implementation(int32, int32)
+{
+	SavedItems.Reset();
+}
+
+void AMcpWorker::PostLoadGame_Implementation(int32, int32)
+{
+	GetItems()->AddStacks(SavedItems);
+	SavedItems.Reset();
+	RefreshLabel();
+}
+
+void AMcpWorker::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (bMarker && Reason == EEndPlayReason::Destroyed) RemoveAsRepresentation();
+	Super::EndPlay(Reason);
+}
+
+bool AMcpWorker::AddAsRepresentation()
+{
+	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
+	if (!Manager || !MarkerTexture || WorkerName.IsEmpty()) return false;
+	bMarker = Manager->FindActorRepresentation(this) != nullptr || Manager->CreateAndAddNewRepresentation(this) != nullptr;
+	return bMarker;
+}
+
+bool AMcpWorker::UpdateRepresentation()
+{
+	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
+	return bMarker && Manager && Manager->UpdateRepresentationOfActor(this);
+}
+
+bool AMcpWorker::RemoveAsRepresentation()
+{
+	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
+	bMarker = false;
+	return Manager && Manager->RemoveRepresentationOfActor(this);
+}
+
+void AMcpWorker::RefreshAppearance(AFGCharacterPlayer* Pioneer)
+{
+	if (!Pioneer) return;
+	if (!Mesh->GetSkeletalMeshAsset())
+	{
+		USkeletalMeshComponent* Source = Pioneer->GetMesh3P();
+		if (Source && Source->GetSkeletalMeshAsset())
+		{
+			Mesh->SetSkeletalMeshAsset(Source->GetSkeletalMeshAsset());
+			Mesh->SetRelativeTransform(Source->GetComponentTransform().GetRelativeTransform(Pioneer->GetActorTransform()));
+			for (int32 Index = 0; Index < Source->GetNumMaterials(); ++Index)
+			{
+				UMaterialInterface* Material = Source->GetMaterial(Index);
+				Mesh->SetMaterial(Index, Material);
+			}
+		}
+	}
+	if (!MarkerTexture)
+	{
+		if (auto* Representation = Cast<IFGActorRepresentationInterface>(Pioneer))
+			MarkerTexture = Representation->GetActorRepresentationTexture();
+		if (!MarkerTexture)
+		{
+			if (auto* Manager = AFGActorRepresentationManager::Get(GetWorld()))
+			{
+				if (auto* Representation = Manager->FindActorRepresentation(Pioneer))
+					MarkerTexture = Representation->GetRepresentationTexture();
+			}
+		}
+	}
+}
+
+void AMcpWorker::SetTask(const FString& Text)
+{
+	Task = Text;
+	RefreshLabel();
+}
+
+void AMcpWorker::SetStatus(const FString& Text)
+{
+	Status = Text;
+	RefreshLabel();
+}
+
+void AMcpWorker::RefreshLabel()
+{
+	const FString Detail = Task.IsEmpty() ? (Status.IsEmpty() ? TEXT("Idle") : Status) : Task;
+	Label->SetText(FText::FromString(WorkerName + TEXT("\n") + Detail));
+}
+
+void AMcpWorker::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if ((!bMarker || !Mesh->GetSkeletalMeshAsset()) && GetWorld()->GetTimeSeconds() >= NextAppearanceAttempt)
+	{
+		NextAppearanceAttempt = GetWorld()->GetTimeSeconds() + 1.0;
+		RefreshAppearance(McpInternal::LocalCharacter(GetWorld()));
+		if (!bMarker) AddAsRepresentation();
+	}
+	if (MoveState == TEXT("running")) AdvanceMove(DeltaSeconds);
+	if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+	{
+		FVector Camera;
+		FRotator View;
+		Controller->GetPlayerViewPoint(Camera, View);
+		Label->SetWorldRotation((Camera - Label->GetComponentLocation()).Rotation());
+	}
+}
+
+void AMcpWorker::StartMove(const FVector& Destination, bool bJump)
+{
+	MoveTarget = Destination;
+	MoveStarted = GetWorld()->GetTimeSeconds();
+	MoveSeconds = 0.0;
+	MoveReason.Reset();
+	MoveState = TEXT("running");
+	if (bJump)
+	{
+		SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics);
+		const bool bArrived = GetActorLocation().Equals(Destination, 0.1);
+		if (bArrived) UpdateRepresentation();
+		StopMove(bArrived ? TEXT("arrived") : TEXT("blocked"),
+			bArrived ? TEXT("") : TEXT("could not relocate to the requested point"));
+		return;
+	}
+	SetTask(TEXT("Walking"));
+}
+
+void AMcpWorker::StopMove(const FString& State, const FString& Reason)
+{
+	if (MoveState != TEXT("running")) return;
+	MoveSeconds = GetWorld()->GetTimeSeconds() - MoveStarted;
+	MoveState = State;
+	MoveReason = Reason;
+	SetTask({});
+}
+
+void AMcpWorker::AdvanceMove(float DeltaSeconds)
+{
+	if (RunSpeed <= 0.0f)
+	{
+		StopMove(TEXT("blocked"), TEXT("native pioneer run speed unavailable"));
+		return;
+	}
+	// Subdivide long frames so a single ground probe cannot skip a ledge.
+	double Budget = FMath::Min(DeltaSeconds, 0.25f) * RunSpeed;
+	while (Budget > KINDA_SMALL_NUMBER)
+	{
+		const FVector From = GetActorLocation();
+		const FVector Offset(MoveTarget.X - From.X, MoveTarget.Y - From.Y, 0);
+		const double Distance = Offset.Size();
+		if (Distance <= 1.0)
+		{
+			const bool bCorrectFloor = FMath::Abs(From.Z - MoveTarget.Z) <= 25.0;
+			StopMove(bCorrectFloor ? TEXT("arrived") : TEXT("blocked"),
+				bCorrectFloor ? TEXT("") : TEXT("destination is on another elevation"));
+			return;
+		}
+		const double Step = FMath::Min3(Budget, WorkerMaxStepDistance, Distance);
+		FVector Next = From + Offset * (Step / Distance);
+		if (!WorkerGround(GetWorld(), this, Next, WorkerStepUp, WorkerStepDown))
+		{
+			StopMove(TEXT("blocked"), TEXT("no walkable ground within step height"));
+			return;
+		}
+		FHitResult Hit;
+		SetActorRotation(Offset.Rotation());
+		SetActorLocation(Next, true, &Hit);
+		if (Hit.bBlockingHit)
+		{
+			StopMove(TEXT("blocked"), TEXT("obstacle on the straight-line path"));
+			return;
+		}
+		Budget -= Step;
+	}
+}
+
+TSharedRef<FJsonObject> AMcpWorker::DescribeMove() const
+{
+	auto Reply = McpInternal::WorkerPosition(GetActorLocation());
+	Reply->SetStringField(TEXT("worker"), WorkerName);
+	Reply->SetStringField(TEXT("state"), MoveState);
+	Reply->SetStringField(TEXT("reason"), MoveReason);
+	Reply->SetObjectField(TEXT("destination"), McpInternal::WorkerPosition(MoveTarget));
+	Reply->SetNumberField(TEXT("travelSeconds"), MoveState == TEXT("running") ? GetWorld()->GetTimeSeconds() - MoveStarted : MoveSeconds);
+	Reply->SetNumberField(TEXT("runSpeedMps"), RunSpeed / 100.0);
+	Reply->SetBoolField(TEXT("areaReady"), IsAreaReady());
+	return Reply;
+}
+
+TSharedRef<FJsonObject> AMcpWorker::Describe()
+{
+	auto Reply = McpInternal::WorkerPosition(GetActorLocation());
+	Reply->SetStringField(TEXT("name"), WorkerName);
+	Reply->SetStringField(TEXT("task"), Task);
+	Reply->SetStringField(TEXT("status"), Status);
+	Reply->SetBoolField(TEXT("hasPioneerMesh"), Mesh->GetSkeletalMeshAsset() != nullptr);
+	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
+	auto* Representation = Manager && bMarker ? Manager->FindActorRepresentation(this) : nullptr;
+	Reply->SetBoolField(TEXT("hasMapMarker"), Representation && Representation->GetShouldShowOnMap());
+	if (Representation)
+	{
+		auto Marker = McpInternal::WorkerPosition(Representation->GetActorLocation());
+		Marker->SetStringField(TEXT("name"), Representation->GetRepresentationText().ToString());
+		Marker->SetBoolField(TEXT("shownOnMap"), Representation->GetShouldShowOnMap());
+		Marker->SetBoolField(TEXT("shownInCompass"), Representation->GetShouldShowInCompass());
+		Reply->SetObjectField(TEXT("marker"), Marker);
+	}
+	Reply->SetNumberField(TEXT("reachMeters"), UseDistance / 100.0);
+	Reply->SetBoolField(TEXT("areaReady"), IsAreaReady());
+	TArray<FInventoryStack> Stacks;
+	GetItems()->GetInventoryStacks(Stacks, false);
+	Reply->SetArrayField(TEXT("inventory"), McpInternal::StacksToJson(Stacks));
+	return Reply;
+}
+
+namespace McpInternal
+{
+	AMcpWorker* FindWorker(UWorld* World, const FString& Name)
+	{
+		if (!World || Name.IsEmpty()) return nullptr;
+		for (TActorIterator<AMcpWorker> It(World); It; ++It)
+		{
+			if (It->GetWorkerName().Equals(Name, ESearchCase::IgnoreCase)) return *It;
+		}
+		return nullptr;
+	}
+
+	bool ReadWorkerName(const TSharedPtr<FJsonObject>& Args, FString& Name, const TCHAR* Field)
+	{
+		if (!Args->HasField(Field))
+		{
+			Name.Reset();
+			return true;
+		}
+		return Args->TryGetStringField(Field, Name) && Name.Len() > 0 && Name.Len() <= 32
+			&& Name == Name.TrimStartAndEnd() && !Name.Contains(TEXT("\n")) && !Name.Contains(TEXT("\r"));
+	}
+
+	TSharedRef<FJsonObject> WorkerPosition(const FVector& Position)
+	{
+		auto Reply = MakeShared<FJsonObject>();
+		Reply->SetNumberField(TEXT("x"), Position.X / 100.0);
+		Reply->SetNumberField(TEXT("y"), Position.Y / 100.0);
+		Reply->SetNumberField(TEXT("z"), Position.Z / 100.0);
+		return Reply;
+	}
+}
+
+FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args)
+{
+	FString Name;
+	FVector At = FVector::ZeroVector;
+	const bool bExplicit = Args->HasField(TEXT("x")) || Args->HasField(TEXT("y")) || Args->HasField(TEXT("z"));
+	if (!McpInternal::ReadWorkerName(Args, Name, TEXT("name")) || Name.IsEmpty() || (bExplicit && !WorkerPoint(Args, At)))
+		return WorkerError(TEXT("a name of 1 to 32 characters and either all or no coordinates are required"));
+
+	FMcpToolResult Result = WorkerError(TEXT("no active pioneer"));
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGCharacterPlayer* Pioneer = World ? McpInternal::LocalCharacter(World) : nullptr;
+		if (!Pioneer || !World->HasBegunPlay()) return;
+		if (McpInternal::FindWorker(World, Name))
+		{
+			Result = WorkerError(TEXT("a worker with that name already exists"));
+			return;
+		}
+		int32 Count = 0;
+		for (TActorIterator<AMcpWorker> It(World); It; ++It) ++Count;
+		if (Count >= WorkerLimit)
+		{
+			Result = WorkerError(TEXT("this save already has five workers"));
+			return;
+		}
+		FActorSpawnParameters Params;
+		Params.OverrideLevel = World->PersistentLevel;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
+		AMcpWorker* Worker = nullptr;
+		if (bExplicit) Worker = World->SpawnActor<AMcpWorker>(At, FRotator::ZeroRotator, Params);
+		else
+		{
+			TArray<FVector> Occupied;
+			for (TActorIterator<AMcpWorker> It(World); It; ++It) Occupied.Add(It->GetActorLocation());
+			for (int32 Sample = 0; Sample < 16 && !Worker; ++Sample)
+			{
+				const double Radians = (Sample % 8) * (2.0 * PI / 8.0);
+				const double Radius = Sample < 8 ? 190.0 : 340.0;
+				At = Pioneer->GetActorLocation() + FVector(FMath::Cos(Radians), FMath::Sin(Radians), 0) * Radius;
+				if (!WorkerGround(World, nullptr, At, 100.0, 150.0)) continue;
+				if (Occupied.ContainsByPredicate([&](const FVector& Position) { return FVector::DistSquared(Position, At) < FMath::Square(100.0); }))
+					continue;
+				Worker = World->SpawnActor<AMcpWorker>(At, FRotator::ZeroRotator, Params);
+			}
+		}
+		if (!Worker)
+		{
+			Result = WorkerError(bExplicit ? TEXT("worker spawn point is obstructed")
+				: TEXT("no clear ground near the pioneer; supply x,y,z"));
+			return;
+		}
+		Worker->Initialize(Name, Pioneer);
+		Result = {false, McpInternal::FinishJson(Worker->Describe())};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolListWorkers()
+{
+	FMcpToolResult Result = WorkerError(TEXT("no active game world"));
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		if (!World) return;
+		TArray<TSharedPtr<FJsonValue>> Workers;
+		for (TActorIterator<AMcpWorker> It(World); It; ++It)
+			Workers.Add(MakeShared<FJsonValueObject>(It->Describe()));
+		const auto Reply = MakeShared<FJsonObject>();
+		Reply->SetArrayField(TEXT("workers"), Workers);
+		Reply->SetNumberField(TEXT("limit"), WorkerLimit);
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolDespawnWorker(const TSharedPtr<FJsonObject>& Args)
+{
+	FString Name;
+	McpInternal::FWallet Storage;
+	if (!McpInternal::ReadWorkerName(Args, Name, TEXT("name")) || Name.IsEmpty()
+		|| !Storage.Read(Args, TEXT("refund_to"), TEXT("storage")) || Storage.Mode != TEXT("storage"))
+		return WorkerError(TEXT("name and storage_x, storage_y, storage_z required"));
+
+	FMcpToolResult Result = WorkerError(TEXT("worker or storage unavailable"));
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AMcpWorker* Worker = McpInternal::FindWorker(World, Name);
+		if (!Worker || !Storage.Resolve(World)) return;
+		if (Worker->IsBusy())
+		{
+			Result = WorkerError(TEXT("cancel the active worker job before despawning"));
+			return;
+		}
+		TArray<FInventoryStack> Contents;
+		Worker->GetItems()->GetInventoryStacks(Contents, false);
+		if (!Storage.Inventory->HasEnoughSpaceForStacks(Contents))
+		{
+			Result = WorkerError(TEXT("storage cannot hold all worker items"));
+			return;
+		}
+		TArray<FInventoryStack> Added;
+		for (FInventoryStack Stack : Contents)
+		{
+			const int32 Count = Storage.Inventory->AddStack(Stack);
+			if (Count > 0)
+			{
+				Stack.NumItems = Count;
+				Added.Add(Stack);
+			}
+		}
+		int32 Total = 0;
+		for (const FInventoryStack& Stack : Contents) Total += Stack.NumItems;
+		for (const FInventoryStack& Stack : Added) Total -= Stack.NumItems;
+		if (Total != 0 || !Worker->Destroy())
+		{
+			for (const FInventoryStack& Stack : Added) Storage.Inventory->Remove(Stack.Item.GetItemClass(), Stack.NumItems);
+			Result = WorkerError(TEXT("worker could not be stored and removed"));
+			return;
+		}
+		const auto Reply = MakeShared<FJsonObject>();
+		Reply->SetStringField(TEXT("despawned"), Name);
+		Reply->SetArrayField(TEXT("stored"), McpInternal::StacksToJson(Added));
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolWorkerMove(const TSharedPtr<FJsonObject>& Args)
+{
+	FString Name, Action = TEXT("start"), Mode = TEXT("walk");
+	FVector At = FVector::ZeroVector;
+	if (!McpInternal::ReadWorkerName(Args, Name) || Name.IsEmpty()
+		|| (Args->HasField(TEXT("action")) && !Args->TryGetStringField(TEXT("action"), Action))
+		|| (Args->HasField(TEXT("mode")) && !Args->TryGetStringField(TEXT("mode"), Mode))
+		|| (Action != TEXT("start") && Action != TEXT("status") && Action != TEXT("cancel"))
+		|| (Mode != TEXT("walk") && Mode != TEXT("jump"))
+		|| (Action == TEXT("start") && !WorkerPoint(Args, At)))
+		return WorkerError(TEXT("worker required; start requires x,y,z and accepts mode walk or jump"));
+
+	FMcpToolResult Result = WorkerError(TEXT("worker unavailable"));
+	McpInternal::RunOnGameThread([&]()
+	{
+		AMcpWorker* Worker = McpInternal::FindWorker(McpInternal::GetGameWorld(), Name);
+		if (!Worker) return;
+		if (Action == TEXT("start"))
+		{
+			if (Worker->IsBusy())
+			{
+				Result = WorkerError(TEXT("worker already has an active job"));
+				return;
+			}
+			Worker->StartMove(At, Mode == TEXT("jump"));
+		}
+		else if (Action == TEXT("cancel")) Worker->StopMove(TEXT("cancelled"));
+		Result = {false, McpInternal::FinishJson(Worker->DescribeMove())};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolSetWorkerStatus(const TSharedPtr<FJsonObject>& Args)
+{
+	FString Name, Status;
+	if (!McpInternal::ReadWorkerName(Args, Name) || Name.IsEmpty() || !Args->TryGetStringField(TEXT("text"), Status)
+		|| Status.Len() > 80 || Status.Contains(TEXT("\n")) || Status.Contains(TEXT("\r")))
+		return WorkerError(TEXT("worker and a single line of text up to 80 characters required"));
+
+	FMcpToolResult Result = WorkerError(TEXT("worker unavailable"));
+	McpInternal::RunOnGameThread([&]()
+	{
+		AMcpWorker* Worker = McpInternal::FindWorker(McpInternal::GetGameWorld(), Name);
+		if (!Worker) return;
+		Worker->SetStatus(Status);
+		Result = {false, McpInternal::FinishJson(Worker->Describe())};
+	});
+	return Result;
+}

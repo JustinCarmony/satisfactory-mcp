@@ -25,6 +25,7 @@ namespace McpInternal
 	struct FWallet
 	{
 		FString Mode;
+		FString WorkerName;
 		FVector StorageAt = FVector::ZeroVector;
 		double RadiusCm = 300.0;
 		UFGInventoryComponent* Inventory = nullptr;
@@ -35,10 +36,13 @@ namespace McpInternal
 		bool CanPay(const TArray<FItemAmount>& Cost) const;
 		bool Debit(const TArray<FItemAmount>& Cost) const;
 		int32 Credit(const FInventoryStack& Stack) const;
+		void Refund(const TArray<FItemAmount>& Cost) const;
 		int32 Count(TSubclassOf<UFGItemDescriptor> Item) const;
 	};
 
 	AFGCharacterPlayer* LocalCharacter(UWorld* World);
+	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
+		TFunctionRef<void(UFGInventoryComponent*)> Action, AActor* RequiredOwner);
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
 		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action, bool bRequirePlayerOwner = false);
 	TArray<FItemAmount> MergeAmounts(const TArray<FItemAmount>& Cost);
@@ -102,3 +106,9 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolInitializeStartingInventory();
 FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args);
 bool StartingInventoryGranted(UWorld* World);
+
+FMcpToolResult ToolSpawnWorker(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolListWorkers();
+FMcpToolResult ToolDespawnWorker(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolWorkerMove(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolSetWorkerStatus(const TSharedPtr<FJsonObject>& Args);

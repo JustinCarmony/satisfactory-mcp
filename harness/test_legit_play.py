@@ -48,10 +48,39 @@ class ToolDiscoveryTests(unittest.TestCase):
             with self.subTest(tool=tool_name, field=field):
                 tool = self.tools[tool_name]
                 rule = tool["_meta"]["satisfactory-mcp/cheatArguments"][field]
-                self.assertEqual(rule, {"equals": equals, "default": default})
+                self.assertEqual(rule["equals"], equals)
+                self.assertEqual(rule["default"], default)
                 schema = tool["inputSchema"]["properties"][field]
                 if "default" in schema:
                     self.assertEqual(schema["default"], default)
+
+    def test_worker_tools_and_wallets_are_discoverable(self):
+        for name, field in (
+            ("build", "charge_from"), ("build_many", "charge_from"),
+            ("build_belt", "charge_from"), ("build_pipe", "charge_from"),
+            ("wire", "charge_from"), ("submit_milestone", "charge_from"),
+            ("submit_space_elevator", "charge_from"), ("start_mam_research", "charge_from"),
+            ("buy_sink_schematic", "charge_from"), ("gather", "charge_from"), ("dismantle", "refund_to"),
+        ):
+            with self.subTest(name=name):
+                properties = self.tools[name]["inputSchema"]["properties"]
+                self.assertIn("worker", properties[field]["enum"])
+                self.assertEqual(properties["worker"]["type"], "string")
+        for name in ("spawn_worker", "list_workers", "worker_move", "set_worker_status", "despawn_worker"):
+            with self.subTest(name=name):
+                self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        wire = self.tools["wire"]["_meta"]["satisfactory-mcp/cheatArguments"]["charge_from"]
+        self.assertEqual(wire["defaultWhenPresent"], {"worker": "worker"})
+
+    def test_worker_transfer_endpoint_does_not_require_coordinates(self):
+        properties = self.tools["transfer_items"]["inputSchema"]["properties"]
+        for direction in ("from", "to"):
+            with self.subTest(direction=direction):
+                endpoint = properties[direction]
+                self.assertEqual(endpoint["required"], ["slot"])
+                self.assertEqual(endpoint["if"]["properties"]["slot"]["const"], "worker")
+                self.assertEqual(endpoint["then"]["required"], ["worker"])
+                self.assertCountEqual(endpoint["else"]["required"], ["x", "y", "z"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 #include "McpToolsInternal.h"
+#include "McpWorker.h"
 
 #include "Buildables/FGBuildableFactory.h"
 #include "Engine/World.h"
@@ -72,7 +73,8 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 {
 	McpFactory::FTarget Target;
 	if (!Target.Read(Args)) return {true, TEXT("{\"error\":\"valid x,y,z and radius_m required\"}")};
-	FString Slot, Query;
+	FString Slot, Query, WorkerName;
+	if (!McpInternal::ReadWorkerName(Args, WorkerName)) return {true, TEXT("{\"error\":\"invalid worker name\"}")};
 	Args->TryGetStringField(TEXT("slot"), Slot);
 	const TCHAR* Field = McpFactory::InventoryField(Slot);
 	if (!Field || !Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty())
@@ -91,9 +93,15 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 		if (!World) return;
 		AFGBuildableFactory* Factory = McpInternal::FindFactoryNear(World, Target.At, Target.RadiusCm);
 		UFGInventoryComponent* Machine = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Factory, Field));
-		APlayerController* Controller = World->GetFirstPlayerController();
-		AFGCharacterPlayer* Character = Controller ? Cast<AFGCharacterPlayer>(Controller->GetPawn()) : nullptr;
-		UFGInventoryComponent* Player = Character ? Character->GetInventory() : nullptr;
+		UFGInventoryComponent* Player = nullptr;
+		if (WorkerName.IsEmpty())
+		{
+			Player = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(McpInternal::LocalCharacter(World), TEXT("mInventory")));
+		}
+		else if (AMcpWorker* Worker = McpInternal::FindWorker(World, WorkerName))
+		{
+			Player = Worker->GetItems();
+		}
 		if (!Machine || !Player)
 		{
 			Result = {true, TEXT("{\"error\":\"machine or player inventory unavailable\"}")};
@@ -116,7 +124,7 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 		Reply->SetStringField(TEXT("item"), McpInternal::ItemName(Item));
 		Reply->SetNumberField(TEXT("requested"), Count);
 		Reply->SetNumberField(TEXT("moved"), Moved);
-		Reply->SetNumberField(TEXT("playerCount"), Player->GetNumItems(Item));
+		Reply->SetNumberField(WorkerName.IsEmpty() ? TEXT("playerCount") : TEXT("workerCount"), Player->GetNumItems(Item));
 		Reply->SetNumberField(TEXT("machineCount"), Machine->GetNumItems(Item));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
@@ -181,31 +189,43 @@ FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args)
 	const TSharedPtr<FJsonObject>* FromArgs = nullptr;
 	const TSharedPtr<FJsonObject>* ToArgs = nullptr;
 	McpFactory::FTarget From, To;
-	FString FromSlot, ToSlot, Query;
+	FString FromSlot, ToSlot, FromWorker, ToWorker, Query;
+	const auto ReadEndpoint = [](const TSharedPtr<FJsonObject>& Endpoint, McpFactory::FTarget& Target,
+		FString& Slot, FString& Worker)
+	{
+		if (!Endpoint->TryGetStringField(TEXT("slot"), Slot) || !McpInternal::ReadWorkerName(Endpoint, Worker))
+			return false;
+		return Slot == TEXT("worker") ? !Worker.IsEmpty() : Worker.IsEmpty() && Target.Read(Endpoint);
+	};
 	int32 Count = 1;
 	if (!Args->TryGetObjectField(TEXT("from"), FromArgs) || !Args->TryGetObjectField(TEXT("to"), ToArgs)
-		|| !From.Read(*FromArgs) || !To.Read(*ToArgs)
-		|| !(*FromArgs)->TryGetStringField(TEXT("slot"), FromSlot) || !(*ToArgs)->TryGetStringField(TEXT("slot"), ToSlot)
+		|| !ReadEndpoint(*FromArgs, From, FromSlot, FromWorker) || !ReadEndpoint(*ToArgs, To, ToSlot, ToWorker)
 		|| !Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty()
 		|| (Args->HasField(TEXT("count")) && !Args->TryGetNumberField(TEXT("count"), Count))
 		|| Count < 1 || Count > 10000)
-		return {true, TEXT("{\"error\":\"from and to endpoints (x,y,z,slot), item and positive count required\"}")};
+		return {true, TEXT("{\"error\":\"item, positive count and two endpoints required; use x,y,z,slot or slot=worker and worker name\"}")};
 
-	const bool bFromStorage = FromSlot == TEXT("storage");
-	const bool bFromCrate = FromSlot == TEXT("crate");
+	const bool bFromWorker = FromSlot == TEXT("worker");
+	const bool bToWorker = ToSlot == TEXT("worker");
+	const bool bFromStorage = FromSlot == TEXT("storage") || FromSlot == TEXT("crate");
 	const bool bToStorage = ToSlot == TEXT("storage");
-	if ((!(bFromStorage || bFromCrate) && FromSlot != TEXT("output"))
-		|| (!bToStorage && ToSlot != TEXT("input") && ToSlot != TEXT("fuel"))
-		|| (!(bFromStorage || bFromCrate) && !bToStorage))
-		return {true, TEXT("{\"error\":\"storage or crate to storage/input/fuel, or output to storage required\"}")};
+	if (!(bFromStorage || bFromWorker || FromSlot == TEXT("output"))
+		|| !(bToStorage || bToWorker || ToSlot == TEXT("input") || ToSlot == TEXT("fuel"))
+		|| (FromSlot == TEXT("output") && !bToStorage && !bToWorker))
+		return {true, TEXT("{\"error\":\"transfer from storage, crate or worker to storage, worker, input or fuel; output goes to storage or worker\"}")};
 
 	FMcpToolResult Result{true, TEXT("{\"error\":\"two distinct inventories within radius required\"}")};
 	McpInternal::RunOnGameThread([&]()
 	{
 		UWorld* World = McpInternal::GetGameWorld();
 		if (!World) return;
-		const auto Resolve = [&](const McpFactory::FTarget& Target, const FString& Slot) -> UFGInventoryComponent*
+		const auto Resolve = [&](const McpFactory::FTarget& Target, const FString& Slot, const FString& WorkerName) -> UFGInventoryComponent*
 		{
+			if (Slot == TEXT("worker"))
+			{
+				AMcpWorker* Worker = McpInternal::FindWorker(World, WorkerName);
+				return Worker ? Worker->GetItems() : nullptr;
+			}
 			if (Slot == TEXT("storage"))
 			{
 				McpInternal::FWallet Wallet;
@@ -230,8 +250,8 @@ FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args)
 			return Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(
 				McpInternal::FindFactoryNear(World, Target.At, Target.RadiusCm), McpFactory::InventoryField(Slot)));
 		};
-		UFGInventoryComponent* Source = Resolve(From, FromSlot);
-		UFGInventoryComponent* Destination = Resolve(To, ToSlot);
+		UFGInventoryComponent* Source = Resolve(From, FromSlot, FromWorker);
+		UFGInventoryComponent* Destination = Resolve(To, ToSlot, ToWorker);
 		if (!Source || !Destination || Source == Destination) return;
 
 		TArray<FString> Near;

@@ -1,4 +1,5 @@
 #include "McpToolsInternal.h"
+#include "McpWorker.h"
 
 #include "Buildables/FGCentralStorageContainer.h"
 #include "Buildables/FGBuildableResourceSink.h"
@@ -39,11 +40,12 @@ namespace McpCommerce
 		return Closest;
 	}
 
-	UFGInventoryComponent* PlayerInventory(UWorld* World)
+	UFGInventoryComponent* ReceivingInventory(UWorld* World, const FString& WorkerName = {})
 	{
-		APlayerController* PC = World->GetFirstPlayerController();
-		AFGCharacterPlayer* Character = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
-		return Character ? Character->GetInventory() : nullptr;
+		if (WorkerName.IsEmpty())
+			return Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(McpInternal::LocalCharacter(World), TEXT("mInventory")));
+		AMcpWorker* Worker = McpInternal::FindWorker(World, WorkerName);
+		return Worker ? Worker->GetItems() : nullptr;
 	}
 
 	TSubclassOf<UFGItemDescriptor> CouponClass(AFGResourceSinkSubsystem* Sink)
@@ -65,7 +67,7 @@ FMcpToolResult ToolGetSinkStatus()
 		Reply->SetNumberField(TEXT("explorationPoints"), static_cast<double>(Sink->GetNumTotalPoints(EResourceSinkTrack::RST_Exploration)));
 		Reply->SetNumberField(TEXT("pointsToNextCoupon"), static_cast<double>(Sink->GetNumPointsToNextCoupon(EResourceSinkTrack::RST_Default)));
 		Reply->SetNumberField(TEXT("couponsAvailable"), McpInternal::ReflectIntField(Sink, TEXT("mNumResourceSinkCoupons")));
-		if (UFGInventoryComponent* Inv = McpCommerce::PlayerInventory(World))
+		if (UFGInventoryComponent* Inv = McpCommerce::ReceivingInventory(World))
 		{
 			if (const auto Coupon = McpCommerce::CouponClass(Sink))
 			{
@@ -80,6 +82,8 @@ FMcpToolResult ToolGetSinkStatus()
 FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args)
 {
 	FVector At;
+	FString WorkerName;
+	if (!McpInternal::ReadWorkerName(Args, WorkerName)) return {true, TEXT("{\"error\":\"invalid worker name\"}")};
 	int32 Count = 1;
 	Args->TryGetNumberField(TEXT("count"), Count);
 	if (!McpCommerce::ReadLocation(Args, At) || Count < 1 || Count > 10000)
@@ -94,18 +98,18 @@ FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args)
 		if (!System) return;
 		AFGBuildableResourceSink* Sink = McpCommerce::FindNearby<AFGBuildableResourceSink>(World, At);
 		UFGInventoryComponent* Printed = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Sink, TEXT("mCouponInventory")));
-		UFGInventoryComponent* Player = McpCommerce::PlayerInventory(World);
+		UFGInventoryComponent* Destination = McpCommerce::ReceivingInventory(World, WorkerName);
 		const auto Coupon = McpCommerce::CouponClass(System);
-		if (!Printed || !Player || !Coupon) return;
+		if (!Printed || !Destination || !Coupon) return;
 		const int32 Needed = FMath::Max(0, Count - Printed->GetNumItems(Coupon));
 		const int32 Claimed = Needed > 0 ? Sink->ClaimCoupons(Needed) : 0;
 		const int32 Available = FMath::Min(Count, Printed->GetNumItems(Coupon));
-		const int32 Moved = Available > 0 ? Player->AddStack(FInventoryStack(Available, Coupon), true) : 0;
+		const int32 Moved = Available > 0 ? Destination->AddStack(FInventoryStack(Available, Coupon), true) : 0;
 		if (Moved > 0) Printed->Remove(Coupon, Moved);
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetNumberField(TEXT("printed"), Claimed);
 		Reply->SetNumberField(TEXT("moved"), Moved);
-		Reply->SetNumberField(TEXT("playerCoupons"), Player->GetNumItems(Coupon));
+		Reply->SetNumberField(WorkerName.IsEmpty() ? TEXT("playerCoupons") : TEXT("workerCoupons"), Destination->GetNumItems(Coupon));
 		Reply->SetNumberField(TEXT("unclaimedInSink"), Printed->GetNumItems(Coupon));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
@@ -154,16 +158,24 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Purchase[0]);
 		const int32 Before = Wallet.Count(Coupon);
 		bool bPurchased = false;
-		// Native shop checkout uses the inventory's player owner to grant the
-		// schematic. Other wallets pay through a temporary player-owned component.
-		if (!bAlreadyPurchased && !McpInternal::WithPlayerWallet(World, McpInternal::LocalCharacter(World),
-			Wallet, {FItemAmount(Coupon, Cost)}, [&](UFGInventoryComponent* Payment)
+		// Native checkout needs a player-owned component. Its payment
+		// argument can refer to the temporary component without rebinding the pawn.
+		if (!bAlreadyPurchased)
 		{
-			bPurchased = Shop->PurchaseResourceSinkSchematics(Payment, Purchase);
-		}, true))
-		{
-			Result = {true, TEXT("{\"error\":\"selected wallet cannot cover the full coupon cost\"}")};
-			return;
+			AFGCharacterPlayer* Pioneer = McpInternal::LocalCharacter(World);
+			const auto Checkout = [&](UFGInventoryComponent* Payment)
+			{
+				bPurchased = Shop->PurchaseResourceSinkSchematics(Payment, Purchase);
+			};
+			const TArray<FItemAmount> CouponCost{FItemAmount(Coupon, Cost)};
+			const bool bPaymentAvailable = Pioneer && (Wallet.WorkerName.IsEmpty()
+				? McpInternal::WithPlayerWallet(World, Pioneer, Wallet, CouponCost, Checkout, true)
+				: McpInternal::WithWalletInventory(World, Wallet, CouponCost, Checkout, Pioneer));
+			if (!bPaymentAvailable)
+			{
+				Result = {true, TEXT("{\"error\":\"selected wallet cannot cover the full coupon cost\"}")};
+				return;
+			}
 		}
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("schematic"), Purchase[0]->GetName());
@@ -171,7 +183,7 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		Reply->SetBoolField(TEXT("alreadyPurchased"), bAlreadyPurchased);
 		Reply->SetNumberField(TEXT("cost"), Cost);
 		Reply->SetNumberField(TEXT("spent"), Before - Wallet.Count(Coupon));
-		Reply->SetNumberField(TEXT("playerCoupons"), Wallet.Count(Coupon));
+		Reply->SetNumberField(Wallet.Mode == TEXT("worker") ? TEXT("workerCoupons") : TEXT("playerCoupons"), Wallet.Count(Coupon));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
@@ -205,6 +217,8 @@ FMcpToolResult ToolGetDepotStatus()
 FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args)
 {
 	FString Query;
+	FString WorkerName;
+	if (!McpInternal::ReadWorkerName(Args, WorkerName)) return {true, TEXT("{\"error\":\"invalid worker name\"}")};
 	int32 Count = 1;
 	Args->TryGetNumberField(TEXT("count"), Count);
 	if (!Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty() || Count < 1 || Count > 10000)
@@ -216,8 +230,8 @@ FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args)
 	{
 		UWorld* World = McpInternal::GetGameWorld();
 		AFGCentralStorageSubsystem* Depot = World ? AFGCentralStorageSubsystem::Get(World) : nullptr;
-		UFGInventoryComponent* Player = World ? McpCommerce::PlayerInventory(World) : nullptr;
-		if (!Depot || !Player) return;
+		UFGInventoryComponent* Destination = World ? McpCommerce::ReceivingInventory(World, WorkerName) : nullptr;
+		if (!Depot || !Destination) return;
 		TArray<FString> Near;
 		const auto Item = McpInternal::FindItemDescriptor(Query, Near);
 		if (!Item)
@@ -226,13 +240,13 @@ FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 		const int32 Available = FMath::Min(Count, Depot->GetNumItemsFromCentralStorage(Item));
-		const int32 Added = Available > 0 ? Player->AddStack(FInventoryStack(Available, Item), true) : 0;
+		const int32 Added = Available > 0 ? Destination->AddStack(FInventoryStack(Available, Item), true) : 0;
 		const int32 Removed = Added > 0 ? Depot->TryRemoveItemsFromCentralStorage(Item, Added) : 0;
-		if (Removed < Added) Player->Remove(Item, Added - Removed);
+		if (Removed < Added) Destination->Remove(Item, Added - Removed);
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("item"), McpInternal::ItemName(Item));
 		Reply->SetNumberField(TEXT("moved"), Removed);
-		Reply->SetNumberField(TEXT("playerCount"), Player->GetNumItems(Item));
+		Reply->SetNumberField(WorkerName.IsEmpty() ? TEXT("playerCount") : TEXT("workerCount"), Destination->GetNumItems(Item));
 		Reply->SetNumberField(TEXT("depotCount"), Depot->GetNumItemsFromCentralStorage(Item));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});

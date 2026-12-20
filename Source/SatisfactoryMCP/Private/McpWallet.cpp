@@ -1,4 +1,5 @@
 #include "McpToolsInternal.h"
+#include "McpWorker.h"
 
 #include "Buildables/FGBuildableStorage.h"
 #include "EngineUtils.h"
@@ -24,8 +25,8 @@ namespace McpInternal
 			AActor* Anchor = Wallet.Inventory ? Wallet.Inventory->GetOwner() : Wallet.Depot;
 			if (!Anchor) return;
 			UWorld* World = Anchor->GetWorld();
-			AFGCharacterPlayer* Player = LocalCharacter(World);
 			AFGCrate* Crate = nullptr;
+			const AFGCharacterPlayer* Player = Wallet.WorkerName.IsEmpty() ? LocalCharacter(World) : nullptr;
 			const FVector Location = Player ? Player->GetActorLocation() : Anchor->GetActorLocation();
 			AFGItemPickup_Spawnable::SpawnInventoryCrate(World, {Remainder}, Location, {Anchor}, Crate);
 			if (!Crate) UE_LOG(LogTemp, Error, TEXT("SatisfactoryMCP: could not return %d wallet items"), Remainder.NumItems);
@@ -53,11 +54,14 @@ namespace McpInternal
 
 	bool FWallet::Read(const TSharedPtr<FJsonObject>& Args, const TCHAR* Field, const TCHAR* Default)
 	{
-		Mode = Default;
+		if (!ReadWorkerName(Args, WorkerName)) return false;
+		Mode = WorkerName.IsEmpty() ? Default : TEXT("worker");
 		if (Args->HasField(Field) && !Args->TryGetStringField(Field, Mode)) return false;
+		if (!WorkerName.IsEmpty() && (Mode == TEXT("player") || Mode == TEXT("none"))) return false;
 		const bool bStorageFields = Args->HasField(TEXT("storage_x")) || Args->HasField(TEXT("storage_y"))
 			|| Args->HasField(TEXT("storage_z")) || Args->HasField(TEXT("storage_radius_m"));
 		if (Mode == TEXT("none")) return !bStorageFields && FCString::Strcmp(Default, TEXT("none")) == 0;
+		if (Mode == TEXT("worker")) return !bStorageFields && !WorkerName.IsEmpty();
 		if (Mode != TEXT("storage")) return !bStorageFields && (Mode == TEXT("player") || Mode == TEXT("depot"));
 		double Radius = 3.0;
 		if (!Args->TryGetNumberField(TEXT("storage_x"), StorageAt.X)
@@ -72,6 +76,16 @@ namespace McpInternal
 	bool FWallet::Resolve(UWorld* World)
 	{
 		if (Mode == TEXT("none")) return true;
+		if (!WorkerName.IsEmpty())
+		{
+			AMcpWorker* Worker = FindWorker(World, WorkerName);
+			if (!Worker) return false;
+			if (Mode == TEXT("worker"))
+			{
+				Inventory = Worker->GetItems();
+				return true;
+			}
+		}
 		if (Mode == TEXT("player"))
 		{
 			Inventory = Cast<UFGInventoryComponent>(ReflectObjectField(LocalCharacter(World), TEXT("mInventory")));
@@ -159,13 +173,18 @@ namespace McpInternal
 			const int32 Removed = Before - Count(Line.ItemClass);
 			if (Removed > 0) Paid.Emplace(Line.ItemClass, Removed);
 			if (Removed == Line.Amount) continue;
-			for (const FItemAmount& Refund : Paid) Restore(*this, FInventoryStack(Refund.Amount, Refund.ItemClass));
+			Refund(Paid);
 			return false;
 		}
 		return true;
 	}
 
-	static bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
+	void FWallet::Refund(const TArray<FItemAmount>& Cost) const
+	{
+		for (const FItemAmount& Line : Cost) Restore(*this, FInventoryStack(Line.Amount, Line.ItemClass));
+	}
+
+	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
 		TFunctionRef<void(UFGInventoryComponent*)> Action, AActor* RequiredOwner)
 	{
 		if (!Wallet.CanPay(Cost)) return false;
@@ -201,7 +220,7 @@ namespace McpInternal
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
 		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action, bool bRequirePlayerOwner)
 	{
-		if (!Player) return false;
+		if (!Player || !Wallet.WorkerName.IsEmpty()) return false;
 		const FObjectPropertyBase* Field = FindFProperty<FObjectPropertyBase>(Player->GetClass(), TEXT("mInventory"));
 		if (!Field) return false;
 		return WithWalletInventory(World, Wallet, Cost, [&](UFGInventoryComponent* Payment)
