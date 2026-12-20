@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import pathlib
 import tempfile
 import unittest
@@ -12,9 +13,9 @@ class CampaignBurnerRefillTest(unittest.TestCase):
         cache = {"at": campaign.point(0, 0, 0), "built": "Build_StorageContainerMk1_C"}
         run = Mock()
         run.mutate.side_effect = [
-            {"machine": cache["built"], "moved": 200},
-            {"machine": burner["built"], "moved": 162},
-            {"machine": cache["built"], "moved": 38},
+            {"machine": cache["built"], "moved": 200, "playerCount": 205},
+            {"machine": burner["built"], "moved": 162, "playerCount": 43},
+            {"machine": cache["built"], "moved": 38, "playerCount": 5},
         ]
 
         self.assertEqual(campaign.refill_campaign_burner(run, burner, cache, 500), 162)
@@ -33,6 +34,7 @@ class CampaignBurnerRefillTest(unittest.TestCase):
         circuits = [("Cable", burner, campaign.PAVILION_FUSE, machine, cache, "Recipe_Cable_C")]
         plan = circuits, [cache], [500], {"Cable": status}
         run = Mock()
+        run.work_unit.return_value = nullcontext()
         with (patch.object(campaign, "refill_campaign_burner", return_value=17),
               patch.object(campaign, "storage_count", side_effect=[50, 53, 483]),
               patch.object(campaign, "machine_status_at", return_value=status),
@@ -251,6 +253,58 @@ class ContinuousCampaignTest(unittest.TestCase):
             with self.assertRaisesRegex(campaign.McpError, "moved or turned"):
                 run.mutate("build", {})
         self.assertTrue(all(call.args[0] == "get_game_info" for call in run.client.call.call_args_list))
+
+
+class ActorScopedCampaignTest(unittest.TestCase):
+    def test_movement_between_refill_legs_does_not_interrupt_or_admit_the_next_circuit(self):
+        cache = {"at": campaign.point(0, 0, 0), "built": "Build_StorageContainerMk1_C"}
+        burner = campaign.PAVILION_BURNER
+        player = {"positionMeters": campaign.point(1000, 1000, 0), "yawDegrees": 0}
+
+        def call(tool, args=None):
+            if tool == "get_game_info":
+                return {"worldId": 3, "sessionName": campaign.SESSION, "hasPawn": True}
+            if tool == "get_player_state":
+                return player
+            if args.get("to_machine") is False:
+                # Justin passes the burner and turns while the Biomass is in transit.
+                player.update(positionMeters=burner["at"], yawDegrees=90)
+                return {"machine": cache["built"], "moved": 200, "playerCount": 205}
+            return {"machine": burner["built"], "moved": 200, "playerCount": 5}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(campaign, "STATE_DIR", pathlib.Path(directory)),
+              patch.object(campaign, "McpClient") as client,
+              patch.object(campaign.FactoryRun, "idle_pose") as pose):
+            client.return_value.call.side_effect = call
+            run = campaign.FactoryRun(pathlib.Path(directory), unattended=True, actor_scoped=True)
+            with run.work_unit((cache["at"], burner["at"])):
+                self.assertEqual(campaign.refill_campaign_burner(run, burner, cache, 200), 200)
+            with self.assertRaises(campaign.PlayerAreaBusy), run.work_unit((burner["at"],)):
+                self.fail("A new refill started next to the player")
+            pose.assert_not_called()
+        self.assertEqual(sum(c.args[0] == "transfer_machine_item" for c in run.client.call.call_args_list), 2)
+
+    def test_player_arrival_after_checkpoint_yields_without_an_interruption(self):
+        def save(tool, args=None):
+            if tool == "get_game_info":
+                return {"worldId": 3, "sessionName": campaign.SESSION, "hasPawn": True}
+            return {"ok": True, "sessionName": campaign.SESSION}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(campaign, "STATE_DIR", pathlib.Path(directory)),
+              patch.object(campaign, "McpClient") as client,
+              patch.object(campaign, "courtyard_plate_batch_plan"),
+              patch.object(campaign, "bootstrap_courtyard_plates", side_effect=campaign.PlayerAreaBusy("Busy"))):
+            client.return_value.call.side_effect = save
+            run = campaign.FactoryRun(pathlib.Path(directory), unattended=True, actor_scoped=True)
+            node = {"id": "bootstrap_courtyard_plates", "scenario": "bootstrap_courtyard_plates",
+                    "status": "implemented"}
+            attempt = pathlib.Path(directory) / "attempt.json"
+            with self.assertRaises(campaign.PlayerAreaBusy):
+                campaign.run_step(run, node, attempt)
+            self.assertFalse(attempt.exists())
+            self.assertFalse((pathlib.Path(directory) / "game-receipts.json").exists())
 
 
 class PavilionWireBootstrapTest(unittest.TestCase):
@@ -1040,7 +1094,11 @@ class CourtyardBatchStartupTest(unittest.TestCase):
 
     def test_batch_waits_for_the_drained_target_with_the_measured_allowance(self):
         run = Mock()
-        run.mutate.side_effect = lambda tool, args: {"machine": "Build_StorageContainerMk1_C", "moved": args["count"]}
+        run.work_unit.return_value = nullcontext()
+        run.mutate.side_effect = lambda tool, args: {
+            "machine": "Build_StorageContainerMk1_C", "moved": args["count"],
+            "playerCount": args["count"] if args.get("to_machine") is False else 0,
+        }
         courtyard = COURTYARD_BATCH_LOG["courtyard_reinforced_plates"]
         sources = campaign.courtyard_buffers(Mock(log=COURTYARD_BATCH_LOG))
         feed = {"Iron Plate": 42, "Screws": 84}
