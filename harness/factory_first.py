@@ -29,6 +29,7 @@ KIT = {
 FUEL = "Biomass"
 FUEL_PER_CONTAINER = 2500
 ROD_STOCKPILE_FUEL = 80
+PART_ASSEMBLY = "Schematic_2-1_C"
 HUB = (-776.0, 2202.0)
 CACHE_SITES = ((-800.0, 2179.0), (-790.0, 2179.0))
 MUTATIONS = {
@@ -374,6 +375,39 @@ class FactoryRun:
             "biomassTransferred": ROD_STOCKPILE_FUEL if needs_power else 0,
             "screenshot": self.viewport("viaduct_rod_stockpile"),
             "save": self.save("factory_first_viaduct_rod_stockpile"),
+        }
+
+    def part_assembly(self):
+        costs, withdrawals = part_assembly_plan(self)
+        actual = {}
+        for actor, item, count, slot in withdrawals:
+            withdraw(self, actor, item, count, slot)
+            source = "screwConstructorInput" if slot == "input" else "storage"
+            actual.setdefault(source, {})[item] = count
+
+        before = inv_counts(self.client)
+        if any(before.get(item, 0) < count for item, count in costs.items()):
+            raise McpError("The player's inventory changed before Part Assembly payment")
+        selected = self.mutate("select_milestone", {"schematic": PART_ASSEMBLY})
+        if not selected.get("isActive"):
+            raise McpError(f"The HUB did not select Part Assembly: {selected}")
+        paid = self.mutate("submit_milestone", {
+            "schematic": PART_ASSEMBLY, "from_player_inventory": True, "launch": True,
+        })
+        if (not all(paid.get(key) for key in ("fromPlayerInventory", "isPaidOff", "purchased", "launched"))
+                or paid.get("class") != PART_ASSEMBLY or paid.get("remainingCost")):
+            raise McpError(f"The HUB did not complete Part Assembly: {paid}")
+        after = inv_counts(self.client)
+        if any(before[item] - after.get(item, 0) != count for item, count in costs.items()):
+            raise McpError("Part Assembly inventory debits did not match the native milestone cost")
+        if not part_assembly_schematic(self)["purchased"]:
+            raise McpError("Part Assembly purchase was absent from the native schematic catalog")
+        return {
+            "summary": "Paid for Part Assembly with native factory materials and launched the HUB freighter",
+            "costs": costs, "withdrawals": actual, "schematic": PART_ASSEMBLY,
+            "freighterReturnSeconds": paid["timeUntilShipReturn"],
+            "screenshot": self.viewport("part_assembly"),
+            "save": self.save("factory_first_part_assembly"),
         }
 
     def restart_plate_production(self):
@@ -1055,6 +1089,62 @@ def rod_stockpile_preflight(run):
     return screws, screw_status["isPaused"], needs_power
 
 
+def part_assembly_schematic(run):
+    catalog = run.client.call("list_schematics", {"type": "milestone", "query": PART_ASSEMBLY})["schematics"]
+    milestone = next((row for row in catalog if row["class"] == PART_ASSEMBLY), None)
+    if milestone is None:
+        raise McpError("The live Part Assembly schematic is unavailable")
+    return milestone
+
+
+def part_assembly_plan(run):
+    run.guard()
+    hub = run.client.call("get_progression")["hub"]
+    if not hub["tradingPostBuilt"] or not hub["isShipAtTradingPost"]:
+        raise McpError("The Part Assembly payment needs a built HUB and a returned freighter")
+    if hub.get("activeSchematic") and hub["activeSchematic"]["class"] != PART_ASSEMBLY:
+        raise McpError("The HUB has another milestone selected")
+    milestone = part_assembly_schematic(run)
+    if milestone["purchased"] or milestone["paidOffCost"] or not milestone["remainingCost"]:
+        raise McpError("Part Assembly needs an unpaid native milestone for a complete factory payment receipt")
+    costs = {row["item"]: row["count"] for row in milestone["remainingCost"]}
+    buffers = {
+        "Iron Plate": run.log["iron_viaduct_plates"]["buffer"],
+        "Iron Rod": run.log["iron_viaduct_rods"]["buffer"],
+        "Screws": run.log["iron_viaduct"]["buffer"],
+        "Cable": run.log["copper_pavilion"]["cableBuffer"],
+    }
+    if costs.keys() != buffers.keys() or min(costs.values()) <= 0:
+        raise McpError(f"Unexpected Part Assembly costs: {costs}")
+    screw = run.log["iron_viaduct"]["constructor"]
+    position = run.client.call("get_player_state")["positionMeters"]
+    for location in [hub["location"], screw["at"], *(actor["at"] for actor in buffers.values())]:
+        if math.dist([position[axis] for axis in ("x", "y", "z")],
+                     [location[axis] for axis in ("x", "y", "z")]) < 12:
+            raise McpError("The player is near a Part Assembly material source or the HUB")
+
+    inventory = inv_counts(run.client)
+    withdrawals = []
+    for item, cost in costs.items():
+        actor = buffers[item]
+        stored = storage_count(run, actor, item)
+        short = max(0, cost - inventory.get(item, 0))
+        if item == "Iron Rod" and short > stored:
+            status = machine_status_at(run.client, screw["at"], screw["built"])
+            if status["isPaused"] and status["recipe"] == "Recipe_Screw_C":
+                buffered_input = inventory_item_count(status["inputInventory"], item)
+                count = min(short - stored, buffered_input)
+                if count:
+                    withdrawals.append((screw, item, count, "input"))
+                    short -= count
+        if short > stored:
+            available = cost - (short - stored)
+            raise McpError(f"Part Assembly has {available} of {cost} {item}")
+        if short:
+            withdrawals.append((actor, item, short, "storage"))
+    return costs, withdrawals
+
+
 def run_step(run, node, attempt_file=None):
     name = node["id"]
     scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
@@ -1062,6 +1152,9 @@ def run_step(run, node, attempt_file=None):
         raise McpError(f"The council or live verification has not prepared {name} yet")
     if name == "stockpile_viaduct_rods":
         rod_stockpile_preflight(run)
+    elif name == "part_assembly":
+        part_assembly_plan(run)
+    if attempt_file is not None:
         run.check_takeover()
     attempt = {}
     if attempt_file is not None:
