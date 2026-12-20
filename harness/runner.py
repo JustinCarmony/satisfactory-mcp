@@ -836,6 +836,139 @@ def scenario_space_elevator_phase1_real(client: McpClient, ctx: dict[str, Any]) 
     return f"belted={total_items} items; Phase 1 launched; Phase 2 is the next target", ev
 
 
+def machine_status_at(client: McpClient, at: dict[str, float], class_name: str) -> dict[str, Any]:
+    area = {f"near_{axis}": at[axis] for axis in ("x", "y", "z")}
+    result = client.call(
+        "get_machine_status", {**area, "radius_m": 1, "class": class_name, "include_inventory": True},
+    )
+    assert len(result["machines"]) == 1, result
+    return result["machines"][0]
+
+
+def inventory_item_count(stacks: list[dict[str, Any]], item: str) -> int:
+    return sum(s["count"] for s in stacks if s["item"] == item)
+
+
+def scenario_machine_inventory_and_recipe(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    pos = ctx["player_pos"]
+    ox, oy, oz = find_clear_flat_origin(client, pos["x"] + 70, pos["y"] + 85)
+    client.call("teleport_player", {"x": ox - 8, "y": oy - 8, "z": oz + 2})
+    time.sleep(2)
+    build_platform(client, ox, oy, oz, 3, 3)
+    constructor = build_with_recipe_cost(client, "Constructor", ox + 4, oy + 4, oz + 0.6)
+    at = constructor["at"]
+    class_name = constructor["built"]
+    client.call("configure_machine", {**at, "standby": True})
+
+    catalog = client.call(
+        "list_schematics", {"type": "alternate", "query": "Cast Screws", "include_unlocks": True},
+    )["schematics"]
+    assert len(catalog) == 1 and len(catalog[0]["unlocks"]) == 1, catalog
+    alternate = catalog[0]["unlocks"][0]["recipe"]
+    assert client.call("unlock_schematic", {"schematic": catalog[0]["class"]})["purchased"]
+    for recipe in ("Recipe_Screw_C", alternate):
+        selected = client.call("set_recipe", {**at, "recipe": recipe})
+        assert selected["recipe"] == recipe, selected
+        observed = machine_status_at(client, at, class_name)
+        assert observed["recipe"] == recipe and observed["recipeProducts"][0]["item"] == "Screws", observed
+
+    ingredients = client.call("list_recipes", {"item": "Screws", "limit": 30})["items"]
+    formula = next(r for r in ingredients if r["recipe"] == alternate)
+    ore = formula["ingredients"][0]
+    output = formula["products"][0]
+    quantity = 20 * ore["count"]
+    ensure_items(client, [{"item": ore["item"], "count": quantity}])
+    before = inv_counts(client).get(ore["item"], 0)
+    moved = client.call("transfer_machine_item", {**at, "slot": "input", "item": ore["item"], "count": quantity})
+    assert moved["moved"] == quantity and moved["playerCount"] == before - quantity, moved
+    assert inventory_item_count(machine_status_at(client, at, class_name)["inputInventory"], ore["item"]) == quantity
+    returned = client.call("transfer_machine_item", {
+        **at, "slot": "input", "item": ore["item"], "count": ore["count"], "to_machine": False,
+    })
+    assert returned["moved"] == ore["count"] and returned["playerCount"] == before - quantity + ore["count"], returned
+
+    biomass = next(
+        r for r in client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+        if r["recipe"] == "Recipe_GeneratorBiomass_Automated_C"
+    )
+    ensure_items(client, biomass["ingredients"])
+    burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + 16, oy + 12, oz + 0.6)
+    fueled = client.call("give_item", {
+        "item": "Solid Biofuel", "count": 50, **{f"storage_{k}": v for k, v in burner["at"].items()},
+    })
+    assert fueled["target"] == burner["built"] and fueled["added"] == 50, fueled
+    ensure_items(client, [{"item": "Cable", "count": 20}])
+    supply = machine_status_at(client, burner["at"], burner["built"])["powerSockets"][0]
+    load = machine_status_at(client, at, class_name)["powerSockets"][0]
+    client.call("wire", {
+        **{f"{axis}1": supply[f"p{axis}"] for axis in ("x", "y", "z")},
+        **{f"{axis}2": load[f"p{axis}"] for axis in ("x", "y", "z")},
+        "r1": 1, "r2": 1,
+    })
+    client.call("configure_machine", {**at, "standby": False})
+
+    deadline = time.monotonic() + 55
+    while True:
+        state = machine_status_at(client, at, class_name)
+        if inventory_item_count(state["outputInventory"], output["item"]) >= output["count"]:
+            break
+        assert time.monotonic() < deadline, state
+        time.sleep(1)
+    assert state["hasPower"] and state["productivity"] > 0, state
+    power = client.call("power_check", {"near_x": at["x"], "near_y": at["y"], "radius_m": 2})
+    actual = next(p["actual"] for p in power["powerConsumers"] if p["owner"] == class_name)
+    assert actual > 0, power
+    client.call("configure_machine", {**at, "standby": True})
+    before = inv_counts(client).get(output["item"], 0)
+    withdrawn = client.call("transfer_machine_item", {
+        **at, "slot": "output", "item": output["item"], "count": output["count"], "to_machine": False,
+    })
+    assert withdrawn["moved"] == output["count"] and withdrawn["playerCount"] == before + output["count"], withdrawn
+
+    ctx["machine_inventory_test"] = (at, class_name, output, actual)
+    evidence = client.save_capture("machine_inventory_and_recipe", {
+        "mode": "perspective", "x": at["x"] - 13, "y": at["y"] - 14, "z": at["z"] + 9, "yaw": 47, "pitch": -24,
+    })
+    return f"{alternate} selected; {quantity} inputs added; {output['count']} {output['item']} withdrawn", evidence
+
+
+def scenario_overclock_and_somersloop(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    at, class_name, output, normal_mw = ctx["machine_inventory_test"]
+    for schematic in ("Research_PowerSlugs_2_C", "Research_Alien_ProductionBooster_C"):
+        assert client.call("unlock_schematic", {"schematic": schematic})["purchased"]
+
+    for item in ("Power Shard", "Somersloop"):
+        ensure_items(client, [{"item": item, "count": 1}])
+        inserted = client.call("transfer_machine_item", {**at, "slot": "potential", "item": item, "count": 1})
+        assert inserted["moved"] == 1, inserted
+        inventory = machine_status_at(client, at, class_name)["potentialInventory"]
+        assert inventory_item_count(inventory, item) == 1, inventory
+
+    settings = client.call("configure_machine", {
+        **at, "clock_percent": 150, "production_multiplier": 2, "standby": False,
+    })
+    assert settings["pendingClockPercent"] == 150 and settings["pendingProductionMultiplier"] == 2, settings
+    baseline = inventory_item_count(machine_status_at(client, at, class_name)["outputInventory"], output["item"])
+    deadline = time.monotonic() + 60
+    while True:
+        state = machine_status_at(client, at, class_name)
+        produced = inventory_item_count(state["outputInventory"], output["item"]) - baseline
+        if state["clockPercent"] == 150 and state["productionMultiplier"] == 2 and produced >= 2 * output["count"]:
+            break
+        assert time.monotonic() < deadline, state
+        time.sleep(1)
+
+    power = client.call("power_check", {"near_x": at["x"], "near_y": at["y"], "radius_m": 2})
+    actual = next(p["actual"] for p in power["powerConsumers"] if p["owner"] == class_name)
+    assert state["productivity"] > 0 and actual > normal_mw, (state, power)
+    evidence = client.save_capture("overclock_and_somersloop", {
+        "mode": "perspective", "x": at["x"] - 8, "y": at["y"] - 10, "z": at["z"] + 6, "yaw": 52, "pitch": -23,
+    })
+    paused = client.call("configure_machine", {**at, "standby": True})
+    assert paused["standby"] is True, paused
+    return f"150% clock, 2× output; {produced} {output['item']} produced; {normal_mw:.2f} to {actual:.2f} MW", evidence
+
+
 SCENARIOS = {
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
@@ -844,6 +977,8 @@ SCENARIOS = {
     "scenario_basic_power_and_automation": scenario_basic_power_and_automation,
     "scenario_mam_research_real": scenario_mam_research_real,
     "scenario_space_elevator_phase1_real": scenario_space_elevator_phase1_real,
+    "scenario_machine_inventory_and_recipe": scenario_machine_inventory_and_recipe,
+    "scenario_overclock_and_somersloop": scenario_overclock_and_somersloop,
 }
 
 

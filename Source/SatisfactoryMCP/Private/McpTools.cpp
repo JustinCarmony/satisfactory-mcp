@@ -493,6 +493,21 @@ namespace
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
 
+	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm)
+	{
+		double BestDistance = FMath::Square(RadiusCm);
+		AFGBuildableFactory* Best = nullptr;
+		for (TActorIterator<AFGBuildableFactory> It(World); It; ++It)
+		{
+			if (!IsValid(*It)) continue;
+			const double Distance = FVector::DistSquared(It->GetActorLocation(), At);
+			if (Distance > BestDistance || (Best && Distance == BestDistance)) continue;
+			BestDistance = Distance;
+			Best = *It;
+		}
+		return Best;
+	}
+
 	FMcpToolResult ToolSetRecipe(const TSharedPtr<FJsonObject>& Args)
 	{
 		double X = 0, Y = 0, Z = 0;
@@ -501,9 +516,12 @@ namespace
 			return {true, TEXT("{\"error\":\"x,y,z (meters) required\"}")};
 		}
 		FString Product;
-		if (!Args->TryGetStringField(TEXT("product"), Product) || Product.IsEmpty())
+		FString Recipe;
+		Args->TryGetStringField(TEXT("product"), Product);
+		Args->TryGetStringField(TEXT("recipe"), Recipe);
+		if (Product.IsEmpty() && Recipe.IsEmpty())
 		{
-			return {true, TEXT("{\"error\":\"product (localized substring) required\"}")};
+			return {true, TEXT("{\"error\":\"recipe (exact class or name) or product required\"}")};
 		}
 		double Radius = 10.0;
 		Args->TryGetNumberField(TEXT("radius_m"), Radius);
@@ -514,18 +532,11 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, X, Y, Z, Radius, &Product, &Result]()
+		RunOnGameThread([&World, X, Y, Z, Radius, &Product, &Recipe, &Result]()
 		{
 			const FVector C(X * 100.0, Y * 100.0, Z * 100.0);
-			AFGBuildableFactory* Mach = nullptr;
-			float Best = 1e30f;
-			for (TActorIterator<AFGBuildableFactory> It(World); It; ++It)
-			{
-				if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-				const float D = FVector::Dist((*It)->GetActorLocation(), C);
-				if (D < Best) { Best = D; Mach = *It; }
-			}
-			if (!Mach || Best > Radius * 100.0)
+			AFGBuildableFactory* Mach = Radius >= 0 ? FindFactoryNear(World, C, Radius * 100.0) : nullptr;
+			if (!Mach)
 			{
 				Result = FString::Printf(TEXT("{\"error\":\"no factory within %.0f m\"}"), Radius);
 				return;
@@ -545,6 +556,17 @@ namespace
 			{
 				const UFGRecipe* RCD0 = RC ? RC.GetDefaultObject() : nullptr;
 				if (!RCD0) continue;
+				if (!Recipe.IsEmpty())
+				{
+					if (RC->GetName().Equals(Recipe, ESearchCase::IgnoreCase)
+						|| UFGRecipe::GetRecipeName(RC).ToString().Equals(Recipe, ESearchCase::IgnoreCase))
+					{
+						Chosen = RC;
+						if (!RCD0->GetProducts().IsEmpty()) ChosenName = ItemName(RCD0->GetProducts()[0].ItemClass);
+						break;
+					}
+					continue;
+				}
 				for (const FItemAmount& P : RCD0->GetProducts())
 				{
 					const FString PN = ItemName(P.ItemClass);
@@ -557,6 +579,11 @@ namespace
 			}
 			if (!Chosen)
 			{
+				if (!Recipe.IsEmpty())
+				{
+					Result = TEXT("{\"error\":\"exact recipe is not available on this machine\"}");
+					return;
+				}
 				for (TSubclassOf<UFGRecipe> RC : Available)
 				{
 					const UFGRecipe* RCD0 = RC ? RC.GetDefaultObject() : nullptr;
@@ -567,7 +594,13 @@ namespace
 				return;
 			}
 			Manu->SetRecipe(Chosen);
-			Result = FString::Printf(TEXT("{\"recipeSet\":true,\"machine\":\"%s\",\"product\":\"%s\"}"), *Mach->GetClass()->GetName(), *ChosenName);
+			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+			Reply->SetBoolField(TEXT("recipeSet"), true);
+			Reply->SetStringField(TEXT("machine"), Mach->GetClass()->GetName());
+			Reply->SetStringField(TEXT("product"), ChosenName);
+			Reply->SetStringField(TEXT("recipe"), Chosen->GetName());
+			Reply->SetStringField(TEXT("recipeName"), UFGRecipe::GetRecipeName(Chosen).ToString());
+			Result = FinishJson(Reply);
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
@@ -2127,6 +2160,11 @@ namespace
 				J->SetBoolField(TEXT("hasPower"), McpInternal::ReflectBoolField(M, TEXT("mHasPower")));
 				J->SetBoolField(TEXT("isProducing"), McpInternal::ReflectBoolField(M, TEXT("mIsProducing")));
 				J->SetBoolField(TEXT("isPaused"), McpInternal::ReflectBoolField(M, TEXT("mIsProductionPaused")));
+				J->SetNumberField(TEXT("clockPercent"), 100.f * McpInternal::ReflectFloatField(M, TEXT("mCurrentPotential"), 1.f));
+				J->SetNumberField(TEXT("pendingClockPercent"), 100.f * McpInternal::ReflectFloatField(M, TEXT("mPendingPotential"), 1.f));
+				J->SetNumberField(TEXT("productionMultiplier"), McpInternal::ReflectFloatField(M, TEXT("mCurrentProductionBoost"), 1.f));
+				J->SetNumberField(TEXT("pendingProductionMultiplier"), McpInternal::ReflectFloatField(M, TEXT("mPendingProductionBoost"), 1.f));
+				J->SetNumberField(TEXT("productivity"), M->GetProductivity());
 				float Progress = 0.f;
 				if (UFunction* Function = M->FindFunction(TEXT("GetProductionProgress")))
 				{
@@ -2150,6 +2188,7 @@ namespace
 					};
 					AddInventory(TEXT("mInputInventory"), TEXT("inputInventory"));
 					AddInventory(TEXT("mOutputInventory"), TEXT("outputInventory"));
+					AddInventory(TEXT("mInventoryPotential"), TEXT("potentialInventory"));
 				}
 
 				if (AFGBuildableManufacturer* Manu = Cast<AFGBuildableManufacturer>(M))
@@ -2158,6 +2197,7 @@ namespace
 					const UFGRecipe* RCDO = Recipe ? Recipe.GetDefaultObject() : nullptr;
 					if (RCDO)
 					{
+						J->SetStringField(TEXT("recipe"), Recipe->GetName());
 						TArray<TSharedPtr<FJsonValue>> Prods;
 						for (const FItemAmount& P : RCDO->GetProducts())
 						{
@@ -3420,7 +3460,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"find_buildables","description":"Find buildables by class-name substring and/or radius around a point (meters). Args: name (string), near_x/near_y/near_z (numbers), radius_m (default 100), limit (default 50).","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}}}},
 	{"name":"get_player_inventory","description":"Player inventory: item display names and counts, total slots.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"list_storages","description":"Storage containers with contents (item names, counts). Args: limit (default 25), include_empty (bool), near_x/near_y/near_z + radius_m filter.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"},"include_empty":{"type":"boolean"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"}}}},
-	{"name":"set_recipe","description":"Set production recipe on nearest manufacturer to point by product name (localized substring). Args: x,y,z (meters), product, radius_m (default 10).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z","product"]}},
+	{"name":"set_recipe","description":"Set a recipe available on the nearest manufacturer. recipe selects an exact class or display name, including alternates. product retains substring matching by product name. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z"],"anyOf":[{"required":["recipe"]},{"required":["product"]}]}},
 	{"name":"get_ground_z","description":"Terrain/building surface Z (meters) at x,y via down-ward trace. Args: x,y (meters).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},
 	{"name":"get_resource_nodes","description":"Resource nodes: resource name, purity (Impure/Normal/Pure), location in meters. Args: limit (default 60).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"list_recipes","description":"Game crafting/build recipes (products + ingredients with display names; buildable recipes marked with hologram class). Args: item (substring filter on product names, e.g. 'conveyor'), limit (default 40).","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"limit":{"type":"integer"}}}},
@@ -3473,7 +3513,12 @@ FString FMcpTools::GetToolsListJson()
 	if (BStr.EndsWith(TEXT("]"))) {
 		BStr.LeftChopInline(1);
 	}
-	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad) + FString(ToolsJsonProgression) + TEXT("]");
+	static const TCHAR* ToolsJsonFactory = LR"json(
+	,{"name":"transfer_machine_item","description":"Move an item between player inventory and the nearest factory's input, output or potential inventory. to_machine defaults to true. Returns the number moved and resulting inventories' counts. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"slot":{"type":"string","enum":["input","output","potential"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"to_machine":{"type":"boolean"}},"required":["x","y","z","slot","item"]}},
+	{"name":"configure_machine","description":"Set standby, clock speed and/or production multiplier on the nearest factory. The game applies pending clock and multiplier changes at production-cycle boundaries. Installed Power Shards and Somersloops determine the upper limits.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"standby":{"type":"boolean"},"clock_percent":{"type":"number"},"production_multiplier":{"type":"number"}},"required":["x","y","z"]}}
+	)json";
+	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3565,6 +3610,14 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	if (ToolName == TEXT("get_machine_status"))
 	{
 		return ToolMachineStatus(Args);
+	}
+	if (ToolName == TEXT("transfer_machine_item"))
+	{
+		return ToolTransferMachineItem(Args);
+	}
+	if (ToolName == TEXT("configure_machine"))
+	{
+		return ToolConfigureMachine(Args);
 	}
 	if (ToolName == TEXT("give_item"))
 	{
@@ -3705,6 +3758,7 @@ namespace McpInternal
 {
 	UWorld* GetGameWorld() { return ::GetGameWorld(); }
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec) { return ::RunOnGameThread(MoveTemp(Fn), TimeoutSec); }
+	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm) { return ::FindFactoryNear(World, At, RadiusCm); }
 
 	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field) { return ::ReflectObjectField(Obj, Field); }
 
@@ -3726,6 +3780,13 @@ namespace McpInternal
 			return P->GetPropertyValue_InContainer(Obj);
 		}
 		return DefaultVal;
+	}
+
+	float ReflectFloatField(UObject* Obj, const TCHAR* Field, float DefaultVal)
+	{
+		if (!IsValid(Obj)) return DefaultVal;
+		const FFloatProperty* Property = FindFProperty<FFloatProperty>(Obj->GetClass(), Field);
+		return Property ? Property->GetPropertyValue_InContainer(Obj) : DefaultVal;
 	}
 
 	uint8 ReflectByteField(UObject* Obj, const TCHAR* Field, uint8 DefaultVal)
