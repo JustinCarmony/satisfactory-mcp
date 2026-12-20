@@ -1,4 +1,4 @@
-# Factory First opening and first independent power supply, in dependency order.
+# Factory First campaign. The private journal records campaign-specific passes.
 nodes:
   - id: landing
     wave: 1
@@ -40,20 +40,28 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: iron_viaduct
-    wave: 1
-    prerequisites: [concrete_quarry]
-    scenario: iron_viaduct
-    proves: A straight, layered iron line produces Iron Plates, Iron Rods, and Screws.
-    status: planned
-    evidence: ""
-
   - id: copper_pavilion
     wave: 1
     prerequisites: [concrete_quarry]
     scenario: copper_pavilion
     proves: A courtyard routes copper around the perimeter and fills Wire and Cable buffers.
     status: implemented
+    evidence: ""
+
+  - id: stocktake
+    wave: 1
+    prerequisites: [concrete_quarry, copper_pavilion]
+    scenario: stocktake
+    proves: The recorded starter containers and live outputs can support planning the Iron Viaduct.
+    status: implemented
+    evidence: ""
+
+  - id: iron_viaduct
+    wave: 1
+    prerequisites: [stocktake]
+    scenario: iron_viaduct
+    proves: A straight, layered iron line produces Iron Plates, Iron Rods, and Screws.
+    status: planned
     evidence: ""
 
   - id: part_assembly
@@ -85,5 +93,45 @@ nodes:
     prerequisites: [phase_one_launch]
     scenario: coal_transition
     proves: The starter district runs with native coal power and consumes no additional Biomass.
+    status: planned
+    evidence: ""
+
+  - id: phase_two_launch
+    wave: 2
+    prerequisites: [coal_transition]
+    scenario: phase_two_launch
+    proves: Distinct steel and assembly factories make and deliver all Phase 2 parts.
+    status: planned
+    evidence: ""
+
+  - id: phase_three_launch
+    wave: 3
+    prerequisites: [phase_two_launch]
+    scenario: phase_three_launch
+    proves: Oil and manufacturing districts make and deliver all Phase 3 parts.
+    status: planned
+    evidence: ""
+
+  - id: phase_four_launch
+    wave: 4
+    prerequisites: [phase_three_launch]
+    scenario: phase_four_launch
+    proves: Advanced manufacturing districts make and deliver all Phase 4 parts.
+    status: planned
+    evidence: ""
+
+  - id: phase_five_launch
+    wave: 5
+    prerequisites: [phase_four_launch]
+    scenario: phase_five_launch
+    proves: Late-game factories make and deliver all Phase 5 parts.
+    status: planned
+    evidence: ""
+
+  - id: project_assembly_launch
+    wave: 5
+    prerequisites: [phase_five_launch]
+    scenario: project_assembly_launch
+    proves: The final native Project Assembly launch sets isGameCompleted to true.
     status: planned
     evidence: ""
