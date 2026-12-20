@@ -18,6 +18,13 @@ class WorkerScenario(Scenario):
     def workers(self):
         return {row["name"]: row for row in self.call("list_workers")["workers"]}
 
+    def visible(self, rows):
+        return len(rows) == len(NAMES) and all(
+            row["hasPioneerMesh"] and row["hasMapMarker"] and row["marker"]["shownInCompass"]
+            and row["marker"]["name"] == name and distance(row, row["marker"]) < 0.10
+            for name, row in rows.items()
+        )
+
     def worker_inventory(self, name):
         return Counter({row["item"]: row["count"] for row in self.workers()[name]["inventory"]})
 
@@ -67,7 +74,7 @@ class WorkerScenario(Scenario):
         for name, at in zip(NAMES, mining_bodies, strict=True):
             result = self.call("spawn_worker", {"name": name, **xyz(at)})
             check(not result["inventory"] and result["name"] == name, result)
-        check(all(row["hasPioneerMesh"] and row["hasMapMarker"] for row in self.workers().values()), self.workers())
+        labels = self.until(self.workers, self.visible, timeout=10)
         check(self.call("spawn_worker", {"name": NAMES[0].lower()}, allow_error=True).get("error"))
         check(distance(mining_bodies[0], original[1]) > 8 and distance(crafting_bodies[0], original[1]) > 8)
         far = self.call("hand_mine", {"worker": NAMES[0], **xyz(benches[0])}, allow_error=True)
@@ -81,8 +88,14 @@ class WorkerScenario(Scenario):
                             lambda row: row["state"] != "running", timeout=20)
         check(walked["state"] == "arrived" and walked["travelSeconds"] > 0
               and distance(walked, walk_target) <= 0.25, walked)
+        elevated = {**xyz(walked), "z": walked["z"] + 1.0}
+        self.call("worker_move", {"worker": NAMES[0], **elevated})
+        wrong_floor = self.until(lambda: self.call("worker_move", {"worker": NAMES[0], "action": "status"}),
+                                 lambda row: row["state"] != "running", timeout=5)
+        check(wrong_floor["state"] == "blocked", wrong_floor)
         for name, point in zip(NAMES, crafting_bodies, strict=True):
             self.jump(name, point)
+        self.until(self.workers, self.visible, timeout=10)
         crafting = self.parallel("hand_craft", benches, 5, recipe="Recipe_IngotIron_C")
         check(all(self.worker_inventory(name)[ingot] >= 5 for name in NAMES), self.workers())
         self.call("set_worker_status", {"worker": NAMES[0], "text": "Watching the factory"})
@@ -94,14 +107,13 @@ class WorkerScenario(Scenario):
         self.until(self.info, lambda row: row.get("worldId") != self.world and row.get("hasPawn")
                    and row["sessionName"] == "MCP Loop Test" and not row["inMainMenu"], timeout=180)
         self.bind()
-        after = self.until(self.workers, lambda rows: len(rows) == 2 and all(
-            row["hasPioneerMesh"] and row["hasMapMarker"] for row in rows.values()))
+        after = self.until(self.workers, self.visible)
         for name in NAMES:
             check(distance(before[name], after[name]) < 0.05 and before[name]["inventory"] == after[name]["inventory"]
                   and before[name]["status"] == after[name]["status"] and after[name]["task"] == "", before, after)
         self.unchanged_pioneer(original)
         return {"modBuildTime": build["modBuildTime"], "mining": mining, "crafting": crafting,
-                "walk": walked, "persisted": after}
+                "walk": walked, "wrongFloor": wrong_floor, "markers": labels, "persisted": after}
 
     def actions(self, actions):
         """Run additional live checks against the bodies left by the bodies scenario."""

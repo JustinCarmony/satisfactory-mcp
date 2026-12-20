@@ -303,7 +303,17 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 	Reply->SetStringField(TEXT("task"), Task);
 	Reply->SetStringField(TEXT("status"), Status);
 	Reply->SetBoolField(TEXT("hasPioneerMesh"), Mesh->GetSkeletalMeshAsset() != nullptr);
-	Reply->SetBoolField(TEXT("hasMapMarker"), bMarker);
+	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
+	auto* Representation = Manager && bMarker ? Manager->FindActorRepresentation(this) : nullptr;
+	Reply->SetBoolField(TEXT("hasMapMarker"), Representation && Representation->GetShouldShowOnMap());
+	if (Representation)
+	{
+		auto Marker = McpInternal::WorkerPosition(Representation->GetActorLocation());
+		Marker->SetStringField(TEXT("name"), Representation->GetRepresentationText().ToString());
+		Marker->SetBoolField(TEXT("shownOnMap"), Representation->GetShouldShowOnMap());
+		Marker->SetBoolField(TEXT("shownInCompass"), Representation->GetShouldShowInCompass());
+		Reply->SetObjectField(TEXT("marker"), Marker);
+	}
 	Reply->SetNumberField(TEXT("reachMeters"), UseDistance / 100.0);
 	TArray<FInventoryStack> Stacks;
 	GetItems()->GetInventoryStacks(Stacks, false);
