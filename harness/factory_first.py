@@ -349,6 +349,19 @@ class FactoryRun:
     def iron_viaduct(self):
         return build_iron_viaduct_screws(self)
 
+    def restart_plate_production(self):
+        plates = self.log["iron_viaduct_plates"]
+        return restart_production(
+            self, "plates_restart", plates["burner"], pole_anchor(plates["pole"]),
+            plates["constructor"], "Recipe_IronPlate_C", plates["buffer"], "Iron Plate", 80,
+        )
+
+    def restart_cable_production(self):
+        return restart_production(
+            self, "cable_restart", PAVILION_BURNER, PAVILION_FUSE, PAVILION_CABLER,
+            "Recipe_Cable_C", self.log["copper_pavilion"]["cableBuffer"], "Cable", 40,
+        )
+
 
 def connect_belt(run, source, destination):
     start_status = machine_status_at(run.client, source["at"], source["built"])
@@ -545,6 +558,39 @@ PAVILION_BURNER = {"at": point(-316, 2340, -17), "built": "Build_GeneratorBiomas
 PAVILION_FUSE = point(-325, 2342, -12)
 PAVILION_BOOTSTRAP_FUEL = 12
 WIRE_BOOTSTRAP_TIMEOUT = 150
+
+
+def restart_production(run, checkpoint, burner, fuse_point, constructor, recipe, buffer, item, fuel):
+    status = machine_status_at(run.client, constructor["at"], constructor["built"])
+    if status["recipe"] != recipe or status["isPaused"] or not all(
+        connection["connected"] for connection in status["connections"]
+    ):
+        raise McpError(f"The recorded {item} line is not ready to run: {status}")
+    machine_status_at(run.client, burner["at"], burner["built"])
+    cache = run.log["starter_supply"]["fuelContainers"][0]
+    before = storage_count(run, buffer, item)
+    reserve = storage_count(run, cache, FUEL)
+    if not status["hasPower"]:
+        if reserve < fuel:
+            raise McpError(f"The starter cache has {reserve} of {fuel} required Biomass")
+        stock_burner(run, burner, fuel)
+        fuse = run.mutate("reset_power_fuse", {**fuse_point, "radius_m": 5})
+        if fuse["isTripped"]:
+            raise McpError(f"The {item} circuit is still tripped: {fuse}")
+    else:
+        fuel = 0
+    after = wait_for_storage(run, buffer, item, before + 2, 90)
+    status = machine_status_at(run.client, constructor["at"], constructor["built"])
+    remaining = storage_count(run, cache, FUEL)
+    if not status["hasPower"] or reserve - remaining != fuel:
+        raise McpError(f"The {item} restart did not verify power and the expected Biomass debit")
+    return {
+        "summary": f"The powered {item} line delivered {after - before} fresh {item} to its native buffer",
+        "bufferBefore": before, "bufferAfter": after, "biomassTransferred": fuel,
+        "reserveBefore": reserve, "reserveAfter": remaining,
+        "screenshot": run.viewport(checkpoint),
+        "save": run.save(f"factory_first_{checkpoint}"),
+    }
 
 
 def pavilion_standby_marker():

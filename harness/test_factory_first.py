@@ -34,6 +34,12 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.assertEqual(status["next"], "iron_viaduct")
         self.receipts["iron_viaduct"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["next"], "restart_plate_production")
+        self.receipts["restart_plate_production"] = {"session": campaign.SESSION}
+        self.assertEqual(campaign.campaign_status(self.nodes, self.receipts, {}, False)["next"],
+                         "restart_cable_production")
+        self.receipts["restart_cable_production"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertIsNone(status["next"])
         self.assertEqual(status["readyForImplementation"], ["part_assembly"])
 
