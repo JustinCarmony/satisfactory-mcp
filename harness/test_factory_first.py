@@ -20,8 +20,12 @@ class ContinuousCampaignTest(unittest.TestCase):
     def test_only_ready_implemented_steps_can_run(self):
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertEqual(status["next"], "stocktake")
-        self.assertEqual(status["waitingFor"]["iron_viaduct"], ["stocktake"])
+        self.assertEqual(status["waitingFor"]["iron_viaduct_plates"], ["stocktake"])
         self.receipts["stocktake"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["next"], "iron_viaduct_plates")
+        self.assertEqual(status["waitingFor"]["iron_viaduct"], ["iron_viaduct_plates"])
+        self.receipts["iron_viaduct_plates"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
         self.assertIsNone(status["next"])
         self.assertEqual(status["readyForImplementation"], ["iron_viaduct"])
@@ -50,7 +54,7 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.receipts["stocktake"] = {"session": campaign.SESSION, "attemptId": attempt["id"]}
         status = campaign.campaign_status(self.nodes, self.receipts, attempt, False)
         self.assertIsNone(status["interruption"])
-        self.assertEqual(status["readyForImplementation"], ["iron_viaduct"])
+        self.assertEqual(status["next"], "iron_viaduct_plates")
 
     @patch.object(campaign, "McpClient")
     def test_wrong_world_is_rejected(self, client_class):

@@ -32,7 +32,7 @@ HUB = (-776.0, 2202.0)
 CACHE_SITES = ((-800.0, 2179.0), (-790.0, 2179.0))
 MUTATIONS = {
     "build", "build_belt", "wire", "transfer_machine_item", "set_recipe", "reset_power_fuse",
-    "select_milestone", "submit_milestone", "save_game",
+    "configure_machine", "select_milestone", "submit_milestone", "save_game",
 }
 
 
@@ -334,6 +334,9 @@ class FactoryRun:
     def copper_pavilion(self):
         return build_copper_pavilion(self)
 
+    def iron_viaduct_plates(self):
+        return build_iron_viaduct_plates(self)
+
 
 def connect_belt(run, source, destination):
     start_status = machine_status_at(run.client, source["at"], source["built"])
@@ -360,8 +363,9 @@ def connect_power(run, pole, machines):
         wire = run.mutate("wire", {
             **{f"{axis}1": value for axis, value in anchor.items()},
             **{f"{axis}2": socket[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 5, "r2": 1,
+            "charge_from": "player",
         })
-        if not wire["sameCircuit"] or wire["b"]["class"] != machine["built"]:
+        if not wire["sameCircuit"] or wire["b"]["class"] != machine["built"] or wire.get("chargedFrom") != "player":
             raise McpError(f"The wire did not connect the intended machine: {wire}")
 
 
@@ -492,8 +496,9 @@ def build_copper_pavilion(run):
     joined = run.mutate("wire", {
         **{f"{axis}1": value for axis, value in left.items()},
         **{f"{axis}2": value for axis, value in right.items()}, "r1": 5, "r2": 5,
+        "charge_from": "player",
     })
-    if not joined["sameCircuit"]:
+    if not joined["sameCircuit"] or joined.get("chargedFrom") != "player":
         raise McpError(f"The pavilion power poles did not join: {joined}")
     connect_power(run, pole_a, (burner, miner, smelter))
     connect_power(run, pole_b, (coiler, cabler))
@@ -512,6 +517,153 @@ def build_copper_pavilion(run):
         "save": run.save("factory_first_copper"), "screenshot": run.viewport("08-copper-first-output"),
     }
 
+
+
+def withdraw(run, actor, item, count, slot="storage"):
+    result = run.mutate("transfer_machine_item", {
+        **actor["at"], "radius_m": 1, "slot": slot, "item": item,
+        "count": count, "to_machine": False,
+    })
+    if result["moved"] != count or result["machine"] != actor["built"]:
+        raise McpError(f"Could not withdraw {count} {item}: {result}")
+
+
+def supply_viaduct_wire(run, count):
+    buffer = run.log["copper_pavilion"]["wireBuffer"]
+    if storage_count(run, buffer, "Wire") >= count:
+        withdraw(run, buffer, "Wire", count)
+        return 0
+
+    # Standby keeps the Cable constructor from spending Wire while its input
+    # accepts new spools from the connected buffer.
+    cabler = {"at": point(-308, 2372, -17), "built": "Build_ConstructorMk1_C"}
+    burner = {"at": point(-316, 2340, -17), "built": "Build_GeneratorBiomass_Automated_C"}
+    status = machine_status_at(run.client, cabler["at"], cabler["built"])
+    if status["recipe"] != "Recipe_Cable_C":
+        raise McpError(f"The Copper Pavilion Cable wing changed: {status}")
+    machine_status_at(run.client, burner["at"], burner["built"])
+    was_paused = status["isPaused"]
+    if not was_paused:
+        standby = run.mutate("configure_machine", {**cabler["at"], "radius_m": 1, "standby": True})
+        if not standby["standby"]:
+            raise McpError(f"Could not put the Pavilion's Cable Constructor on standby: {standby}")
+    stock_burner(run, burner, 12)
+    fuse = run.mutate("reset_power_fuse", {**point(-325, 2342, -12), "radius_m": 5})
+    if fuse["isTripped"]:
+        raise McpError(f"The Copper Pavilion did not restart: {fuse}")
+    deadline = time.monotonic() + 110
+    while True:
+        status = machine_status_at(run.client, cabler["at"], cabler["built"])
+        available = inventory_item_count(status["inputInventory"], "Wire")
+        if available >= count:
+            break
+        if time.monotonic() >= deadline:
+            raise McpError(f"The Copper Pavilion sent {available} of {count} needed Wire to the Cable input")
+        run.check_takeover()
+        time.sleep(2)
+    withdraw(run, cabler, "Wire", count, slot="input")
+    if not was_paused:
+        restored = run.mutate("configure_machine", {**cabler["at"], "radius_m": 1, "standby": False})
+        if restored["standby"]:
+            raise McpError(f"Could not restart the Pavilion's Cable Constructor: {restored}")
+    return 12
+
+
+def build_iron_viaduct_plates(run):
+    iron = run.log["site_survey"]["resources"]["Iron Ore"][0]
+    if iron["purity"] != "Normal" or math.hypot(iron["x"] + 541, iron["y"] - 2294) > 2:
+        raise McpError(f"The Iron Viaduct needs its surveyed west iron node: {iron}")
+    upper = [(-540, 2308), (-540, 2316)]
+    lower = [(-540, y) for y in (2332, 2340, 2348, 2356)] + [(-548, 2340), (-548, 2348)]
+    site = run.client.call("find_buildables", {
+        "near_x": -540, "near_y": 2325, "near_z": -38, "radius_m": 40,
+    })
+    if site["totalMatches"]:
+        raise McpError(f"The Iron Viaduct corridor is occupied: {site['items']}")
+    if max(ground_z(run.client, *cell) for cell in upper + lower) > -37.75:
+        raise McpError("Terrain rises into the surveyed Iron Viaduct deck")
+
+    before = inv_counts(run.client)
+    for item, required in {
+        "Iron Plate": 70, "Iron Rod": 31, "Reinforced Iron Plate": 2, "Portable Miner": 1,
+    }.items():
+        if before.get(item, 0) < required:
+            raise McpError(f"The Iron Viaduct needs {required} {item} on hand")
+    concrete = max(0, 56 - before.get("Concrete", 0))
+    wire = max(0, 36 - before.get("Wire", 0))
+    cable = max(0, 12 - before.get("Cable", 0))
+    pavilion_fuel = supply_viaduct_wire(run, wire) if wire else 0
+    if concrete:
+        withdraw(run, run.log["concrete_quarry"]["buffer"], "Concrete", concrete)
+    if cable:
+        withdraw(run, run.log["copper_pavilion"]["cableBuffer"], "Cable", cable)
+
+    miner = run.place("Miner Mk.1", iron["x"], iron["y"], iron["z"], allow_synthetic_node_placement=True)
+    miner_status = machine_status_at(run.client, miner["at"], miner["built"])
+    port = next(socket for socket in miner_status["connections"] if socket["dir"] == "out")
+    if not miner["nodeSnap"] or port["cy"] < iron["y"] + 6 or abs(port["cx"] - iron["x"]) > 2:
+        raise McpError(f"The west iron miner did not snap with the surveyed outlet alignment: {miner}, {port}")
+
+    # A pier supports the upper span. The straight belt downfeed crosses the gap.
+    run.place("Foundation (4\u202fm)", -540, 2316, -36.5, flat_z=-36.5, grid=8)
+    for cells, plane in ((upper, -34.0), (lower, -37.0)):
+        for x, y in cells:
+            run.place("Foundation (1\u202fm)", x, y, plane, flat_z=plane, grid=8)
+    smelter = run.place("Smelter", -540, 2316, -33.4, flat_z=-33.49)
+    press = run.place("Constructor", -540, 2335, -36.4, flat_z=-36.49)
+    buffer = run.place("Storage Container", -540, 2351, -36.4, flat_z=-36.49)
+    burner = run.place("Desc_GeneratorBiomass_Automated_C", -548, 2344, -36.4, flat_z=-36.49)
+    pole = run.place("Power Pole Mk.1", -548, 2324)
+
+    for actor, recipe in ((smelter, "Recipe_IngotIron_C"), (press, "Recipe_IronPlate_C")):
+        run.mutate("set_recipe", {**actor["at"], "radius_m": 1, "recipe": recipe})
+        status = machine_status_at(run.client, actor["at"], actor["built"])
+        if status["recipe"] != recipe:
+            raise McpError(f"The Iron Viaduct machine did not select {recipe}: {status}")
+    for source, destination in ((miner, smelter), (smelter, press), (press, buffer)):
+        connect_belt(run, source, destination)
+    cable_before = inv_counts(run.client).get("Cable", 0)
+    connect_power(run, pole, (miner, smelter, press, burner))
+    cable_spent = cable_before - inv_counts(run.client).get("Cable", 0)
+    if cable_spent != 4:
+        raise McpError(f"The Viaduct's four power lines must consume four Cable: spent {cable_spent}")
+    stock_burner(run, burner, 40)
+    fuse = run.mutate("reset_power_fuse", {**pole_anchor(pole), "radius_m": 5})
+    if fuse["isTripped"]:
+        raise McpError(f"The Iron Viaduct circuit is tripped: {fuse}")
+
+    plates = wait_for_storage(run, buffer, "Iron Plate", 6, 120)
+    power = run.client.call("power_check", {"near_x": -540, "near_y": 2325, "radius_m": 40})
+    generators = power["generators"]
+    if len(generators) != 1 or generators[0]["capacity"] < 30 or not generators[0]["hasFuel"]:
+        raise McpError(f"The Iron Viaduct has no verified 30 MW burner: {power}")
+    after = inv_counts(run.client)
+    costs = {item: before.get(item, 0) + added - after.get(item, 0) for item, added in {
+        "Iron Plate": 0, "Iron Rod": 0, "Cable": cable, "Reinforced Iron Plate": 0,
+        "Portable Miner": 0, "Concrete": concrete, "Wire": wire,
+    }.items()}
+    if any(count <= 0 for count in costs.values()):
+        raise McpError(f"The Iron Viaduct did not deduct all expected construction materials: {costs}")
+
+    screenshot = run.viewport("14-iron-viaduct-plates")
+    shot, images, failed = run.client.call_raw("capture_view", {
+        "mode": "perspective", **point(-580, 2328, -17), "yaw": 0, "pitch": -24,
+        "fov": 75, "max_width": 1280, "format": "jpeg", "quality": 84,
+    })
+    if failed or not images:
+        raise McpError(f"Could not capture the Iron Viaduct geometry: {shot}")
+    layout = "screenshots/15-iron-viaduct-plate-downfeed.jpg"
+    (run.directory / layout).write_bytes(base64.b64decode(images[0]["data"]))
+    return {
+        "summary": f"The raised iron smelter fed a lower plate line that delivered {plates} Iron Plates",
+        "miner": miner, "smelter": smelter, "constructor": press, "buffer": buffer,
+        "burner": burner, "pole": pole, "plates": plates, "power": power,
+        "constructionCosts": costs, "wireWithdrawn": wire, "concreteWithdrawn": concrete, "cableWithdrawn": cable,
+        "powerLineCableSpent": cable_spent,
+        "biomassTransferred": {"ironViaduct": 40, "copperPavilion": pavilion_fuel},
+        "layoutEvidence": layout, "screenshot": screenshot,
+        "save": run.save("factory_first_iron_viaduct_plates"),
+    }
 
 
 def run_step(run, node, attempt_file=None):
