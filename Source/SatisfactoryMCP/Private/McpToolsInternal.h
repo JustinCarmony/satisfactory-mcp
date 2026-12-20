@@ -39,10 +39,8 @@ namespace McpInternal
 	};
 
 	AFGCharacterPlayer* LocalCharacter(UWorld* World);
-	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
-		TFunctionRef<void(UFGInventoryComponent*)> Action);
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
-		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action);
+		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action, bool bRequirePlayerOwner = false);
 	TArray<FItemAmount> MergeAmounts(const TArray<FItemAmount>& Cost);
 	UWorld* GetGameWorld();
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec = 15.f);

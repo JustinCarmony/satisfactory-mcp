@@ -1880,7 +1880,7 @@ namespace
 		}
 		double Radius = 6.0;
 		Args->TryGetNumberField(TEXT("radius_m"), Radius);
-		FString BeltQuery = TEXT("Conveyor Belt Mk1");
+		FString BeltQuery = TEXT("Conveyor Belt Mk.1");
 		Args->TryGetStringField(TEXT("query"), BeltQuery);
 		// mode: "straight" (orthogonal, only 90-degree corners) or "curve" (free spline),
 		// mirroring the in-game build-mode toggle. via: intermediate anchor points [m].

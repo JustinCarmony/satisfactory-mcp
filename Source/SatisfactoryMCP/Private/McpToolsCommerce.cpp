@@ -154,10 +154,13 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Purchase[0]);
 		const int32 Before = Wallet.Count(Coupon);
 		bool bPurchased = false;
-		if (!bAlreadyPurchased && !McpInternal::WithWalletInventory(World, Wallet, {FItemAmount(Coupon, Cost)}, [&](UFGInventoryComponent* Payment)
+		// Native shop checkout uses the inventory's player owner to grant the
+		// schematic. Other wallets pay through a temporary player-owned component.
+		if (!bAlreadyPurchased && !McpInternal::WithPlayerWallet(World, McpInternal::LocalCharacter(World),
+			Wallet, {FItemAmount(Coupon, Cost)}, [&](UFGInventoryComponent* Payment)
 		{
 			bPurchased = Shop->PurchaseResourceSinkSchematics(Payment, Purchase);
-		}))
+		}, true))
 		{
 			Result = {true, TEXT("{\"error\":\"selected wallet cannot cover the full coupon cost\"}")};
 			return;

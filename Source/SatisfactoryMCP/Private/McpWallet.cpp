@@ -165,11 +165,11 @@ namespace McpInternal
 		return true;
 	}
 
-	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
-		TFunctionRef<void(UFGInventoryComponent*)> Action)
+	static bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
+		TFunctionRef<void(UFGInventoryComponent*)> Action, AActor* RequiredOwner)
 	{
 		if (!Wallet.CanPay(Cost)) return false;
-		if (Wallet.Inventory)
+		if (Wallet.Inventory && (!RequiredOwner || Wallet.Inventory->GetOwner() == RequiredOwner))
 		{
 			Action(Wallet.Inventory);
 			return true;
@@ -178,7 +178,9 @@ namespace McpInternal
 		// Some native actions only accept an inventory component. Use an isolated
 		// buffer for this synchronous call and return whatever it did not consume.
 		const TArray<FItemAmount> Total = MergeAmounts(Cost);
-		UFGInventoryComponent* Buffer = NewObject<UFGInventoryComponent>(World->GetWorldSettings());
+		AActor* Owner = RequiredOwner ? RequiredOwner : static_cast<AActor*>(World->GetWorldSettings());
+		UFGInventoryComponent* Buffer = NewObject<UFGInventoryComponent>(Owner);
+		if (RequiredOwner && Buffer->GetOwner() != RequiredOwner) return false;
 		int32 Slots = 1;
 		for (const FItemAmount& Line : Total) Slots += Line.Amount;
 		Buffer->Resize(Slots);
@@ -197,7 +199,7 @@ namespace McpInternal
 	}
 
 	bool WithPlayerWallet(UWorld* World, AFGCharacterPlayer* Player, const FWallet& Wallet,
-		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action)
+		const TArray<FItemAmount>& Cost, TFunctionRef<void(UFGInventoryComponent*)> Action, bool bRequirePlayerOwner)
 	{
 		if (!Player) return false;
 		const FObjectPropertyBase* Field = FindFProperty<FObjectPropertyBase>(Player->GetClass(), TEXT("mInventory"));
@@ -210,6 +212,6 @@ namespace McpInternal
 			Field->SetObjectPropertyValue_InContainer(Player, Payment);
 			Action(Payment);
 			Field->SetObjectPropertyValue_InContainer(Player, Original);
-		});
+		}, bRequirePlayerOwner ? Player : nullptr);
 	}
 }
