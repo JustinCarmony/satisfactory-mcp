@@ -76,3 +76,6 @@ FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetDropPods(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolOpenDropPod(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolChooseHardDriveReward(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolDronePortStatus(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolPairDronePorts(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolStockDronePort(const TSharedPtr<FJsonObject>& Args);

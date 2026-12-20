@@ -20,6 +20,8 @@
 #include "FGHealthComponent.h"
 #include "Buildables/FGBuildable.h"
 #include "Buildables/FGBuildableStorage.h"
+#include "Buildables/FGBuildableDroneStation.h"
+#include "Hologram/FGBuildableDroneHologram.h"
 #include "Buildables/FGBuildableGeneratorFuel.h"
 #include "FGInventoryComponent.h"
 #include "FGRecipe.h"
@@ -1314,7 +1316,7 @@ namespace
 			return false;
 		};
 		Built = DoConstructOnce();
-		bool bSeen = SeenInWorld();
+		bool bSeen = (IsValid(Built) && !Built->IsA<AFGBuildable>()) || SeenInWorld();
 		if (!bSeen)
 		{
 			// ghost retry: construct once more with a fresh net id
@@ -1432,6 +1434,31 @@ namespace
 			if (!H->HasActorBegunPlay())
 			{
 				H->DispatchBeginPlay();
+			}
+
+			if (H->IsA<AFGBuildableDroneHologram>())
+			{
+				AFGBuildableDroneStation* Best = nullptr;
+				double Closest = FMath::Square(2000.0);
+				for (TActorIterator<AFGBuildableDroneStation> It(World); It; ++It)
+				{
+					if (!IsValid(*It)) continue;
+					const double Distance = FVector::DistSquared(It->GetDroneDockingLocation(), Target);
+					if (Distance >= Closest) continue;
+					Closest = Distance;
+					Best = *It;
+				}
+				if (!Best)
+				{
+					H->Destroy();
+					Result = TEXT("{\"error\":\"drone must target a drone port docking pad\"}");
+					return;
+				}
+				const FHitResult Hit = MakePointHit(Best->GetDroneDockingLocation(), Best, FVector::UpVector);
+				H->PreHologramPlacement(Hit, false);
+				H->UpdateHologramPlacement(Hit);
+				Result = FinishHoloBuild(H, World, TEXT("build drone"), bDry);
+				return;
 			}
 
 			if (H->IsA<AFGWaterPumpHologram>())
@@ -3655,13 +3682,25 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"open_drop_pod","description":"Open a loaded drop pod within 15 meters using its native cost. Optionally move the reward from its inventory to the player inventory. loot defaults to true.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"loot":{"type":"boolean"}},"required":["id"]}},
 	{"name":"choose_hard_drive_reward","description":"Reroll a researched Hard Drive or claim a schematic from its current offers. Read hard drive IDs and choices with get_mam_status. Supply exactly one of reroll=true or schematic.","inputSchema":{"type":"object","properties":{"hard_drive_id":{"type":"integer"},"reroll":{"type":"boolean"},"schematic":{"type":"string"}},"required":["hard_drive_id"]}}
 	)json";
+	static const TCHAR* ToolsJsonDrones = LR"json(
+	,{"name":"get_drone_port","description":"Read drone port docking coordinates, drone position and state, destination and cargo/fuel inventories.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},
+	{"name":"pair_drone_ports","description":"Set a drone port destination through the native pairing API. Provide each port's coordinates in meters.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"stock_drone_port","description":"Move an item from player inventory to the outgoing cargo or fuel inventory of a drone port.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["cargo","fuel"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["x","y","z","slot","item","count"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
+
+	if (ToolName == TEXT("get_drone_port"))
+		return ToolDronePortStatus(Args);
+	if (ToolName == TEXT("pair_drone_ports"))
+		return ToolPairDronePorts(Args);
+	if (ToolName == TEXT("stock_drone_port"))
+		return ToolStockDronePort(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{
