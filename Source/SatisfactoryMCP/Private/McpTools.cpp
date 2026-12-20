@@ -1367,6 +1367,10 @@ namespace
 				Result = FString::Printf(TEXT("{\"error\":\"recipe %s has no hologram or spawn failed\"}"), *Recipe->GetName());
 				return;
 			}
+			if (!H->HasActorBegunPlay())
+			{
+				H->DispatchBeginPlay();
+			}
 
 			// Extractor holograms must snap onto a real resource-node actor: the vanilla
 			// build gun hits the node's collider; a plain ground trace fails NeedsResourceNode.
@@ -1387,18 +1391,19 @@ namespace
 					FVector NodeLoc = BestNode->GetActorLocation();
 					FHitResult NodeHit;
 					bool bRealNodeHit = false;
-					// Real trace onto the deposit mesh (like the player's aim ray).
+				// Trace the selected node's components directly. Deposits and foliage
+				// can occlude the node in a world trace even when it can host a miner.
 					const FVector NUp = NodeLoc + FVector(0, 0, 2000.0);
 					const FVector NDn = NodeLoc - FVector(0, 0, 3000.0);
 					FCollisionQueryParams NP(FName(TEXT("McpNodeTrace")));
-				for (TActorIterator<AFGResourceDeposit> It(World); It; ++It)
+				TArray<UPrimitiveComponent*> Components;
+				BestNode->GetComponents<UPrimitiveComponent>(Components);
+				for (UPrimitiveComponent* Component : Components)
 				{
-					NP.AddIgnoredActor(*It);
-				}
-					for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
-					{
-						if (World->LineTraceSingleByChannel(NodeHit, NUp, NDn, Ch, NP) && NodeHit.GetActor() == BestNode)
+					FHitResult Candidate;
+					if (Component && Component->LineTraceComponent(Candidate, NUp, NDn, NP) && H->IsValidHitResult(Candidate))
 						{
+						NodeHit = Candidate;
 							bRealNodeHit = true;
 							break;
 						}
@@ -1407,11 +1412,13 @@ namespace
 					{
 						NodeLoc.Z += 150.0;
 						NodeHit = MakePointHit(NodeLoc, BestNode, FVector::UpVector);
-						TArray<UActorComponent*> Comps;
-						BestNode->GetComponents(Comps);
-						for (UActorComponent* C : Comps)
+					NodeHit.TraceStart = NUp;
+					NodeHit.TraceEnd = NDn;
+					for (UPrimitiveComponent* Component : Components)
 						{
-							if (UPrimitiveComponent* P = Cast<UPrimitiveComponent>(C)) { NodeHit.Component = P; break; }
+						if (!Component) continue;
+						NodeHit.Component = Component;
+						if (H->IsValidHitResult(NodeHit)) break;
 						}
 					}
 					H->PreHologramPlacement(NodeHit, false);
