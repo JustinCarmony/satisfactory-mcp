@@ -10,15 +10,18 @@
 class UWorld;
 class UObject;
 class UFGItemDescriptor;
+class AFGBuildableFactory;
 
 namespace McpInternal
 {
 	UWorld* GetGameWorld();
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec = 15.f);
+	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm);
 
 	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field);
 	bool ReflectBoolField(UObject* Obj, const TCHAR* Field, bool DefaultVal = false);
 	int32 ReflectIntField(UObject* Obj, const TCHAR* Field, int32 DefaultVal = 0);
+	float ReflectFloatField(UObject* Obj, const TCHAR* Field, float DefaultVal = 0.f);
 	uint8 ReflectByteField(UObject* Obj, const TCHAR* Field, uint8 DefaultVal = 0);
 	FText ReflectTextField(UObject* Obj, const TCHAR* Field);
 
@@ -47,3 +50,6 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args);
