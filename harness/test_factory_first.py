@@ -6,6 +6,26 @@ from unittest.mock import Mock, patch
 import factory_first as campaign
 
 
+class CampaignBurnerRefillTest(unittest.TestCase):
+    def test_returns_biomass_that_does_not_fit_in_the_native_slot(self):
+        burner = campaign.PAVILION_BURNER
+        cache = {"at": campaign.point(0, 0, 0), "built": "Build_StorageContainerMk1_C"}
+        run = Mock()
+        run.mutate.side_effect = [
+            {"machine": cache["built"], "moved": 200},
+            {"machine": burner["built"], "moved": 162},
+            {"machine": cache["built"], "moved": 38},
+        ]
+
+        self.assertEqual(campaign.refill_campaign_burner(run, burner, cache, 500), 162)
+        withdraw, fill, refund = [call.args[1] for call in run.mutate.call_args_list]
+        self.assertEqual(withdraw["count"], 200)
+        self.assertFalse(withdraw["to_machine"])
+        self.assertEqual(fill["slot"], "fuel")
+        self.assertEqual(refund["count"], 38)
+        self.assertEqual(refund["slot"], "storage")
+
+
 class ContinuousCampaignTest(unittest.TestCase):
     def setUp(self):
         self.nodes = campaign.parse_capabilities(campaign.GRAPH)

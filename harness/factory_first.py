@@ -503,6 +503,153 @@ def stock_burner(run, burner, count=40):
         raise McpError(f"Could not transfer the starter Biomass from player inventory to the burner: {fuel}")
 
 
+def courtyard_supply_plan(run):
+    west = run.log["iron_viaduct_plates"]
+    east = run.log["iron_viaduct_rods"]
+    screw = run.log["iron_viaduct"]
+    courtyard = run.log["courtyard_reinforced_plates"]
+    quarry_buffer = run.log["concrete_quarry"]["buffer"]
+    quarry_at = quarry_buffer["at"]
+    burner_class = PAVILION_BURNER["built"]
+    constructor_class = PAVILION_CABLER["built"]
+    quarry_burner = {"at": point(quarry_at["x"] - 7, quarry_at["y"] - 3, quarry_at["z"]),
+                     "built": burner_class}
+    quarry_constructor = {"at": point(quarry_at["x"], quarry_at["y"] - 17, quarry_at["z"] + 2),
+                          "built": constructor_class}
+    quarry_fuse = point(quarry_at["x"] - 7, quarry_at["y"] - 21, quarry_at["z"] + 7)
+    pavilion = run.log["copper_pavilion"]
+    circuits = [
+        ("Screws", east["burner"], pole_anchor(east["pole"]), screw["constructor"], screw["buffer"], "Recipe_Screw_C"),
+        ("Iron Plate", west["burner"], pole_anchor(west["pole"]), west["constructor"], west["buffer"], "Recipe_IronPlate_C"),
+        ("Cable", PAVILION_BURNER, PAVILION_FUSE, PAVILION_CABLER, pavilion["cableBuffer"], "Recipe_Cable_C"),
+        ("Concrete", quarry_burner, quarry_fuse, quarry_constructor, quarry_buffer, "Recipe_Concrete_C"),
+        ("Reinforced Iron Plate", courtyard["burner"], pole_anchor(courtyard["pole"]),
+         courtyard["assembler"], courtyard["buffer"], COURTYARD_RECIPE),
+    ]
+    caches = run.log["starter_supply"]["fuelContainers"]
+    reserves = [storage_count(run, cache, FUEL) for cache in caches]
+    if not any(reserves):
+        raise McpError("Neither starter reserve has Biomass")
+    player = run.client.call("get_player_state")["positionMeters"]
+    statuses = {}
+    for item, burner, fuse, machine, buffer, recipe in circuits:
+        for actor in (burner["at"], fuse, machine["at"], buffer["at"], *(cache["at"] for cache in caches)):
+            if math.hypot(player["x"] - actor["x"], player["y"] - actor["y"]) < 12:
+                raise McpError(f"Yielding while the player is near the {item} circuit or starter reserve")
+        machine_status_at(run.client, burner["at"], burner_class)
+        status = machine_status_at(run.client, machine["at"], machine["built"])
+        if status["recipe"] != recipe:
+            raise McpError(f"The recorded {item} machine changed recipe")
+        own_standby = item == "Screws" and run.log["stockpile_viaduct_rods"]["screwStandbySet"]
+        if status["isPaused"] and not own_standby:
+            raise McpError(f"Yielding while the {item} machine is on standby without a campaign record")
+        statuses[item] = status
+    return circuits, caches, reserves, statuses
+
+
+def refill_campaign_burner(run, burner, cache, available):
+    count = min(available, 200)  # One native Biomass stack. The fuel slot accepts only what fits.
+    if not count:
+        return 0
+    withdraw(run, cache, FUEL, count)
+    transfer = run.mutate("transfer_machine_item", {
+        **burner["at"], "radius_m": 1, "slot": "fuel", "item": FUEL, "count": count,
+    })
+    moved = transfer["moved"]
+    if transfer["machine"] != burner["built"] or not 0 <= moved <= count:
+        raise McpError(f"Unexpected burner transfer: {transfer}")
+    if moved < count:
+        returned = run.mutate("transfer_machine_item", {
+            **cache["at"], "radius_m": 1, "slot": "storage", "item": FUEL, "count": count - moved,
+        })
+        if returned["machine"] != cache["built"] or returned["moved"] != count - moved:
+            raise McpError(f"Could not return excess Biomass to its reserve: {returned}")
+    return moved
+
+
+def restore_courtyard_supply(run, plan):
+    circuits, caches, reserves, statuses = plan
+    before = {item: storage_count(run, buffer, item) for item, _, _, _, buffer, _ in circuits}
+    receipts = {}
+    for item, burner, fuse, machine, _, _ in circuits:
+        loaded = 0
+        for index, cache in enumerate(caches):
+            moved = refill_campaign_burner(run, burner, cache, min(200 - loaded, reserves[index]))
+            reserves[index] -= moved
+            loaded += moved
+            if reserves[index] or loaded == 200:
+                break
+        if item == "Screws" and statuses[item]["isPaused"]:
+            reply = run.mutate("configure_machine", {**machine["at"], "radius_m": 1, "standby": False})
+            if reply["standby"] or reply["machine"] != machine["built"]:
+                raise McpError(f"The campaign Screw standby did not release: {reply}")
+        breaker = run.mutate("reset_power_fuse", {**fuse, "radius_m": 5})
+        if breaker["isTripped"]:
+            raise McpError(f"The {item} circuit is still tripped: {breaker}")
+        receipts[item] = {"biomassTransferred": loaded, "fuse": breaker, "bufferBefore": before[item]}
+
+    screw_buffer = circuits[0][4]
+    wait_for_storage(run, screw_buffer, "Screws", before["Screws"] + 4, 60)
+    for item, _, _, machine, buffer, _ in circuits:
+        status = machine_status_at(run.client, machine["at"], machine["built"])
+        after = storage_count(run, buffer, item)
+        receipts[item].update(hasPower=status["hasPower"], producing=status["isProducing"], bufferAfter=after)
+        if not status["hasPower"] or status["isPaused"]:
+            raise McpError(f"The restored {item} machine is still unpowered or on standby: {status}")
+    if [storage_count(run, cache, FUEL) for cache in caches] != reserves:
+        raise McpError("Native reserve debits differ from the recorded burner transfers")
+    return {
+        "summary": "Refilled the five commissioned circuits and verified fresh Screws in native storage",
+        "circuits": receipts,
+        "reserveAfter": reserves,
+        "screenshot": run.viewport("courtyard_supply_restored"),
+        "save": run.save("factory_first_courtyard_supply_restored"),
+    }
+
+
+def courtyard_plate_batch_plan(run):
+    courtyard = run.log["courtyard_reinforced_plates"]
+    # One plate was commissioned. The next Assembler costs eight.
+    buffer = courtyard["buffer"]
+    before = storage_count(run, buffer, "Reinforced Iron Plate")
+    if before != 1:
+        raise McpError(f"Expected the one commissioning plate in the Courtyard buffer, found {before}")
+    courtyard_player_clear(run)
+    hopper = courtyard["hopper"]
+    machine = courtyard["assembler"]
+    status = machine_status_at(run.client, machine["at"], machine["built"])
+    if (status["recipe"] != COURTYARD_RECIPE or status["isPaused"] or not status["hasPower"]
+            or status["isProducing"]):
+        raise McpError(f"The Courtyard is not ready for the plate batch: {status}")
+    sources = courtyard_buffers(run)
+    feed = {item: count * 7 for item, count in COURTYARD_INPUTS.items()}
+    for item, count in feed.items():
+        have = storage_count(run, sources[item], item)
+        if have < count:
+            raise McpError(f"The Viaduct has {have} of {count} {item} needed for the Courtyard batch")
+        if storage_count(run, hopper, item):
+            raise McpError(f"The Courtyard hopper already holds {item}")
+    return sources, feed, hopper, buffer, before
+
+
+def bootstrap_courtyard_plates(run, plan):
+    sources, feed, hopper, buffer, before = plan
+    for item, count in feed.items():
+        withdraw(run, sources[item], item, count)
+        reply = run.mutate("transfer_machine_item", {
+            **hopper["at"], "radius_m": 1, "slot": "storage", "item": item, "count": count,
+        })
+        if reply["machine"] != hopper["built"] or reply["moved"] != count:
+            raise McpError(f"The Courtyard hopper did not accept {count} {item}: {reply}")
+    output = wait_for_storage(run, buffer, "Reinforced Iron Plate", before + 1, 60)
+    return {
+        "summary": "Loaded native Viaduct materials for seven Reinforced Iron Plates and verified the first delivery",
+        "inputs": feed, "bufferBefore": before, "bufferAfter": output, "target": 8,
+        "screenshot": run.viewport("courtyard_plate_batch"),
+        "save": run.save("factory_first_courtyard_plate_batch"),
+    }
+
+
 def wait_for_storage(run, store, item, minimum, timeout):
     deadline = time.monotonic() + timeout
     area = {f"near_{axis}": value for axis, value in store["at"].items()}
@@ -1674,7 +1821,13 @@ def run_step(run, node, attempt_file=None):
         scenario = lambda: build_courtyard_plates(run, plan)
     if scenario is None:
         raise McpError(f"The council or live verification has not prepared {name} yet")
-    if name == "stockpile_viaduct_rods":
+    if name == "bootstrap_courtyard_plates":
+        plan = courtyard_plate_batch_plan(run)
+        scenario = lambda: bootstrap_courtyard_plates(run, plan)
+    elif name == "restore_courtyard_supply":
+        plan = courtyard_supply_plan(run)
+        scenario = lambda: restore_courtyard_supply(run, plan)
+    elif name == "stockpile_viaduct_rods":
         rod_stockpile_preflight(run)
     elif name == "start_courtyard_wire":
         courtyard_wire_preflight(run)

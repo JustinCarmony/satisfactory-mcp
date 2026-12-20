@@ -128,9 +128,25 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: smart_plating_courtyard
+  - id: restore_courtyard_supply
     wave: 1
     prerequisites: [courtyard_reinforced_plates]
+    scenario: restore_courtyard_supply
+    proves: Refill commissioned burners with native Biomass and verify production for the Courtyard expansion.
+    status: implemented
+    evidence: ""
+
+  - id: bootstrap_courtyard_plates
+    wave: 1
+    prerequisites: [restore_courtyard_supply]
+    scenario: bootstrap_courtyard_plates
+    proves: Feed seven more Reinforced Iron Plates from the Viaduct to fund the next Assembler.
+    status: implemented
+    evidence: ""
+
+  - id: smart_plating_courtyard
+    wave: 1
+    prerequisites: [bootstrap_courtyard_plates]
     scenario: smart_plating_courtyard
     proves: Two separate assembly wings deliver Rotors and Reinforced Iron Plate to the Smart Plating assembler.
     status: planned
