@@ -43,8 +43,49 @@ class ContinuousCampaignTest(unittest.TestCase):
         self.assertEqual(status["next"], "stockpile_viaduct_rods")
         self.receipts["stockpile_viaduct_rods"] = {"session": campaign.SESSION}
         status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
-        self.assertIsNone(status["next"])
-        self.assertEqual(status["readyForImplementation"], ["part_assembly"])
+        self.assertEqual(status["next"], "part_assembly")
+        self.receipts["part_assembly"] = {"session": campaign.SESSION}
+        status = campaign.campaign_status(self.nodes, self.receipts, {}, False)
+        self.assertEqual(status["readyForImplementation"], ["smart_plating_courtyard"])
+
+    def test_part_assembly_only_counts_retrievable_rods(self):
+        node = next(node for node in self.nodes if node["id"] == "part_assembly")
+        actor = {"at": campaign.point(0, 0, 0), "built": "Recorded actor"}
+        run = Mock(log={
+            "iron_viaduct_plates": {"buffer": actor},
+            "iron_viaduct_rods": {"buffer": actor},
+            "iron_viaduct": {"buffer": actor, "constructor": actor},
+            "copper_pavilion": {"cableBuffer": actor},
+        })
+        costs = {"Iron Rod": 200, "Iron Plate": 300, "Screws": 500, "Cable": 200}
+        counts = {"Iron Rod": 92, "Iron Plate": 300, "Screws": 500, "Cable": 200}
+        hub = {"location": actor["at"], "tradingPostBuilt": True, "isShipAtTradingPost": True}
+        milestone = {
+            "class": campaign.PART_ASSEMBLY, "purchased": False, "paidOffCost": [],
+            "remainingCost": [{"item": item, "count": count} for item, count in costs.items()],
+        }
+        replies = {
+            "get_progression": {"hub": hub}, "list_schematics": {"schematics": [milestone]},
+            "get_player_state": {"positionMeters": campaign.point(100, 0, 0)},
+        }
+        run.client.call.side_effect = lambda tool, *args: replies[tool]
+        screw = {"isPaused": False, "recipe": "Recipe_Screw_C",
+                 "inputInventory": [{"item": "Iron Rod", "count": 108}]}
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(campaign, "inv_counts", return_value={}),
+              patch.object(campaign, "storage_count", side_effect=lambda run, actor, item: counts[item]),
+              patch.object(campaign, "machine_status_at", return_value=screw)):
+            attempt_file = pathlib.Path(directory) / "attempt.json"
+            with self.assertRaisesRegex(campaign.McpError, "92 of 200 Iron Rod"):
+                campaign.run_step(run, node, attempt_file)
+            self.assertFalse(attempt_file.exists())
+            run.mutate.assert_not_called()
+            run.save.assert_not_called()
+            screw["isPaused"] = True
+            planned_costs, withdrawals = campaign.part_assembly_plan(run)
+            self.assertEqual(planned_costs, costs)
+            self.assertEqual(withdrawals[:2], [(actor, "Iron Rod", 108, "input"),
+                                              (actor, "Iron Rod", 92, "storage")])
 
     def test_stockpile_shortage_does_not_start_an_attempt(self):
         node = next(node for node in self.nodes if node["id"] == "stockpile_viaduct_rods")

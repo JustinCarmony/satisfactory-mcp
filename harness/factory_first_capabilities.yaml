@@ -109,7 +109,7 @@ nodes:
     prerequisites: [restart_plate_production, restart_cable_production, stockpile_viaduct_rods]
     scenario: part_assembly
     proves: Pay Part Assembly with the outputs of the starter factories.
-    status: planned
+    status: implemented
     evidence: ""
 
   - id: smart_plating_courtyard
