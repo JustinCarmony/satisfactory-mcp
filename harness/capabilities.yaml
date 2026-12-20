@@ -70,19 +70,19 @@ nodes:
     wave: 2
     proves: Read and transfer items in/out of machine input and output inventories; select exact recipe (including alternates/multi-recipe products); read productivity, power state, and clock speed.
     prerequisites: [basic_power_and_automation]
-    tools: [get_machine_status, set_recipe]
+    tools: [get_machine_status, set_recipe, transfer_machine_item, configure_machine, unlock_schematic, list_schematics, power_check, capture_view]
     scenario: scenario_machine_inventory_and_recipe
-    status: missing
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/machine_inventory_and_recipe.jpg | Recipe_Alternate_Screw_C selected; 100 inputs added; 20 Screws withdrawn"
 
   - id: overclock_and_somersloop
     wave: 2
     proves: Insert Power Shards and Somersloops, set clock speed and standby state, and verify productivity and power scaling.
     prerequisites: [machine_inventory_and_recipe]
-    tools: []
+    tools: [get_machine_status, transfer_machine_item, configure_machine, unlock_schematic, power_check, capture_view]
     scenario: scenario_overclock_and_somersloop
-    status: missing
-    evidence: ""
+    status: passing
+    evidence: "harness/evidence/overclock_and_somersloop.jpg | 150% clock, 2× output; 60 Screws produced; 4.00 to 27.35 MW"
 
   - id: pipes_and_water_coal_power
     wave: 2
