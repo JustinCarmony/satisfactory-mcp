@@ -62,6 +62,34 @@ namespace
 			|| Hit.GetActor() == Target || (Hit.GetActor() && Hit.GetActor() == Target->GetAttachParentActor());
 	}
 
+	bool CanReachNode(AFGCharacterPlayer* Player, AFGResourceNode* Node)
+	{
+		if (!IsValid(Player) || !IsValid(Node)) return false;
+		const FVector Center = Node->GetActorLocation() + FVector(0, 0, 30.0);
+		if (CanReach(Player, Node, Center)) return true;
+
+		// Some placed nodes have a separate world mesh. Use its collision surface
+		// instead of checking only the buried origin of the resource actor.
+		const FSoftObjectProperty* MeshField = FindFProperty<FSoftObjectProperty>(Node->GetClass(), TEXT("mMeshActor"));
+		AActor* Mesh = MeshField ? Cast<AActor>(MeshField->GetPropertyValue_InContainer(Node).Get()) : nullptr;
+		if (Mesh && CanReach(Player, Mesh, Center)) return true;
+
+		const FVector From = Eyes(Player);
+		for (AActor* Owner : {static_cast<AActor*>(Node), Mesh})
+		{
+			if (!IsValid(Owner)) continue;
+			TArray<UPrimitiveComponent*> Components;
+			Owner->GetComponents(Components);
+			for (const UPrimitiveComponent* Component : Components)
+			{
+				FVector Surface;
+				if (Component->GetClosestPointOnCollision(From, Surface) > 0.0f && CanReach(Player, Owner, Surface))
+					return true;
+			}
+		}
+		return false;
+	}
+
 	template<typename T>
 	T* NearActor(UWorld* World, const FVector& At, double Radius = 200.0)
 	{
@@ -165,7 +193,10 @@ namespace
 			return;
 		}
 		const double Now = World->GetTimeSeconds();
-		if (!CanReach(Player, Target, Job.At) || IsPlayerBusy(Player, Bench))
+		const bool bCanReach = Job.Kind == EManualJob::Mine
+			? CanReachNode(Player, Cast<AFGResourceNode>(Target))
+			: CanReach(Player, Target, Job.At);
+		if (!bCanReach || IsPlayerBusy(Player, Bench))
 		{
 			Job.State = TEXT("waiting");
 			Job.Reason = TEXT("pioneer must be within reach and free to work");
@@ -270,7 +301,7 @@ namespace
 			if (Kind == EManualJob::Mine)
 			{
 				AFGResourceNode* Node = NearActor<AFGResourceNode>(World, At);
-				if (!Node || !Node->HasAnyResources() || !CanReach(Player, Node, Node->GetActorLocation() + FVector(0, 0, 30.0)))
+				if (!Node || !Node->HasAnyResources() || !CanReachNode(Player, Node))
 				{
 					Result = McpManualError(TEXT("no mineable node or deposit within reach"));
 					return;
