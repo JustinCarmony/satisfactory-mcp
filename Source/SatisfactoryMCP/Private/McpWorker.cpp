@@ -411,7 +411,7 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 	Reply->SetStringField(TEXT("status"), Status);
 	Reply->SetBoolField(TEXT("hasPioneerMesh"), Mesh->GetSkeletalMeshAsset() != nullptr);
 	Reply->SetBoolField(TEXT("hasPioneerHelmet"), Helmet->GetStaticMesh() != nullptr);
-	const auto* Animation = Mesh->GetSingleNodeInstance();
+	auto* Animation = Mesh->GetSingleNodeInstance();
 	Reply->SetStringField(TEXT("pioneerAnimation"), GetNameSafe(Animation ? Animation->GetCurrentAsset() : nullptr));
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
 	auto* Representation = Manager && bMarker ? Manager->FindActorRepresentation(this) : nullptr;
