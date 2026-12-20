@@ -31,6 +31,8 @@ namespace McpFactory
 		if (Slot == TEXT("input")) return TEXT("mInputInventory");
 		if (Slot == TEXT("output")) return TEXT("mOutputInventory");
 		if (Slot == TEXT("potential")) return TEXT("mInventoryPotential");
+		if (Slot == TEXT("fuel")) return TEXT("mFuelInventory");
+		if (Slot == TEXT("storage")) return TEXT("mStorageInventory");
 		return nullptr;
 	}
 }
@@ -44,7 +46,7 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 	const TCHAR* Field = McpFactory::InventoryField(Slot);
 	if (!Field || !Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty())
 	{
-		return {true, TEXT("{\"error\":\"slot (input, output or potential) and item required\"}")};
+		return {true, TEXT("{\"error\":\"slot (input, output, potential, fuel or storage) and item required\"}")};
 	}
 	int32 Count = 1;
 	Args->TryGetNumberField(TEXT("count"), Count);
