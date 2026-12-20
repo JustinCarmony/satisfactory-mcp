@@ -204,7 +204,8 @@ reflections, or translucent effects.
 shadows in the returned pixels. It accepts `"auto"` and `"off"`. Either tool's
 `"off"` setting keeps the original lighting or pixels and preserves any
 explicit `capture_view` exposure and levels options. Read `brightnessApplied`
-in the reply for the result: `"off"`, `"day"`, or `"shadow_lift"`.
+in the reply to see whether the tool applied `"day"`, `"shadow_lift"`, or
+returned the image with `"off"`.
 
 ## Security
 

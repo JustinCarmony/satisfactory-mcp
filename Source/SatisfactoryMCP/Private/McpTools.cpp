@@ -3954,23 +3954,18 @@ FMcpToolResult ToolCaptureView(const TSharedPtr<FJsonObject>& Args)
 			S.Rot = FRotator(bHasPitch ? Pitch : PRot.Pitch, bHasYaw ? Yaw : PRot.Yaw, 0.0);
 			S.Fov = bHasFov ? FMath::Clamp((float)Fov, 5.f, 170.f) : PFov;
 		}
-		if (Brightness == TEXT("day"))
-		{
-			bOk = bDaylight = CaptureDaylight(World, S, Px, Err);
-			if (bOk) ConvertScenePixelsToSRGB(Px);
-			return;
-		}
+		bOk = Brightness == TEXT("day") ? CaptureDaylight(World, S, Px, Err) : CaptureScene(World, S, Px, Err);
+		if (!bOk) return;
+		bDaylight = Brightness == TEXT("day");
+		ConvertScenePixelsToSRGB(Px);
+		if (Brightness != TEXT("auto") || !IsLowDaylight(World)) return;
 
-		bOk = CaptureScene(World, S, Px, Err);
-		if (bOk && Brightness == TEXT("auto") && IsLowDaylight(World))
+		const auto Levels = MeasureLuminance(Px, S.W, S.H);
+		if (McpCaptureBrightness::IsDark(Levels.Median, Levels.UpperQuartile))
 		{
-			ConvertScenePixelsToSRGB(Px);
-			const auto Levels = MeasureLuminance(Px, S.W, S.H);
-			if (McpCaptureBrightness::IsDark(Levels.Median, Levels.UpperQuartile))
-				bDaylight = CaptureDaylight(World, S, Px, Err);
+			bDaylight = CaptureDaylight(World, S, Px, Err);
+			if (bDaylight) ConvertScenePixelsToSRGB(Px);
 		}
-		else if (bOk) ConvertScenePixelsToSRGB(Px);
-		if (bDaylight) ConvertScenePixelsToSRGB(Px);
 	});
 	if (!bOk) return {true, FString::Printf(TEXT("{\"error\":\"%s\"}"), Err.IsEmpty() ? TEXT("capture failed") : *Err)};
 
@@ -4184,8 +4179,8 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonRailroad = LR"json(
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"set_train_timetable","description":"Configure timetable and self-driving status of a train. Target train by train_name or near locomotive coords. Stops: array of { station_name, near_x/y/z, rule ('once'|'full'), duration (seconds) }. Toggle self_driving (bool).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"self_driving":{"type":"boolean"},"stops":{"type":"array","items":{"type":"object","properties":{"station_name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"rule":{"type":"string","enum":["once","full"]},"duration":{"type":"number"}}}}}}},
-	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Brightness auto lifts dark nighttime pixels after capture; off preserves the original image. The reply reports brightnessApplied. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off"],"default":"auto"},"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
-	{"name":"capture_view","description":"Render one image from any camera position without moving the player. Brightness auto uses simulated daylight for dark nighttime views; off preserves original lighting; day always uses simulated daylight. The reply reports brightnessApplied. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default false: stretch brightness after display color conversion), max_width, format, quality.","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off","day"],"default":"auto"},"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"screenshot","description":"Screenshot of what the player currently sees (game viewport), returned as an image. Brightness auto lifts dark nighttime pixels after capture. Off preserves the original image. The reply reports brightnessApplied. Falls back to rendering the player camera if the viewport can't be captured (e.g. HDR output). Args: show_ui (bool, default false), max_width (px, default 1280), format ('jpeg' default | 'png'), quality (jpeg 10-100, default 75).","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off"],"default":"auto"},"show_ui":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
+	{"name":"capture_view","description":"Render one image from any camera position without moving the player. Brightness auto uses simulated daylight for dark nighttime views. Off preserves original lighting. Day always uses simulated daylight. The reply reports brightnessApplied. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default false: stretch brightness after display color conversion), max_width, format, quality.","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off","day"],"default":"auto"},"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
 	{"name":"save_game","description":"Save the game now through the game's own save system (host only). Writes to the normal save folder; it shows up in Load Game. Args: name (save file name; default '<session>_mcp', overwritten each time).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},
 	{"name":"list_saves","description":"List save files, newest first: saveName, sessionName, savedAt, playHours. Args: session (substring filter), limit (default 20).","inputSchema":{"type":"object","properties":{"session":{"type":"string"},"limit":{"type":"integer"}}}},
 	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Returns when loading starts; poll get_game_info until it answers again.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"}}}},
