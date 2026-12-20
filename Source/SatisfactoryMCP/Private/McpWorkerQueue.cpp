@@ -350,13 +350,12 @@ void AMcpWorker::TickQueue()
 
 FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args)
 {
-	using namespace McpWorkerQueue;
 	FString Name, Mode = TEXT("append");
 	const TArray<TSharedPtr<FJsonValue>>* Jobs = nullptr;
 	if (!McpInternal::ReadWorkerName(Args, Name) || Name.IsEmpty()
-		|| !Args->TryGetArrayField(TEXT("jobs"), Jobs) || Jobs->Num() > MaxJobs
+		|| !Args->TryGetArrayField(TEXT("jobs"), Jobs) || Jobs->Num() > McpWorkerQueue::MaxJobs
 		|| (Args->HasField(TEXT("mode")) && !Args->TryGetStringField(TEXT("mode"), Mode))
-		|| (Mode != TEXT("append") && Mode != TEXT("replace"))) return Error(TEXT("worker, jobs array and mode append or replace required"));
+		|| (Mode != TEXT("append") && Mode != TEXT("replace"))) return McpWorkerQueue::Error(TEXT("worker, jobs array and mode append or replace required"));
 
 	TOptional<int32> Passes;
 	if (Args->HasField(TEXT("repeat")))
@@ -365,7 +364,7 @@ FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args)
 		int32 Count = 0;
 		if (Args->TryGetStringField(TEXT("repeat"), Repeat) && Repeat == TEXT("forever")) Passes = -1;
 		else if (Args->TryGetNumberField(TEXT("repeat"), Count) && Count > 0 && Count <= 10000) Passes = Count;
-		else return Error(TEXT("repeat must be a number of passes from 1 to 10000 or forever"));
+		else return McpWorkerQueue::Error(TEXT("repeat must be a number of passes from 1 to 10000 or forever"));
 	}
 	TArray<FString> Serialized;
 	int32 Index = 0;
@@ -373,12 +372,12 @@ FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args)
 	{
 		const TSharedPtr<FJsonObject> Job = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
 		FString Reason;
-		if (!Validate(Job, Reason)) return Error(FString::Printf(TEXT("job %d: %s"), Index, *Reason));
+		if (!McpWorkerQueue::Validate(Job, Reason)) return McpWorkerQueue::Error(FString::Printf(TEXT("job %d: %s"), Index, *Reason));
 		Serialized.Add(McpInternal::FinishJson(Job.ToSharedRef()));
 		++Index;
 	}
 
-	FMcpToolResult Result = Error(TEXT("worker unavailable"));
+	FMcpToolResult Result = McpWorkerQueue::Error(TEXT("worker unavailable"));
 	McpInternal::RunOnGameThread([&]()
 	{
 		AMcpWorker* Worker = McpInternal::FindWorker(McpInternal::GetGameWorld(), Name);
@@ -386,7 +385,7 @@ FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args)
 		FString Reason;
 		if (!Worker->UpdateQueue(MoveTemp(Serialized), Mode == TEXT("replace"), Passes, Reason))
 		{
-			Result = Error(Reason);
+			Result = McpWorkerQueue::Error(Reason);
 			return;
 		}
 		Result = {false, McpInternal::FinishJson(Worker->DescribeQueueOnly())};

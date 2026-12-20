@@ -14,7 +14,7 @@ class ToolDiscoveryTests(unittest.TestCase):
         source = TOOLS_CPP.read_text()
         catalog, dispatch = source.split("FMcpToolResult FMcpTools::Call", 1)
         chunks = dict(re.findall(r'(ToolsJson\w+) = LR"json\((.*?)\)json"', catalog, re.S))
-        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual"]
+        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual", "Foreman"]
         text = (
             chunks["ToolsJsonA"] + chunks["ToolsJsonA2"] + chunks["ToolsJsonB"].rstrip()[:-1]
             + "".join(chunks[f"ToolsJson{name}"] for name in names) + "]"

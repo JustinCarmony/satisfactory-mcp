@@ -2,6 +2,8 @@
 #include "McpStartingInventoryState.h"
 #include "McpWorker.h"
 
+#include <type_traits>
+
 #include "Buildables/FGBuildable.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -992,7 +994,7 @@ namespace McpGatherArea
 			if (Job.Seen.Contains(TWeakObjectPtr<AActor>(*It)) || FVector::DistSquared(Job.At, At) > FMath::Square(Job.RadiusCm)) continue;
 			const double Distance = FVector::DistSquared(Body.Eyes(), At);
 			if (Distance >= BestDistance || !CanReach(Body, *It, At)) continue;
-			if constexpr (TIsSame<T, AFGItemPickup>::Value)
+			if constexpr (std::is_same_v<T, AFGItemPickup>)
 			{
 				const auto* Field = FindFProperty<FStructProperty>(It->GetClass(), TEXT("mPickupItems"));
 				if (!Field || !Field->template ContainerPtrToValuePtr<FInventoryStack>(*It)->HasItems()) continue;
