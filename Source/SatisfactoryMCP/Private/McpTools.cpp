@@ -3650,8 +3650,13 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
 	)json";
+	static const TCHAR* ToolsJsonExploration = LR"json(
+	,{"name":"get_drop_pods","description":"List currently streamed crash-site drop pods around the player, nearest first, including open/loot state and item or power costs.","inputSchema":{"type":"object","properties":{"radius_m":{"type":"number"},"limit":{"type":"integer"}}}},
+	{"name":"open_drop_pod","description":"Open a loaded drop pod within 15 meters using its native cost. Optionally move the reward from its inventory to the player inventory. loot defaults to true.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"loot":{"type":"boolean"}},"required":["id"]}},
+	{"name":"choose_hard_drive_reward","description":"Reroll a researched Hard Drive or claim a schematic from its current offers. Read hard drive IDs and choices with get_mam_status. Supply exactly one of reroll=true or schematic.","inputSchema":{"type":"object","properties":{"hard_drive_id":{"type":"integer"},"reroll":{"type":"boolean"},"schematic":{"type":"string"}},"required":["hard_drive_id"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3887,6 +3892,12 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolSubmitSpaceElevator(Args);
 	}
+	if (ToolName == TEXT("get_drop_pods"))
+		return ToolGetDropPods(Args);
+	if (ToolName == TEXT("open_drop_pod"))
+		return ToolOpenDropPod(Args);
+	if (ToolName == TEXT("choose_hard_drive_reward"))
+		return ToolChooseHardDriveReward(Args);
 	if (ToolName == TEXT("get_mam_status"))
 	{
 		return ToolGetMamStatus(Args);

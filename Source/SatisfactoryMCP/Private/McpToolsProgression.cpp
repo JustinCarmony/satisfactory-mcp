@@ -26,6 +26,27 @@
 
 namespace McpProg
 {
+	int32 HardDriveId(AFGResearchManager* Manager, UFGHardDrive* Drive)
+	{
+		const FArrayProperty* Array = FindFProperty<FArrayProperty>(Manager->GetClass(), TEXT("mUnclaimedHardDriveData"));
+		const FStructProperty* Entry = Array ? CastField<FStructProperty>(Array->Inner) : nullptr;
+		if (!Entry) return INDEX_NONE;
+		const FObjectPropertyBase* DriveField = FindFProperty<FObjectPropertyBase>(Entry->Struct, TEXT("HardDrive"));
+		const FIntProperty* IdField = FindFProperty<FIntProperty>(Entry->Struct, TEXT("HardDriveID"));
+		if (!DriveField || !IdField) return INDEX_NONE;
+
+		const FScriptArrayHelper Data(Array, Array->ContainerPtrToValuePtr<void>(Manager));
+		for (int32 Index = 0; Index < Data.Num(); ++Index)
+		{
+			const void* Record = Data.GetRawPtr(Index);
+			if (DriveField->GetObjectPropertyValue_InContainer(Record) == Drive)
+			{
+				return IdField->GetPropertyValue_InContainer(Record);
+			}
+		}
+		return INDEX_NONE;
+	}
+
 	const TCHAR* SchematicTypeToString(ESchematicType T)
 	{
 		switch (T)
@@ -1057,7 +1078,7 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 		{
 			if (!IsValid(HD)) continue;
 			TSharedRef<FJsonObject> DJ = MakeShared<FJsonObject>();
-			DJ->SetNumberField(TEXT("hardDriveId"), McpInternal::ReflectIntField(HD, TEXT("mHardDriveID"), INDEX_NONE));
+			DJ->SetNumberField(TEXT("hardDriveId"), McpProg::HardDriveId(RM, HD));
 			DJ->SetBoolField(TEXT("hasReroll"), HD->HasReroll());
 			DJ->SetBoolField(TEXT("canReroll"), HD->CanReroll());
 			TArray<TSubclassOf<UFGSchematic>> Opts;
@@ -1344,4 +1365,69 @@ FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args)
 		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+FMcpToolResult ToolChooseHardDriveReward(const TSharedPtr<FJsonObject>& Args)
+{
+	int32 Id = INDEX_NONE;
+	FString Query;
+	bool bReroll = false;
+	Args->TryGetBoolField(TEXT("reroll"), bReroll);
+	Args->TryGetStringField(TEXT("schematic"), Query);
+	const bool bHasChoice = !Query.IsEmpty();
+	if (!Args->TryGetNumberField(TEXT("hard_drive_id"), Id) || Id < 0 || bReroll == bHasChoice)
+	{
+		return {true, TEXT("{\"error\":\"provide a hard drive id and exactly one of reroll=true or schematic\"}")};
+	}
+	FMcpToolResult Result{true, TEXT("{\"error\":\"unclaimed hard drive with that id was not found\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResearchManager* Manager = World ? AFGResearchManager::Get(World) : nullptr;
+		AFGSchematicManager* Schematics = World ? AFGSchematicManager::Get(World) : nullptr;
+		AFGPlayerController* Player = World ? Cast<AFGPlayerController>(World->GetFirstPlayerController()) : nullptr;
+		if (!Manager || !Schematics || !Player) return;
+
+		TArray<UFGHardDrive*> Drives;
+		Manager->GetUnclaimedHardDrives(Drives);
+		UFGHardDrive** Match = Drives.FindByPredicate([&](UFGHardDrive* Drive)
+		{
+			return IsValid(Drive) && McpProg::HardDriveId(Manager, Drive) == Id;
+		});
+		if (!Match) return;
+		UFGHardDrive* Drive = *Match;
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetNumberField(TEXT("hardDriveId"), Id);
+		if (bReroll)
+		{
+			if (!Drive->CanReroll() || !Drive->HasReroll())
+			{
+				Result = {true, TEXT("{\"error\":\"this hard drive cannot reroll its offers\"}")};
+				return;
+			}
+			Drive->Reroll(Player);
+			Reply->SetBoolField(TEXT("rerollRequested"), true);
+		}
+		else
+		{
+			TArray<TSubclassOf<UFGSchematic>> Offers;
+			Drive->GetSchematics(Offers);
+			const TSubclassOf<UFGSchematic>* Chosen = Offers.FindByPredicate([&](TSubclassOf<UFGSchematic> Offer)
+			{
+				return Offer && (Offer->GetName().Equals(Query, ESearchCase::IgnoreCase) ||
+					UFGSchematic::GetSchematicDisplayName(Offer).ToString().Equals(Query, ESearchCase::IgnoreCase));
+			});
+			if (!Chosen)
+			{
+				Result = {true, TEXT("{\"error\":\"schematic is not a current hard drive offer\"}")};
+				return;
+			}
+			const TSubclassOf<UFGSchematic> Selected = *Chosen;
+			Drive->ClaimSchematic(Player, Selected);
+			Reply->SetStringField(TEXT("schematic"), Selected->GetName());
+			Reply->SetBoolField(TEXT("purchased"), Schematics->IsSchematicPurchased(Selected));
+		}
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
 }

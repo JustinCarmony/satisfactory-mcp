@@ -72,3 +72,7 @@ FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetDepotStatus();
 FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolGetDropPods(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolOpenDropPod(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolChooseHardDriveReward(const TSharedPtr<FJsonObject>& Args);

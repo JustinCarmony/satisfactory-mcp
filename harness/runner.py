@@ -1538,6 +1538,127 @@ def scenario_resource_well_and_blender(client: McpClient, ctx: dict[str, Any]) -
     return f"{len(status['satellites'])} satellites activated; piped Nitrogen Gas and Water; produced {produced / 1000:g} m³ Nitric Acid", evidence
 
 
+def scenario_drop_pods_and_hard_drives(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 8})
+    pos = ctx["player_pos"]
+    client.call("teleport_player", {"x": pos["x"], "y": pos["y"], "z": pos["z"] + 3})
+    time.sleep(2)
+    pods = client.call("get_drop_pods", {"radius_m": 2000, "limit": 200})["pods"]
+    eligible = [
+        pod for pod in pods if not pod["opened"] and pod.get("costType") in {"none", "item"}
+    ]
+    assert eligible, pods
+    pod = eligible[0]
+    x, y, z = (pod[axis] for axis in ("x", "y", "z"))
+    client.call("teleport_player", {"x": x - 6, "y": y, "z": z + 3})
+    time.sleep(2)
+    cost_item = pod.get("costItem")
+    if cost_item:
+        ensure_items(client, [{"item": cost_item, "count": pod["costCount"]}])
+    before = inv_counts(client)
+    opened = client.call("open_drop_pod", {"id": pod["id"]})
+    after = inv_counts(client)
+    assert opened["openedNow"] and opened["looted"] and opened["lootMoved"] == 1, opened
+    assert after.get("Hard Drive", 0) == before.get("Hard Drive", 0) + 1, (before, after)
+    if cost_item:
+        assert before[cost_item] - after.get(cost_item, 0) == pod["costCount"], (pod, before, after)
+    repeated = client.call("open_drop_pod", {"id": pod["id"]})
+    assert not repeated["openedNow"] and repeated["lootMoved"] == 0, repeated
+    ev = client.save_capture("drop_pods_and_hard_drives", {
+        "mode": "perspective", "x": x - 13, "y": y - 15, "z": z + 10, "yaw": 50, "pitch": -27,
+    })
+
+    status = client.call("get_mam_status", {"include_nodes": False})
+    known = {drive["hardDriveId"] for drive in status["unclaimedHardDrives"]}
+    research = client.call("list_schematics", {"type": "hard_drive"})["schematics"]
+    analysis = next(row for row in research if row["cost"] and row["cost"][0]["item"] == "Hard Drive")
+    started = client.call("start_mam_research", {"schematic": analysis["class"]})
+    assert started["isResearching"] and started["timeLeft"] > 0, started
+    assert inv_counts(client).get("Hard Drive", 0) == after["Hard Drive"] - 1
+    claimed = client.call("claim_mam_research", {"schematic": analysis["class"], "finish_now": True})
+    assert claimed["finishedEarly"] and claimed["unclaimedHardDrivesCount"] == len(known) + 1, claimed
+
+    def drive_state() -> dict[str, Any]:
+        status = client.call("get_mam_status", {"include_nodes": False})
+        drives = [drive for drive in status["unclaimedHardDrives"] if drive["hardDriveId"] not in known]
+        assert len(drives) == 1 and drives[0]["hardDriveId"] >= 0, status
+        return drives[0]
+
+    drive = drive_state()
+    assert drive["hasReroll"] and drive["canReroll"] and len(drive["schematics"]) >= 1, drive
+    drive_id = drive["hardDriveId"]
+    previous = {offer["class"] for offer in drive["schematics"]}
+    rerolled = client.call("choose_hard_drive_reward", {"hard_drive_id": drive_id, "reroll": True})
+    assert rerolled["rerollRequested"], rerolled
+    deadline = time.monotonic() + 10
+    while True:
+        drive = drive_state()
+        if not drive["hasReroll"]:
+            break
+        assert time.monotonic() < deadline, drive
+        time.sleep(0.5)
+    assert previous != {offer["class"] for offer in drive["schematics"]}, drive
+    options = []
+    for offer in drive["schematics"]:
+        exact = client.call("list_schematics", {
+            "type": "alternate", "query": offer["class"], "include_unlocks": True,
+        })["schematics"]
+        assert len(exact) == 1, exact
+        recipes = [unlock["recipe"] for unlock in exact[0]["unlocks"] if unlock["products"]]
+        if recipes:
+            options.append((offer["class"], recipes[0]))
+    assert options, drive
+    chosen, recipe = options[0]
+    reward = client.call("choose_hard_drive_reward", {"hard_drive_id": drive_id, "schematic": chosen})
+    assert reward["purchased"] and reward["schematic"] == chosen, reward
+    check = client.call("get_mam_status", {"include_nodes": False})
+    assert drive_id not in {drive["hardDriveId"] for drive in check["unclaimedHardDrives"]}, check
+
+    ox, oy, oz = find_clear_flat_origin(client, pos["x"] + 25, pos["y"] + 180)
+    client.call("teleport_player", {"x": ox - 15, "y": oy - 15, "z": oz + 6})
+    time.sleep(2)
+    build_platform(client, ox, oy, oz, 10, 5)
+    sites = (
+        ("Manufacturer", 8, 8), ("Assembler", 30, 8), ("Constructor", 44, 8), ("Smelter", 56, 8),
+        ("Foundry", 68, 8), ("Refinery", 8, 25), ("Blender", 30, 25), ("Packager", 52, 25),
+    )
+    for name, dx, dy in sites:
+        build = build_with_recipe_cost(client, name, ox + dx, oy + dy, oz + 0.6)
+        picked = client.call("set_recipe", {**build["at"], "recipe": recipe, "radius_m": 2}, allow_error=True)
+        if picked.get("recipe") == recipe:
+            break
+    else:
+        raise McpError(f"No production machine accepted the unlocked recipe {recipe}")
+    return f"Crash site opened and looted; MAM rerolled and claimed {chosen}; selected on {name}", ev
+
+
+def scenario_all_mam_trees(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    original = client.call("get_mam_status")["trees"]
+    repeatable = [tree for tree in original if not tree["isEventTree"] and not tree["nodes"]]
+    normal = [tree for tree in original if not tree["isEventTree"] and tree["nodes"]]
+    assert normal and {tree["class"] for tree in repeatable} == {"BPD_ResearchTree_HardDrive_C"}, original
+    for tree in normal:
+        result = client.call("unlock_mam_tree", {"tree": tree["class"], "unlock_all_nodes": True})
+        assert result["unlockedTrees"] == [tree["class"]], result
+
+    current = client.call("get_mam_status")["trees"]
+    by_class = {tree["class"]: tree for tree in current}
+    for before in original:
+        after = by_class[before["class"]]
+        if before["isEventTree"]:
+            assert before["isUnlocked"] == after["isUnlocked"], after
+            assert [node["purchased"] for node in before["nodes"]] == [node["purchased"] for node in after["nodes"]], after
+        elif before["nodes"]:
+            assert after["isUnlocked"] and after["isFullyResearched"], after
+            assert all(node["purchased"] for node in after["nodes"]), after
+    ox, oy, oz = ctx["platform_origin"]
+    ev = client.save_capture("all_mam_trees", {
+        "mode": "perspective", "x": ox + 13, "y": oy - 13, "z": oz + 14, "yaw": 95, "pitch": -22,
+    })
+    total = sum(tree["nodeCount"] for tree in normal)
+    return f"{total} schematics purchased across {len(normal)} non-event trees; Hard Drives verified separately", ev
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
@@ -1547,6 +1668,8 @@ SCENARIOS = {
     "scenario_hub_milestone_real": scenario_hub_milestone_real,
     "scenario_basic_power_and_automation": scenario_basic_power_and_automation,
     "scenario_mam_research_real": scenario_mam_research_real,
+    "scenario_drop_pods_and_hard_drives": scenario_drop_pods_and_hard_drives,
+    "scenario_all_mam_trees": scenario_all_mam_trees,
     "scenario_space_elevator_phase1_real": scenario_space_elevator_phase1_real,
     "scenario_machine_inventory_and_recipe": scenario_machine_inventory_and_recipe,
     "scenario_overclock_and_somersloop": scenario_overclock_and_somersloop,

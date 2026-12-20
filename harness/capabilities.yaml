@@ -133,9 +133,9 @@ nodes:
     wave: 3
     proves: Discover and open a drop pod, research Hard Drive in MAM, inspect choices, reroll and claim an alternate recipe, and verify it is selectable on a manufacturer.
     prerequisites: [mam_research_real, machine_inventory_and_recipe]
-    tools: [get_mam_status, start_mam_research, claim_mam_research]
+    tools: [get_drop_pods, open_drop_pod, get_mam_status, start_mam_research, claim_mam_research, choose_hard_drive_reward]
     scenario: scenario_drop_pods_and_hard_drives
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: all_mam_trees
@@ -144,7 +144,7 @@ nodes:
     prerequisites: [drop_pods_and_hard_drives]
     tools: [get_mam_status, start_mam_research, claim_mam_research, unlock_mam_tree]
     scenario: scenario_all_mam_trees
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: wheeled_vehicles_e2e
