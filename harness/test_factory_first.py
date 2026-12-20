@@ -815,3 +815,240 @@ class CourtyardRecoveryTest(unittest.TestCase):
     def test_other_world_is_refused(self):
         self.run.world_id = 4
         self.assert_refused("world 4 is loaded")
+
+
+COURTYARD_BATCH_LOG = {
+    **COURTYARD_LOG,
+    "courtyard_reinforced_plates": {
+        "hopper": courtyard_actor(-564.0, 2372.0, -37.0),
+        "buffer": courtyard_actor(-562.0, 2401.0, -37.0),
+        "assembler": courtyard_actor(-562.0, 2387.0, -37.0, "Build_AssemblerMk1_C"),
+    },
+}
+
+
+class CourtyardBatchReconcileTest(unittest.TestCase):
+    """Attempt 0c5eecf5 fed its whole plate batch; the first output outlived the 90 s window."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.attempt_file = pathlib.Path(directory.name) / "attempt.json"
+        self.attempt = self.held("bootstrap_courtyard_plates")
+        campaign.write_json(self.attempt_file, self.attempt)
+        self.outputs = [8]
+        self.output_item = "Reinforced Iron Plate"
+        self.hopper = []
+        self.assembler = {"class": "Build_AssemblerMk1_C", "recipe": campaign.COURTYARD_RECIPE,
+                          "isPaused": False, "hasPower": True, "isProducing": False,
+                          "inputInventory": [], "outputInventory": []}
+        self.run = Mock(log=COURTYARD_BATCH_LOG, world_id=3)
+        self.run.viewport.return_value = "screenshots/courtyard_plate_batch.jpg"
+        self.run.save.return_value = "factory_first_courtyard_plate_batch"
+
+        def storages(args):
+            if (args["near_x"], args["near_y"]) == (-562.0, 2401.0):
+                count = self.outputs.pop(0) if len(self.outputs) > 1 else self.outputs[0]
+                items = [{"item": self.output_item, "count": count}]
+            else:
+                items = self.hopper
+            return {"storages": [{"class": "Build_StorageContainerMk1_C", "items": items}]}
+
+        replies = {
+            "list_storages": storages,
+            "get_machine_status": lambda args: {"machines": [self.assembler]},
+        }
+        self.run.client.call.side_effect = lambda tool, args=None, **kwargs: replies[tool](args or {})
+
+    @staticmethod
+    def held(node):
+        batch = campaign.COURTYARD_BATCHES[node]
+        log = COURTYARD_BATCH_LOG
+        sources = campaign.courtyard_buffers(Mock(log=log))
+        hopper = log["courtyard_reinforced_plates"]["hopper"]
+        attempt_id = "0c5eecf5e6c24dffb132342208ee3d9c"
+        save = f"factory_first_before_{node}_{attempt_id[:8]}"
+        mutations = [{"tool": "save_game", "args": {"name": save},
+                      "result": {"ok": True, "saveName": save, "sessionName": campaign.SESSION}}]
+        if batch.get("setRecipe"):
+            mutations.append({"tool": "set_recipe", "args": {
+                **log["courtyard_reinforced_plates"]["assembler"]["at"], "radius_m": 1, "recipe": batch["recipe"]},
+                "result": {"recipeSet": True, "machine": "Build_AssemblerMk1_C", "recipe": batch["recipe"]}})
+        player = 4
+        for item, count in batch["feed"].items():
+            mutations += [
+                {"tool": "transfer_machine_item", "args": {
+                    **sources[item]["at"], "radius_m": 1, "slot": "storage", "item": item, "count": count,
+                    "to_machine": False},
+                 "result": {"machine": "Build_StorageContainerMk1_C", "item": item, "requested": count,
+                            "moved": count, "playerCount": player + count, "machineCount": 536}},
+                {"tool": "transfer_machine_item", "args": {
+                    **hopper["at"], "radius_m": 1, "slot": "storage", "item": item, "count": count},
+                 "result": {"machine": "Build_StorageContainerMk1_C", "item": item, "requested": count,
+                            "moved": count, "playerCount": player, "machineCount": count}},
+            ]
+            player = 0
+        return {"id": attempt_id, "node": node, "worldId": 3, "recoverySave": save, "mutations": mutations}
+
+    def reconcile(self, **options):
+        with patch.object(campaign.time, "sleep"):
+            return campaign.reconcile_attempt(self.run, self.attempt, self.attempt_file, **options)
+
+    def assert_refused(self, message):
+        with self.assertRaisesRegex(campaign.McpError, message):
+            self.reconcile()
+        self.assertTrue(self.attempt_file.exists())
+        self.run.mutate.assert_not_called()
+        self.run.save.assert_not_called()
+        self.run.record.assert_not_called()
+
+    def test_check_only_verifies_the_drained_batch_without_changes(self):
+        held = self.attempt_file.read_bytes()
+        evidence = self.reconcile(check_only=True)
+        self.assertEqual(evidence["bufferAfter"], 8)
+        self.assertEqual(evidence["inputs"], {"Iron Plate": 42, "Screws": 84})
+        self.assertEqual(evidence["reconciledFrom"], self.attempt["id"])
+        self.run.mutate.assert_not_called()
+        self.run.save.assert_not_called()
+        self.run.viewport.assert_not_called()
+        self.run.record.assert_not_called()
+        self.assertEqual(self.attempt_file.read_bytes(), held)
+
+    def test_forward_receipt_records_the_batch_without_feeding_again(self):
+        self.outputs = [7, 7, 8]  # The last plate is still on the output belt at first.
+        outcome = self.reconcile()
+        self.run.mutate.assert_not_called()
+        self.run.save.assert_called_once_with("factory_first_courtyard_plate_batch")
+        self.run.viewport.assert_called_once_with("courtyard_plate_batch")
+        self.run.record.assert_called_once_with("bootstrap_courtyard_plates", outcome)
+        self.assertTrue(outcome["reconciled"])
+        self.assertEqual(outcome["attemptId"], self.attempt["id"])
+        self.assertEqual((outcome["bufferBefore"], outcome["bufferAfter"], outcome["target"]), (1, 8, 8))
+        self.assertFalse(self.attempt_file.exists())
+        nodes = campaign.parse_capabilities(campaign.GRAPH)
+        receipts = {node["id"]: {"session": campaign.SESSION} for node in nodes}
+        receipts["bootstrap_courtyard_plates"]["attemptId"] = outcome["attemptId"]
+        self.assertIsNone(campaign.campaign_status(nodes, receipts, self.attempt, False)["interruption"])
+
+    def test_failed_receipt_save_can_be_retried(self):
+        self.attempt["mutations"].append(
+            {"tool": "save_game", "args": {"name": "factory_first_courtyard_plate_batch"}, "result": {"ok": True}})
+        campaign.write_json(self.attempt_file, self.attempt)
+        self.reconcile()
+        self.run.record.assert_called_once()
+
+    def test_a_real_failed_receipt_save_is_retried_without_feeding_again(self):
+        fake = self.run.client
+        replies = fake.call.side_effect
+        saves = []
+
+        def call(tool, args=None, **kwargs):
+            if tool == "get_game_info":
+                return {"sessionName": campaign.SESSION, "hasPawn": True, "inMainMenu": False, "worldId": 3}
+            if tool == "save_game":
+                saves.append(args["name"])
+                if len(saves) == 1:
+                    raise campaign.McpError("save timed out")
+                return {"ok": True, "sessionName": campaign.SESSION}
+            return replies(tool, args, **kwargs)
+        fake.call.side_effect = call
+        run = campaign.FactoryRun.__new__(campaign.FactoryRun)
+        run.client, run.log, run.world_id = fake, COURTYARD_BATCH_LOG, 3
+        run.unattended, run.player_pose, run.attempt, run.attempt_file = False, None, {}, None
+        run.viewport = Mock(return_value="screenshots/courtyard_plate_batch.jpg")
+        run.record = Mock()
+        with self.assertRaisesRegex(campaign.McpError, "save timed out"):
+            with patch.object(campaign.time, "sleep"):
+                campaign.reconcile_attempt(run, self.attempt, self.attempt_file)
+        held = campaign.read_json(self.attempt_file)
+        self.assertEqual(held["mutations"][-1], {"tool": "save_game",
+                                                  "args": {"name": "factory_first_courtyard_plate_batch"}})
+        run.attempt, run.attempt_file = {}, None
+        with patch.object(campaign.time, "sleep"):
+            outcome = campaign.reconcile_attempt(run, held, self.attempt_file)
+        self.assertEqual(saves, ["factory_first_courtyard_plate_batch"] * 2)
+        run.record.assert_called_once_with("bootstrap_courtyard_plates", outcome)
+        self.assertFalse(self.attempt_file.exists())
+        tools = [call.args[0] for call in fake.call.call_args_list]
+        self.assertNotIn("transfer_machine_item", tools)
+
+    def test_rotor_batch_hold_with_its_recipe_switch_is_accepted(self):
+        self.attempt = self.held("bootstrap_courtyard_rotors")
+        campaign.write_json(self.attempt_file, self.attempt)
+        self.outputs, self.output_item = [4], "Rotor"
+        self.assembler["recipe"] = "Recipe_Rotor_C"
+        evidence = self.reconcile(check_only=True)
+        self.assertEqual(evidence["inputs"], {"Iron Rod": 20, "Screws": 100})
+        self.assertEqual((evidence["bufferBefore"], evidence["bufferAfter"]), (0, 4))
+        for change in ({"recipeSet": False}, {"recipe": campaign.COURTYARD_RECIPE},
+                       {"machine": "Build_ConstructorMk1_C"}):
+            with self.subTest(change):
+                self.attempt = self.held("bootstrap_courtyard_rotors")
+                self.attempt["mutations"][1]["result"].update(change)
+                campaign.write_json(self.attempt_file, self.attempt)
+                self.assert_refused("recipe switch")
+
+    def test_changed_holds_or_unfinished_batches_are_refused(self):
+        def reply(index, **change):
+            return lambda: self.attempt["mutations"][index]["result"].update(change)
+        cases = {
+            "missing reply": (lambda: self.attempt["mutations"][2].pop("result"), "placing exactly 42"),
+            "short withdrawal": (reply(1, moved=41), "moving exactly 42"),
+            "other source": (reply(3, machine="Build_ConstructorMk1_C"), "moving exactly 84"),
+            "player stock used": (reply(4, playerCount=1), "placing exactly 84"),
+            "hopper not empty": (reply(2, machineCount=50), "placing exactly 42"),
+            "failed recovery save": (reply(0, ok=False), "recovery save"),
+            "other recovery save": (reply(0, saveName="factory_first_other"), "recovery save"),
+            "stray hopper item": (lambda: setattr(self, "hopper", [{"item": "Iron Rod", "count": 1}]), "did not drain"),
+            "partial feed": (lambda: self.attempt["mutations"].pop(), "not a complete Courtyard batch"),
+            "extra change": (lambda: self.attempt["mutations"].append(
+                {"tool": "build", "args": {"query": "Storage Container"}}), "not a complete Courtyard batch"),
+            "moved source": (lambda: self.attempt["mutations"][1]["args"].update(x=-541.0),
+                             "not a complete Courtyard batch"),
+            "unexpected recipe": (lambda: self.attempt["mutations"].insert(1, {"tool": "set_recipe", "args": {}}),
+                                  "not a complete Courtyard batch"),
+            "too many plates": (lambda: setattr(self, "outputs", [9]), "more than the batch target"),
+            "plates missing": (lambda: setattr(self, "outputs", [7]), "did not drain to 8"),
+            "screws left": (lambda: setattr(self, "hopper", [{"item": "Screws", "count": 12}]), "did not drain"),
+            "still producing": (lambda: self.assembler.update(isProducing=True), "did not drain"),
+            "input left": (lambda: self.assembler.update(inputInventory=[{"item": "Screws", "count": 12}]),
+                           "did not drain"),
+            "recipe changed": (lambda: self.assembler.update(recipe="Recipe_Rotor_C"), "changed recipe"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label), patch.object(campaign, "COURTYARD_RECONCILE_WAIT", 0):
+                self.setUp()
+                change()
+                campaign.write_json(self.attempt_file, self.attempt)
+                self.assert_refused(message)
+
+    def test_other_world_is_refused(self):
+        self.run.world_id = 4
+        self.assert_refused("world 4 is loaded")
+
+
+class CourtyardBatchStartupTest(unittest.TestCase):
+    def test_allowance_covers_a_mixed_belt_that_sends_every_screw_first(self):
+        plates = campaign.COURTYARD_BATCHES["bootstrap_courtyard_plates"]
+        rotors = campaign.COURTYARD_BATCHES["bootstrap_courtyard_rotors"]
+        # Live: 126 items on one 60/min belt, so the first plate craft can start only after 84 Screws.
+        plate_bound = campaign.courtyard_batch_allowance(plates["feed"], plates["recipe"], 7)
+        self.assertEqual(plate_bound, 126 + 7 * 12 + 45)
+        self.assertEqual(campaign.courtyard_batch_allowance(rotors["feed"], rotors["recipe"], 4), 120 + 4 * 15 + 45)
+        # Screws first: the first craft can start at 90 s (84 Screws + 6 Plates) and the seventh ends at 174 s.
+        self.assertGreaterEqual(plate_bound, 90 + 7 * 12 + campaign.COURTYARD_BATCH_TRANSIT_SECONDS)
+
+    def test_batch_waits_for_the_drained_target_with_the_measured_allowance(self):
+        run = Mock()
+        run.mutate.side_effect = lambda tool, args: {"machine": "Build_StorageContainerMk1_C", "moved": args["count"]}
+        courtyard = COURTYARD_BATCH_LOG["courtyard_reinforced_plates"]
+        sources = campaign.courtyard_buffers(Mock(log=COURTYARD_BATCH_LOG))
+        feed = {"Iron Plate": 42, "Screws": 84}
+        plan = courtyard, sources, feed, "Reinforced Iron Plate", 1, 8
+        with patch.object(campaign, "verify_courtyard_batch", return_value=8) as verify:
+            receipt = campaign.bootstrap_courtyard_plates(run, plan)
+        verify.assert_called_once_with(run, courtyard, feed, "Reinforced Iron Plate", 8,
+                                       campaign.COURTYARD_RECIPE, 255)
+        self.assertEqual((receipt["bufferAfter"], receipt["allowanceSeconds"]), (8, 255))
+        run.save.assert_called_once_with("factory_first_courtyard_plate_batch")
+        self.assertEqual(len(run.mutate.call_args_list), 4)
