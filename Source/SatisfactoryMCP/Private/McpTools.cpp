@@ -1298,7 +1298,7 @@ namespace
 			return false;
 		};
 		Built = DoConstructOnce();
-		bool bSeen = SeenInWorld();
+		bool bSeen = (IsValid(Built) && !Built->IsA<AFGBuildable>()) || SeenInWorld();
 		if (!bSeen)
 		{
 			// ghost retry: construct once more with a fresh net id
@@ -3599,13 +3599,28 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
 	)json";
+	static const TCHAR* ToolsJsonTrucks = LR"json(
+	,{"name":"get_truck_station","description":"Read truck-station cargo, fuel, and native path waypoint. Set load=true or load=false to change the mode.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"load":{"type":"boolean"}},"required":["x","y","z"]}},
+	{"name":"stock_truck_transport","description":"Transfer player inventory to truck-station cargo or fuel, or to a truck's fuel slot.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"target":{"type":"string","enum":["station","truck"]},"slot":{"type":"string","enum":["cargo","fuel"]},"item":{"type":"string"},"count":{"type":"integer"}},"required":["x","y","z","target","slot","item","count"]}},
+	{"name":"set_truck_route","description":"Read route and autopilot status by vehicle id or nearby coordinates. Optionally replace waypoints by their native IDs, and enable or disable autopilot.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"id":{"type":"string"},"waypoints":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}}}},
+	{"name":"build_vehicle_path","description":"Place a native vehicle path segment between two locations or nearby existing nodes. Query defaults to Tractor Vehicle Path.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonTrucks) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
+
+	if (ToolName == TEXT("get_truck_station"))
+		return ToolTruckStation(Args);
+	if (ToolName == TEXT("stock_truck_transport"))
+		return ToolStockTruckTransport(Args);
+	if (ToolName == TEXT("set_truck_route"))
+		return ToolSetTruckRoute(Args);
+	if (ToolName == TEXT("build_vehicle_path"))
+		return ToolBuildVehiclePath(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{

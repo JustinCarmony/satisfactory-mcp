@@ -72,3 +72,8 @@ FMcpToolResult ToolClaimSinkCoupons(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGetDepotStatus();
 FMcpToolResult ToolWithdrawDepot(const TSharedPtr<FJsonObject>& Args);
+
+FMcpToolResult ToolTruckStation(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolStockTruckTransport(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolSetTruckRoute(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBuildVehiclePath(const TSharedPtr<FJsonObject>& Args);

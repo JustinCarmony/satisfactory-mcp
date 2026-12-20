@@ -1424,9 +1424,91 @@ def scenario_space_elevator_phases_1_to_5_and_victory(
     )
 
 
+def scenario_wheeled_vehicles_e2e(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 5})
+    pos = ctx["player_pos"]
+    ox, oy, _ = find_clear_flat_origin(client, pos["x"] + 20, pos["y"] + 245)
+    terrain = [ground_z(client, ox + dx, oy + dy) for dx in (0, 40, 80, 120) for dy in (0, 24, 48)]
+    oz = max(terrain) + 1.5
+    client.call("teleport_player", {"x": ox - 14, "y": oy - 12, "z": oz + 5})
+    time.sleep(2)
+    build_platform(client, ox, oy, oz, 17, 7)
+    station_a = build_with_recipe_cost(client, "Truck Station", ox + 22, oy + 20, oz + 0.6)
+    station_b = build_with_recipe_cost(
+        client, "Truck Station", ox + 103, oy + 31, oz + 0.6, yaw=180, flat_z=oz + 0.51,
+    )
+    a_at, b_at = station_a["at"], station_b["at"]
+    a = client.call("get_truck_station", {**a_at, "load": True})
+    b = client.call("get_truck_station", {**b_at, "load": False})
+    assert a["load"] and not b["load"] and not b["cargo"], (a, b)
+
+    recipes = client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+    bio = next(row for row in recipes if row["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
+    ensure_items(client, [{"item": "Cable", "count": 80}, {"item": "Concrete", "count": 100}])
+    for site, dx in ((station_a, 13), (station_b, 118)):
+        ensure_items(client, bio["ingredients"])
+        burner = build_with_recipe_cost(client, "Desc_GeneratorBiomass_Automated_C", ox + dx, oy + 5, oz + 0.6)
+        filled = client.call("give_item", {
+            "item": "Solid Biofuel", "count": 100, **{f"storage_{axis}": value for axis, value in burner["at"].items()},
+        })
+        assert filled["target"] == burner["built"] and filled["added"] == 100, filled
+        end, supply = (machine_status_at(client, actor["at"], actor["built"])["powerSockets"][0]
+                       for actor in (site, burner))
+        wire = client.call("wire", {
+            **{f"{axis}1": supply[f"p{axis}"] for axis in ("x", "y", "z")},
+            **{f"{axis}2": end[f"p{axis}"] for axis in ("x", "y", "z")}, "r1": 1, "r2": 1,
+        })
+        assert wire["sameCircuit"] and wire["b"]["class"] == site["built"], wire
+
+    def point(x: int, y: int) -> dict[str, float]:
+        return {"x": ox + x, "y": oy + y, "z": oz + 0.51}
+
+    forward = [a["pathNode"], point(46, 35), point(76, 39), b["pathNode"]]
+    backward = [b["pathNode"], point(107, 13), point(65, 9), point(24, 9), a["pathNode"]]
+    for way in (forward, backward):
+        for source, destination in zip(way, way[1:]):
+            result = client.call("build_vehicle_path", {
+                **{f"from_{axis}": value for axis, value in source.items()},
+                **{f"to_{axis}": value for axis, value in destination.items()},
+            })
+            assert "built" in result, result
+
+    drive_at = point(46, 35)
+    tractor = build_with_recipe_cost(client, "Tractor", **drive_at, yaw=0)
+    for actor, target, slot, item, count in (
+        (tractor, "truck", "fuel", "Coal", 20),
+        (station_a, "station", "cargo", "Iron Plate", 40),
+    ):
+        ensure_items(client, [{"item": item, "count": count}])
+        result = client.call("stock_truck_transport", {
+            **actor["at"], "target": target, "slot": slot, "item": item, "count": count,
+        })
+        assert result["moved"] == count, result
+
+    route = client.call("set_truck_route", {
+        **tractor["at"], "waypoints": [a["waypoint"], b["waypoint"]], "enabled": True,
+    })
+    assert route["enabled"], route
+    deadline = time.monotonic() + 180
+    while True:
+        status = client.call("set_truck_route", {"id": route["id"]})
+        unloaded = client.call("get_truck_station", b_at)
+        count = inventory_item_count(unloaded["cargo"], "Iron Plate")
+        if count == 40:
+            break
+        assert time.monotonic() < deadline, (status, unloaded)
+        time.sleep(2)
+    assert status["enabled"], status
+    capture = client.save_capture("wheeled_vehicles_e2e", {
+        "mode": "perspective", "x": ox + 56, "y": oy - 55, "z": oz + 44, "yaw": 90, "pitch": -22,
+    })
+    return f"Autopilot transferred all {count} Iron Plate between the two Truck Stations", capture
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
+    "scenario_wheeled_vehicles_e2e": scenario_wheeled_vehicles_e2e,
     "scenario_session_new_game": scenario_session_new_game,
     "scenario_world_sensing": scenario_world_sensing,
     "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,
