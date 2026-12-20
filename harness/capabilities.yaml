@@ -177,19 +177,19 @@ nodes:
   - id: nuclear_power
     wave: 3
     proves: Build Nuclear Power Plant, belt Uranium Fuel Rods + pipe Water, verify 2500 MW output and Uranium Waste handling.
-    prerequisites: [resource_well_and_blender]
-    tools: [build, power_check]
+    prerequisites: [pipes_and_water_coal_power, machine_inventory_and_recipe]
+    tools: [build, build_pipe, build_belt, configure_machine, power_check]
     scenario: scenario_nuclear_power
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: tier9_quantum_and_portals
     wave: 3
     proves: Unlock Tier 9 milestones, run Particle Accelerator, Converter, Quantum Encoder, Alien Power Augmenter, and link Main Portal <-> Satellite Portal.
-    prerequisites: [nuclear_power, drones_e2e, all_hub_tiers_0_to_9]
-    tools: [unlock_schematic, build, set_recipe]
+    prerequisites: [nuclear_power, all_hub_tiers_0_to_9, mam_research_real]
+    tools: [unlock_schematic, build, set_recipe, build_pipe, link_portals, power_check]
     scenario: scenario_tier9_quantum_and_portals
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: all_hub_tiers_0_to_9

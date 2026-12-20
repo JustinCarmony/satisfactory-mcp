@@ -3687,8 +3687,11 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"pair_drone_ports","description":"Set a drone port destination through the native pairing API. Provide each port's coordinates in meters.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"stock_drone_port","description":"Move an item from player inventory to the outgoing cargo or fuel inventory of a drone port.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["cargo","fuel"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["x","y","z","slot","item","count"]}}
 	)json";
+	static const TCHAR* ToolsJsonQuantum = LR"json(
+	,{"name":"link_portals","description":"Link the powered Main and Satellite Portal at the supplied coordinates using the game's normal pairing rules. Existing links to other portals are preserved.","inputSchema":{"type":"object","properties":{"main_x":{"type":"number"},"main_y":{"type":"number"},"main_z":{"type":"number"},"satellite_x":{"type":"number"},"satellite_y":{"type":"number"},"satellite_z":{"type":"number"}},"required":["main_x","main_y","main_z","satellite_x","satellite_y","satellite_z"]}}
+	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonExploration) + FString(ToolsJsonDrones) + FString(ToolsJsonQuantum) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
@@ -3701,6 +3704,8 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 		return ToolPairDronePorts(Args);
 	if (ToolName == TEXT("stock_drone_port"))
 		return ToolStockDronePort(Args);
+	if (ToolName == TEXT("link_portals"))
+		return ToolLinkPortals(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{
