@@ -1157,14 +1157,35 @@ def part_assembly_plan(run):
 
 def reconcile_part_assembly(run, attempt):
     """Prove a stopped Part Assembly attempt already paid and launched, without paying again."""
-    mutations = attempt.get("mutations") or []
+    try:
+        return _reconcile_part_assembly(run, attempt)
+    except (KeyError, TypeError, IndexError, AttributeError) as error:
+        raise McpError(f"The held Part Assembly attempt or its receipts are incomplete: {error!r}") from error
+
+
+def _reconcile_part_assembly(run, attempt):
+    mutations = list(attempt.get("mutations") or [])
+    # An earlier reconcile may have saved the receipt checkpoint before stopping; it is safe to retry.
+    receipt_save = {"tool": "save_game", "args": {"name": "factory_first_part_assembly"}}
+    while mutations and {key: mutations[-1].get(key) for key in receipt_save} == receipt_save:
+        mutations.pop()
     tools = [row["tool"] for row in mutations]
-    transfers = tools[1:-2]
-    if (len(tools) < 4 or mutations[0] != {**mutations[0], "tool": "save_game", "args": {"name": attempt["recoverySave"]}}
-            or set(transfers) != {"transfer_machine_item"} or tools[-2:] != ["select_milestone", "submit_milestone"]
+    if (len(tools) < 3 or {key: mutations[0].get(key) for key in ("tool", "args")}
+            != {"tool": "save_game", "args": {"name": attempt["recoverySave"]}}
+            or any(tool != "transfer_machine_item" for tool in tools[1:-2])
+            or tools[-2:] != ["select_milestone", "submit_milestone"]
             or mutations[-2]["args"] != {"schematic": PART_ASSEMBLY}
             or mutations[-1]["args"] != {"schematic": PART_ASSEMBLY, "from_player_inventory": True, "launch": True}):
-        raise McpError(f"The held attempt is not a Part Assembly payment that stopped after submission: {tools}")
+        raise McpError(
+            "The held attempt is not a Part Assembly payment (recovery save, factory withdrawals, "
+            f"select, launch) that stopped after submission: {tools}"
+        )
+    paid = mutations[-1].get("result")
+    if paid is not None and (
+            paid.get("class") != PART_ASSEMBLY or paid.get("refundedItems") != 0
+            or paid.get("shipAtTradingPost") is not False
+            or not all(paid.get(key) is True for key in ("fromPlayerInventory", "isPaidOff", "purchased", "launched"))):
+        raise McpError(f"The held submission reply does not show a launched payment: {paid}")
 
     screw = run.log["iron_viaduct"]["constructor"]
     sources = {
@@ -1182,9 +1203,12 @@ def reconcile_part_assembly(run, attempt):
                 or {axis: args.get(axis) for axis in ("x", "y", "z")} != actor["at"]
                 or not isinstance(args.get("count"), int) or args["count"] <= 0):
             raise McpError(f"The held attempt withdrew from outside the recorded factory buffers: {args}")
+        moved = row.get("result")
+        if moved is not None and (moved.get("moved") != args["count"] or moved.get("machine") != actor["built"]):
+            raise McpError(f"A held withdrawal did not move what it requested: {moved}")
         withdrawn[args["item"]] = withdrawn.get(args["item"], 0) + args["count"]
-        source = "screwConstructorInput" if args["slot"] == "input" else "storage"
-        actual.setdefault(source, {})[args["item"]] = args["count"]
+        source = actual.setdefault("screwConstructorInput" if args["slot"] == "input" else "storage", {})
+        source[args["item"]] = source.get(args["item"], 0) + args["count"]
 
     run.guard()
     milestone = part_assembly_schematic(run)
@@ -1209,6 +1233,7 @@ def reconcile_part_assembly(run, attempt):
         ),
         "costs": costs, "withdrawals": actual, "schematic": PART_ASSEMBLY,
         "reconciledFrom": attempt["id"],
+        **({"freighterReturnSeconds": paid["timeUntilShipReturn"]} if paid and "timeUntilShipReturn" in paid else {}),
     }
 
 

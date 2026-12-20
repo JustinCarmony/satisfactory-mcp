@@ -312,7 +312,8 @@ class PartAssemblyLaunchTest(unittest.TestCase):
               patch.object(campaign, "part_assembly_schematic", return_value={"purchased": True})):
             return run, run.part_assembly()
 
-    def launched(self, **changes):
+    @staticmethod
+    def launched(_self=None, **changes):
         return {
             "ok": True, "class": campaign.PART_ASSEMBLY, "fromPlayerInventory": True, "isPaidOff": True,
             "purchased": True, "launched": True, "shipAtTradingPost": False, "timeUntilShipReturn": 360.0,
@@ -412,12 +413,77 @@ class PartAssemblyReconcileTest(unittest.TestCase):
         self.assertIsNone(campaign.campaign_status(nodes, receipts, self.attempt, False)["interruption"])
 
     def test_check_only_changes_nothing(self):
+        held = self.attempt_file.read_bytes()
         evidence = self.reconcile(check_only=True)
         self.assertEqual(evidence["reconciledFrom"], self.attempt["id"])
         self.run.viewport.assert_not_called()
         self.run.save.assert_not_called()
         self.run.record.assert_not_called()
-        self.assertTrue(self.attempt_file.exists())
+        self.assertEqual(self.attempt_file.read_bytes(), held)
+
+    def test_stored_native_replies_are_checked_and_carried(self):
+        for row in self.attempt["mutations"][1:-2]:
+            source = next(actor for actor in (
+                PART_ASSEMBLY_LOG["copper_pavilion"]["cableBuffer"], PART_ASSEMBLY_LOG["iron_viaduct"]["constructor"],
+                PART_ASSEMBLY_LOG["iron_viaduct_rods"]["buffer"], PART_ASSEMBLY_LOG["iron_viaduct"]["buffer"],
+                PART_ASSEMBLY_LOG["iron_viaduct_plates"]["buffer"],
+            ) if actor["at"]["x"] == row["args"]["x"])
+            row["result"] = {"moved": row["args"]["count"], "machine": source["built"]}
+        submit = self.attempt["mutations"][-1]
+        submit["result"] = PartAssemblyLaunchTest.launched(None)
+        self.assertEqual(self.reconcile(check_only=True)["freighterReturnSeconds"], 360.0)
+        submit["result"] = PartAssemblyLaunchTest.launched(None, refundedItems=4)
+        self.assert_refused("does not show a launched payment")
+        submit["result"] = PartAssemblyLaunchTest.launched(None)
+        self.attempt["mutations"][1]["result"]["moved"] = 1
+        self.assert_refused("did not move what it requested")
+
+    def test_failed_receipt_save_can_be_retried(self):
+        run = campaign.FactoryRun.__new__(campaign.FactoryRun)
+        run.log, run.world_id, run.unattended, run.player_pose = PART_ASSEMBLY_LOG, 3, False, None
+        run.attempt, run.attempt_file = {}, None
+        run.viewport = Mock(return_value="screenshots/part_assembly.jpg")
+        run.record = Mock()
+        saves = [campaign.McpError("save failed"), {"ok": True, "sessionName": campaign.SESSION}]
+
+        def call(tool, *args, **kwargs):
+            if tool == "get_game_info":
+                return {"sessionName": campaign.SESSION, "hasPawn": True, "worldId": 3}
+            if tool == "save_game":
+                reply = saves.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+            return {"list_schematics": {"schematics": [self.milestone]}, "get_progression": {"hub": self.hub}}[tool]
+        run.client = Mock()
+        run.client.call.side_effect = call
+        with patch.object(campaign, "inv_counts", return_value={}):
+            with self.assertRaisesRegex(campaign.McpError, "save failed"):
+                campaign.reconcile_attempt(run, self.attempt, self.attempt_file)
+            held = campaign.read_json(self.attempt_file)
+            self.assertEqual(held["mutations"][-1]["tool"], "save_game")
+            outcome = campaign.reconcile_attempt(run, held, self.attempt_file)
+        self.assertEqual(outcome["save"], "factory_first_part_assembly")
+        run.record.assert_called_once()
+        self.assertFalse(self.attempt_file.exists())
+        self.assertFalse(any(call.args[0] in {"submit_milestone", "select_milestone", "transfer_machine_item"}
+                             for call in run.client.call.call_args_list))
+
+    def test_duplicate_sources_are_summed(self):
+        mutations = self.attempt["mutations"]
+        mutations[5]["args"]["count"] = 100
+        mutations.insert(6, campaign.json.loads(campaign.json.dumps(mutations[5])))
+        self.inventory = {}
+        self.assertEqual(self.reconcile(check_only=True)["withdrawals"]["storage"]["Iron Plate"], 200)
+
+    def test_malformed_hold_is_a_clean_refusal(self):
+        del self.attempt["recoverySave"]
+        self.assert_refused("incomplete")
+
+    def test_check_only_requires_reconcile(self):
+        with (patch.object(campaign.sys, "argv", ["factory_first.py", "--journal-dir", "x", "--status", "--check-only"]),
+              patch("sys.stderr"), self.assertRaises(SystemExit)):
+            campaign.main()
 
     def test_unpurchased_milestone_points_to_the_recovery_save(self):
         self.milestone["purchased"] = False
@@ -443,6 +509,7 @@ class PartAssemblyReconcileTest(unittest.TestCase):
             "foreign source": lambda m: m[1]["args"].update(x=99.0),
             "deposit": lambda m: m[2]["args"].update(to_machine=True),
             "after submit": lambda m: m.append({"tool": "build", "args": {}}),
+            "wrong select": lambda m: m[-2]["args"].update(schematic="Schematic_2-2_C"),
         }
         original = campaign.json.loads(campaign.json.dumps(self.attempt))
         for label, change in cases.items():
