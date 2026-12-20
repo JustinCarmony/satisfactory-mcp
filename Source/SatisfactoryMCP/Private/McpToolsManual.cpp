@@ -68,7 +68,7 @@ namespace
 		const FVector From = Eyes(Player);
 		TArray<UPrimitiveComponent*> Components;
 		Actor->GetComponents(Components);
-		for (const UPrimitiveComponent* Component : Components)
+		for (UPrimitiveComponent* Component : Components)
 		{
 			FVector Surface;
 			if (Component->GetClosestPointOnCollision(From, Surface) > 0.0f && CanReach(Player, Actor, Surface))
