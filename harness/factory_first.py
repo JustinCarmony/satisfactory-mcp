@@ -28,6 +28,7 @@ KIT = {
 }
 FUEL = "Biomass"
 FUEL_PER_CONTAINER = 2500
+ROD_STOCKPILE_FUEL = 80
 HUB = (-776.0, 2202.0)
 CACHE_SITES = ((-800.0, 2179.0), (-790.0, 2179.0))
 MUTATIONS = {
@@ -352,12 +353,17 @@ class FactoryRun:
     def stockpile_viaduct_rods(self):
         screw = self.log["iron_viaduct"]["constructor"]
         rods = self.log["iron_viaduct_rods"]
-        screws, paused = rod_stockpile_preflight(self)
+        screws, paused, needs_power = rod_stockpile_preflight(self)
         before = storage_count(self, rods["buffer"], "Iron Rod")
         if not paused:
             result = self.mutate("configure_machine", {**screw["at"], "radius_m": 1, "standby": True})
             if result.get("standby") is not True:
                 raise McpError(f"The Screw Constructor did not enter standby: {result}")
+        if needs_power:
+            stock_burner(self, rods["burner"], ROD_STOCKPILE_FUEL)
+            fuse = self.mutate("reset_power_fuse", {**pole_anchor(rods["pole"]), "radius_m": 5})
+            if fuse["isTripped"]:
+                raise McpError(f"The east Viaduct circuit is still tripped: {fuse}")
         after = wait_for_storage(self, rods["buffer"], "Iron Rod", before + 2, 60)
         if not machine_status_at(self.client, screw["at"], screw["built"])["isPaused"]:
             raise McpError("The Screw Constructor did not stay in standby")
@@ -365,6 +371,7 @@ class FactoryRun:
             "summary": f"Reserved {screws} native Screws and retained {after - before} fresh Iron Rods",
             "screwsReserved": screws, "rodBufferBefore": before, "rodBufferAfter": after,
             "screwStandbySet": not paused,
+            "biomassTransferred": ROD_STOCKPILE_FUEL if needs_power else 0,
             "screenshot": self.viewport("viaduct_rod_stockpile"),
             "save": self.save("factory_first_viaduct_rod_stockpile"),
         }
@@ -1035,9 +1042,17 @@ def rod_stockpile_preflight(run):
     for status, recipe in ((rod_status, "Recipe_IronRod_C"), (screw_status, "Recipe_Screw_C")):
         if status["recipe"] != recipe or not all(port["connected"] for port in status["connections"]):
             raise McpError(f"The east span no longer has the recorded recipe and connections: {status}")
-    if not rod_status["hasPower"] or rod_status["isPaused"]:
-        raise McpError("The Rod Constructor must be powered and running to stockpile Rods")
-    return screws, screw_status["isPaused"]
+    if rod_status["isPaused"]:
+        raise McpError("The Rod Constructor must be out of standby to stockpile Rods")
+    needs_power = not rod_status["hasPower"]
+    if needs_power:
+        burner = run.log["iron_viaduct_rods"]["burner"]
+        machine_status_at(run.client, burner["at"], burner["built"])
+        cache = run.log["starter_supply"]["fuelContainers"][0]
+        available = storage_count(run, cache, FUEL)
+        if available < ROD_STOCKPILE_FUEL:
+            raise McpError(f"The starter cache has {available} of {ROD_STOCKPILE_FUEL} Biomass for the east burner")
+    return screws, screw_status["isPaused"], needs_power
 
 
 def run_step(run, node, attempt_file=None):

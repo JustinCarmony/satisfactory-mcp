@@ -60,6 +60,26 @@ class ContinuousCampaignTest(unittest.TestCase):
         run.save.assert_not_called()
         run.mutate.assert_not_called()
 
+    def test_unpowered_rod_stockpile_checks_reserve_before_attempt(self):
+        rods = {"constructor": {"at": {"x": 1}, "built": "Constructor"},
+                "burner": {"at": {"x": 2}, "built": "Burner"}}
+        screw = {"at": {"x": 3}, "built": "Constructor"}
+        run = Mock(log={"iron_viaduct_rods": rods,
+                        "iron_viaduct": {"constructor": screw, "buffer": {}},
+                        "starter_supply": {"fuelContainers": [{}]}})
+        run.client.call.return_value = {"positionMeters": campaign.point(0, 0, 0)}
+        status = {"connections": [{"connected": True}], "hasPower": False, "isPaused": False}
+        readbacks = [{**status, "recipe": "Recipe_IronRod_C"},
+                     {**status, "recipe": "Recipe_Screw_C"}, {}]
+        with (patch.object(campaign, "storage_count", side_effect=[516, 79]),
+              patch.object(campaign, "machine_status_at", side_effect=readbacks)):
+            with self.assertRaisesRegex(campaign.McpError, "79 of 80 Biomass"):
+                campaign.rod_stockpile_preflight(run)
+        with (patch.object(campaign, "storage_count", side_effect=[516, 80]),
+              patch.object(campaign, "machine_status_at", side_effect=readbacks)):
+            self.assertEqual(campaign.rod_stockpile_preflight(run), (516, False, True))
+        run.mutate.assert_not_called()
+
     def test_stop_on_pause_or_missing_opening_receipts(self):
         self.assertIsNone(campaign.campaign_status(self.nodes, self.receipts, {}, True)["next"])
         self.receipts.pop("starter_supply")
