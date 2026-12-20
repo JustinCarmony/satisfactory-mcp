@@ -15,6 +15,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/WorldSettings.h"
 
 #include "FGCharacterPlayer.h"
 #include "FGHealthComponent.h"
@@ -22,6 +23,11 @@
 #include "Buildables/FGBuildableStorage.h"
 #include "Buildables/FGBuildableGeneratorFuel.h"
 #include "FGInventoryComponent.h"
+#include "FGRecipeManager.h"
+#include "FGItemPickup_Spawnable.h"
+#include "FGStartingPod.h"
+#include "FGCentralStorageSubsystem.h"
+#include "UObject/StructOnScope.h"
 #include "FGRecipe.h"
 #include "ItemAmount.h"
 #include "Resources/FGItemDescriptor.h"
@@ -731,6 +737,7 @@ namespace
 				return Arr;
 			};
 			TArray<TSharedPtr<FJsonValue>> Items;
+			AFGRecipeManager* RecipeManager = AFGRecipeManager::Get(World);
 			int32 Matches = 0;
 			UClass* RecipeBase = UFGRecipe::StaticClass();
 			for (TObjectIterator<UClass> It; It; ++It)
@@ -797,6 +804,28 @@ namespace
 							}
 						}
 					}
+				}
+				if (Mode >= 1 && !J->HasField(TEXT("buildable")))
+				{
+					J->SetNumberField(TEXT("craftDurationSeconds"), UFGRecipe::GetManufacturingDuration(RClass));
+					J->SetBoolField(TEXT("unlocked"), RecipeManager && RecipeManager->IsRecipeAvailable(RClass));
+					J->SetBoolField(TEXT("alternate"), RClass->GetName().StartsWith(TEXT("Recipe_Alternate_")));
+					TArray<TSharedPtr<FJsonValue>> Producers;
+					for (const TSubclassOf<UObject>& Producer : UFGRecipe::GetProducedIn(RClass))
+					{
+						if (!Producer) continue;
+						const auto Info = MakeShared<FJsonObject>();
+						Info->SetStringField(TEXT("class"), Producer->GetName());
+						UObject* Default = Producer->GetDefaultObject();
+						const FText Display = McpInternal::ReflectTextField(Default, TEXT("mDisplayName"));
+						if (!Display.IsEmpty()) Info->SetStringField(TEXT("name"), Display.ToString());
+						if (Producer->IsChildOf(AFGBuildableFactory::StaticClass()))
+						{
+							Info->SetNumberField(TEXT("basePowerMW"), McpInternal::ReflectFloatField(Default, TEXT("mPowerConsumption")));
+						}
+						Producers.Add(MakeShared<FJsonValueObject>(Info));
+					}
+					J->SetArrayField(TEXT("producers"), Producers);
 				}
 				if (Mode >= 2)
 				{
@@ -1099,7 +1128,8 @@ namespace
 				if (!UFGBuildDescriptor::GetHologramClass(TSubclassOf<UFGBuildDescriptor>(PCls))) continue;
 				const FString Disp = LowerUnicode(UFGItemDescriptor::GetItemName(PCls).ToString());
 				const FString CName = LowerUnicode(PCls->GetName());
-				if (Disp == Q || CName == Q)
+				if (Disp == Q || CName == Q || LowerUnicode(RClass->GetName()) == Q
+					|| (Q == TEXT("build_hub_c") && RClass->GetFName() == TEXT("Recipe_TradingPost_C")))
 				{
 					OutRecipe = RClass;
 					OutProduct = UFGItemDescriptor::GetItemName(PCls).ToString();
@@ -1140,13 +1170,21 @@ namespace
 
 	// Validate + construct + reconcile build cost against the player inventory.
 	// Destroys the hologram on every path. Returns a JSON result string.
-	FString FinishHoloBuild(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun = false, bool bAllowSnappedNodePlacement = false)
+	FString CompleteHologram(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun,
+		const McpInternal::FWallet& Wallet, bool bAllowSnappedNodePlacement = false, TArray<FItemAmount>* PreviewCost = nullptr)
 	{
 		if (!H) return FString::Printf(TEXT("{\"error\":\"%s: hologram spawn failed\"}"), *Label);
 
-		APlayerController* PC = World->GetFirstPlayerController();
-		AFGCharacterPlayer* Char = PC ? Cast<AFGCharacterPlayer>(PC->GetPawn()) : nullptr;
-		UFGInventoryComponent* Inv = Char ? Char->GetInventory() : nullptr;
+		UFGInventoryComponent* Inv = Wallet.Inventory;
+		if (Wallet.Depot)
+		{
+			Inv = NewObject<UFGInventoryComponent>(World->GetWorldSettings());
+			Inv->Resize(16);
+			for (const FItemAmount& Line : McpInternal::MergeAmounts(H->GetCost(true)))
+			{
+				Inv->AddStack(FInventoryStack(FMath::Min(Line.Amount, Wallet.Count(Line.ItemClass)), Line.ItemClass), true);
+			}
+		}
 
 		// The game keeps FGCDInitializing on the disqualifier list until the hologram
 		// has ticked a few times after spawn. We run synchronously on the game thread,
@@ -1182,6 +1220,10 @@ namespace
 				|| UFGConstructDisqualifier::GetIsSoftDisqualifier(D)
 				|| (bAllowSnappedNodePlacement && D->GetFName() == FName(TEXT("FGCDInvalidPlacement"))));
 		};
+		const TArray<FItemAmount> Cost = McpInternal::MergeAmounts(H->GetCost(true));
+		const bool bCanPay = Wallet.CanPay(Cost);
+		if (PreviewCost) *PreviewCost = Cost;
+
 		if (bDryRun)
 		{
 			const FString Dq = HoloDisqualifierText(H);
@@ -1204,7 +1246,7 @@ namespace
 			const FVector HL = H->GetActorLocation();
 			H->Destroy();
 			return FString::Printf(TEXT("{\"dryRun\":true,\"valid\":%s,\"reasons\":\"%s\",\"at\":{\"x\":%.2f,\"y\":%.2f,\"z\":%.2f}}"),
-				bValid ? TEXT("true") : TEXT("false"), *Dq, HL.X / 100.0, HL.Y / 100.0, HL.Z / 100.0);
+				bValid && bCanPay ? TEXT("true") : TEXT("false"), *McpInternal::McpJsonEscape(Dq), HL.X / 100.0, HL.Y / 100.0, HL.Z / 100.0);
 		}
 		if (!H->CanConstruct())
 		{
@@ -1237,17 +1279,10 @@ namespace
 			}
 		}
 
-		// Snapshot cost items before Construct so we can tell whether the game
-		// itself deducted them; deduct only any shortfall ourselves afterwards.
-		const TArray<FItemAmount> Cost = H->GetCost(true);
-		TMap<UClass*, int32> BeforeByClass;
-		if (Inv)
+		if (!bCanPay || !Wallet.Debit(Cost))
 		{
-			for (const FItemAmount& C : Cost)
-			{
-				UClass* IC = C.ItemClass;
-				if (IC && !BeforeByClass.Contains(IC)) BeforeByClass.Add(IC, Inv->GetNumItems(C.ItemClass));
-			}
+			H->Destroy();
+			return TEXT("{\"error\":\"selected wallet cannot cover full hologram cost\"}");
 		}
 
 		TArray<AActor*> Children;
@@ -1272,80 +1307,40 @@ namespace
 			Children.Append(Kids);
 			return B;
 		};
-		auto SeenInWorld = [&](void) -> bool
+		const auto CountNear = [&]() -> int32
 		{
+			int32 Count = 0;
 			for (TActorIterator<AFGBuildable> It(BuildWorld); It; ++It)
 			{
-				if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-				const AFGBuildable* B = *It;
- if (!B || !IsValid(B) || B->IsValidLowLevelFast(true) == false) continue;
-				if (IsValid(B) && FVector::DistSquared2D(B->GetActorLocation(), HoloPos) < 900.f)
-					return true;
+				if (IsValid(*It) && FVector::DistSquared(It->GetActorLocation(), HoloPos) < 10000.0)
+					++Count;
 			}
-			// Lightweight classes (foundations, walls...) are stored as instances
-			// in the subsystem - no actor is left behind on purpose. Check there too.
 			if (AFGLightweightBuildableSubsystem* LW = AFGLightweightBuildableSubsystem::Get(BuildWorld))
 			{
-				for (const auto& Kv : LW->GetAllLightweightBuildableInstances())
+				for (const auto& Group : LW->GetAllLightweightBuildableInstances())
 				{
-					for (const FRuntimeBuildableInstanceData& D : Kv.Value)
+					for (const FRuntimeBuildableInstanceData& Instance : Group.Value)
 					{
-						if (!D.BuiltWithRecipe) continue;
-						if (FVector::DistSquared2D(D.Transform.GetTranslation(), HoloPos) < 900.f)
-							return true;
+						if (Instance.BuiltWithRecipe && FVector::DistSquared(Instance.Transform.GetTranslation(), HoloPos) < 10000.0)
+							++Count;
 					}
 				}
 			}
-			return false;
+			return Count;
 		};
+		const int32 Before = CountNear();
 		Built = DoConstructOnce();
-		bool bSeen = SeenInWorld();
-		if (!bSeen)
-		{
-			// ghost retry: construct once more with a fresh net id
-			Built = DoConstructOnce();
-			bSeen = SeenInWorld();
-		}
-		const bool bVerified = bSeen || (Built && IsValid(Built));
+		const bool bVerified = IsValid(Built) || CountNear() > Before
+			|| Children.ContainsByPredicate([](AActor* Child) { return IsValid(Child); });
 		H->Destroy();
 
 		if (!bVerified)
 		{
-			FString Dbg = TEXT("null");
-			int32 TotalBuildables = 0;
-			for (TActorIterator<AFGBuildable> It(BuildWorld); It; ++It)
-			{
-				if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-				++TotalBuildables;
-			}
-			if (Built && IsValid(Built))
-			{
-				const FVector BL = Built->GetActorLocation();
-				Dbg = FString::Printf(TEXT("loc=%.1f,%.1f,%.1f root=%d begun=%d"),
-					BL.X / 100.0, BL.Y / 100.0, BL.Z / 100.0,
-					Built->GetRootComponent() ? 1 : 0, Built->HasActorBegunPlay() ? 1 : 0);
-			}
-			return FString::Printf(TEXT("{\"error\":\"%s: construct produced no registered actor (ghost)\",\"gotClass\":\"%s\",\"builtInfo\":\"%s\",\"worldBuildables\":%d}"),
-				*Label, Built ? *Built->GetClass()->GetName() : TEXT("null"), *Dbg, TotalBuildables);
+			for (const FItemAmount& Line : Cost) Wallet.Credit(FInventoryStack(Line.Amount, Line.ItemClass));
+			return FString::Printf(TEXT("{\"error\":\"%s: construct produced no registered actor\"}"), *Label);
 		}
-
 		int32 Deducted = 0;
-		if (Inv)
-		{
-			for (const FItemAmount& C : Cost)
-			{
-				UClass* IC = C.ItemClass;
-				if (!IC) continue;
-				const int32 Before = BeforeByClass.Contains(IC) ? BeforeByClass[IC] : Inv->GetNumItems(C.ItemClass);
-				const int32 Now = Inv->GetNumItems(C.ItemClass);
-				const int32 Removed = Before - Now;
-				if (Removed < C.Amount)
-				{
-					Inv->Remove(C.ItemClass, C.Amount - Removed);
-					Deducted += C.Amount - Removed;
-				}
-			}
-		}
+		for (const FItemAmount& Line : Cost) Deducted += Line.Amount;
 
 		const bool bHasBuilt = Built && IsValid(Built);
 		const FVector Loc = bHasBuilt ? Built->GetActorLocation() : HoloPos;
@@ -1355,7 +1350,7 @@ namespace
 			bHasBuilt ? Built->GetActorRotation().Yaw : 0.f, Children.Num(), Deducted);
 	}
 
-	FMcpToolResult ToolBuild(const TSharedPtr<FJsonObject>& Args)
+	FMcpToolResult ToolBuild(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* PreviewCost = nullptr)
 	{
 		FString Query;
 		if (!Args->TryGetStringField(TEXT("query"), Query) || Query.IsEmpty())
@@ -1385,13 +1380,15 @@ namespace
 			Y = (FMath::FloorToDouble(Y * 100.0 / G) * G + G * 0.5) / 100.0;
 		}
 
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 		UWorld* World = GetGameWorld();
 		if (!World)
 		{
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Result]()
+		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Wallet, PreviewCost, &Result]()
 		{
 			TSubclassOf<UFGRecipe> Recipe = nullptr;
 			FString ProductName;
@@ -1401,6 +1398,18 @@ namespace
 				FString List;
 				for (const FString& N : Near) { List += N + TEXT("; "); }
 				Result = FString::Printf(TEXT("{\"error\":\"no buildable recipe matched\",\"nearMatches\":[\"%s\"]}"), *List);
+				return;
+			}
+
+			AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
+			if (!Recipes || !Recipes->IsRecipeAvailable(Recipe))
+			{
+				Result = TEXT("{\"error\":\"build recipe is locked\"}");
+				return;
+			}
+			if (!Wallet.Resolve(World))
+			{
+				Result = TEXT("{\"error\":\"selected payment source unavailable\"}");
 				return;
 			}
 
@@ -1434,7 +1443,7 @@ namespace
 				H->UpdateHologramPlacement(WaterHit);
 				const float Delta = FMath::UnwindDegrees(Yaw - H->GetActorRotation().Yaw);
 				if (!FMath::IsNearlyZero(Delta)) H->ScrollRotate(FMath::RoundToInt(Delta), 1);
-				Result = FinishHoloBuild(H, World, TEXT("build water extractor"), bDry);
+				Result = CompleteHologram(H, World, TEXT("build water extractor"), bDry, Wallet, false, PreviewCost);
 				return;
 			}
 
@@ -1494,7 +1503,7 @@ namespace
 					H->UpdateHologramPlacement(NodeHit);
 					const FVector HL = H->GetActorLocation();
 				const bool bUseSyntheticSnap = bAllowSyntheticNodePlacement && bSnap && !bRealNodeHit;
-				Result = FinishHoloBuild(H, World, TEXT("build"), bDry, bUseSyntheticSnap);
+				Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, bUseSyntheticSnap, PreviewCost);
 				if (Result.StartsWith(TEXT("{\"built\"")) || Result.StartsWith(TEXT("{\"dryRun\"")))
 					{
 					Result = Result.Left(Result.Len() - 1) + FString::Printf(
@@ -1518,7 +1527,7 @@ namespace
 			FHitResult PlaceHit;
 			const FVector TraceStart = Target + FVector(0, 0, 3000.0);
 			const FVector TraceEnd = Target - FVector(0, 0, 5000.0);
-			FCollisionQueryParams Params(FName(TEXT("McpBuildTrace")));
+			FCollisionQueryParams Params(FName(TEXT("McpBuildTrace")), false, Char);
 			bool bRealHit = false;
 			for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
 			{
@@ -1596,7 +1605,7 @@ namespace
 				}
 			}
 
-			Result = FinishHoloBuild(H, World, TEXT("build"), bDry);
+			Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost);
 			if (Result.StartsWith(TEXT("{\"built\"")))
 			{
 				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\"}"), *ProductName);
@@ -1654,32 +1663,31 @@ namespace
 		bool bForce = false;
 		Args->TryGetBoolField(TEXT("force"), bForce);
 
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args, TEXT("refund_to")))
+			return {true, TEXT("{\"error\":\"invalid refund_to or storage coordinates\"}")};
 		UWorld* World = GetGameWorld();
 		if (!World)
 		{
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, X, Y, Z, Radius, &NameFilter, bApply, bForce, &Result]()
+		RunOnGameThread([&World, X, Y, Z, Radius, &NameFilter, bApply, bForce, &Wallet, &Result]()
 		{
 			const FVector Center(X * 100.0, Y * 100.0, Z * 100.0);
 			const FString F = LowerUnicode(NameFilter);
-			AFGBuildable* Target = nullptr;
-			float BestDist = TNumericLimits<float>::Max();
-			for (TActorIterator<AFGBuildable> It(World); It; ++It)
+			AActor* Target = nullptr;
+			double BestDist = FMath::Square(Radius * 100.0);
+			const auto Consider = [&](AActor* Actor)
 			{
-				if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-				AFGBuildable* B = *It;
-				if (!B || !IsValid(B) || B->IsValidLowLevelFast(true) == false) continue;
-				if (!F.IsEmpty() && !LowerUnicode(B->GetClass()->GetName()).Contains(F)) continue;
-				const float D = FVector::DistSquared(B->GetActorLocation(), Center);
-				if (D > static_cast<float>(Radius * Radius) * 10000.0f) continue;
-				if (D < BestDist)
-				{
-					BestDist = D;
-					Target = B;
-				}
-			}
+				if (!IsValid(Actor) || (!F.IsEmpty() && !LowerUnicode(Actor->GetClass()->GetName()).Contains(F))) return;
+				const double Distance = FVector::DistSquared(Actor->GetActorLocation(), Center);
+				if (Distance > BestDist) return;
+				Target = Actor;
+				BestDist = Distance;
+			};
+			for (TActorIterator<AFGBuildable> It(World); It; ++It) Consider(*It);
+			for (TActorIterator<AFGStartingPod> It(World); It; ++It) Consider(*It);
 			if (!Target)
 			{
 				Result = TEXT("{\"error\":\"no buildable in radius\"}");
@@ -1691,26 +1699,110 @@ namespace
 				Result = FString::Printf(TEXT("{\"target\":\"%s\",\"distance_m\":%.1f,\"apply\":false}"), *Cls, FMath::Sqrt(BestDist) / 100.0);
 				return;
 			}
-			// Interface C++ thunks (CanDismantle/Dismantle) crash due to header/game layout drift;
-			// dispatch the BlueprintCallable events via reflection instead (resolved by the game itself).
-			UFunction* DismantleFn = Target->FindFunction(FName(TEXT("Dismantle")));
-			if (!DismantleFn)
+			AFGCharacterPlayer* Character = McpInternal::LocalCharacter(World);
+			if (AFGStartingPod* Pod = Cast<AFGStartingPod>(Target))
 			{
-				Result = FString::Printf(TEXT("{\"error\":\"dismantle function not found\",\"class\":\"%s\"}"), *Cls);
+				if (!Character || Pod->IsIntroSequencePlaying()
+					|| FVector::DistSquared(Character->GetActorLocation(), Pod->GetActorLocation()) > FMath::Square(1000.0))
+				{
+					Result = TEXT("{\"error\":\"finish the intro and move within reach of the starting pod\"}");
+					return;
+				}
+			}
+
+			UFunction* CanFn = Target->FindFunction(TEXT("CanDismantle"));
+			UFunction* RefundFn = Target->FindFunction(TEXT("GetDismantleRefund"));
+			UFunction* DismantleFn = Target->FindFunction(TEXT("Dismantle"));
+			bool bCanDismantle = false;
+			if (CanFn) Target->ProcessEvent(CanFn, &bCanDismantle);
+			if (!bCanDismantle || !RefundFn || !DismantleFn || !Wallet.Resolve(World))
+			{
+				Result = TEXT("{\"error\":\"target cannot be dismantled or refund destination unavailable\"}");
 				return;
 			}
-			// Post-kill verification; optional force=true hard-destroys if the game's
-			// Dismantle event leaves the actor alive (skips refunds).
-			Target->ProcessEvent(DismantleFn, nullptr);
-			bool bDead = !IsValid(Target) || Target->IsValidLowLevelFast(true) == false;
-			if (!bDead && bForce)
+
+			if (Wallet.Inventory && Wallet.Inventory->GetOwner() == Target)
 			{
-				Target->K2_DestroyActor();
-				bDead = !IsValid(Target) || Target->IsValidLowLevelFast(true) == false;
+				Result = TEXT("{\"error\":\"choose a refund destination other than the target being dismantled\"}");
+				return;
 			}
-			Result = FString::Printf(TEXT("{\"dismantled\":\"%s\",\"gone\":%s}"), *Cls, bDead ? TEXT("true") : TEXT("false"));
+
+			FStructOnScope RefundParams(RefundFn);
+			const FArrayProperty* RefundProperty = FindFProperty<FArrayProperty>(RefundFn, TEXT("out_refund"));
+			if (!RefundProperty)
+			{
+				Result = TEXT("{\"error\":\"native refund unavailable\"}");
+				return;
+			}
+			// Free wires were spawned without a build recipe. Suppress any default
+			// wire construction refund so a free line cannot mint Cable.
+			if (Target->IsA<AFGBuildableWire>() && !McpInternal::ReflectObjectField(Target, TEXT("mBuiltWithRecipe")))
+			{
+				if (const FBoolProperty* NoCost = FindFProperty<FBoolProperty>(RefundFn, TEXT("noBuildCostEnabled")))
+					NoCost->SetPropertyValue_InContainer(RefundParams.GetStructMemory(), true);
+			}
+			Target->ProcessEvent(RefundFn, RefundParams.GetStructMemory());
+			const auto& Stacks = *RefundProperty->ContainerPtrToValuePtr<TArray<FInventoryStack>>(RefundParams.GetStructMemory());
+			if (Wallet.Inventory && !Wallet.Inventory->HasEnoughSpaceForStacks(Stacks))
+			{
+				Result = TEXT("{\"error\":\"refund inventory cannot hold all items\"}");
+				return;
+			}
+			if (Wallet.Depot)
+			{
+				TArray<FItemAmount> Amounts;
+				for (const FInventoryStack& Stack : Stacks) Amounts.Emplace(Stack.Item.GetItemClass(), Stack.NumItems);
+				for (const FItemAmount& Line : McpInternal::MergeAmounts(Amounts))
+				{
+					if (Line.Amount + Wallet.Count(Line.ItemClass) <= Wallet.Depot->GetCentralStorageItemLimit(Line.ItemClass)) continue;
+					Result = TEXT("{\"error\":\"Depot cannot hold all refund items\"}");
+					return;
+				}
+			}
+
+			const FVector TargetLocation = Target->GetActorLocation();
+			Target->ProcessEvent(DismantleFn, nullptr);
+			bool bDead = !IsValid(Target) || Target->IsPendingKillPending();
+			if (!bDead && Target->IsA<AFGBuildable>())
+			{
+				// Native factory dismantling can wait for its visual effect before
+				// destroying the actor. Finish the already validated removal
+				// here so its refund and the actor removal share one transaction.
+				bDead = Target->Destroy();
+			}
+			if (!bDead && bForce) bDead = Target->Destroy();
+			TArray<FInventoryStack> Overflow;
+			TArray<FInventoryStack> Refunded;
+			if (bDead)
+			{
+				for (const FInventoryStack& Stack : Stacks)
+				{
+					FInventoryStack Remainder = Stack;
+					const int32 Count = Wallet.Credit(Stack);
+					if (Count > 0)
+					{
+						FInventoryStack Added = Stack;
+						Added.NumItems = Count;
+						Refunded.Add(Added);
+					}
+					Remainder.NumItems -= Count;
+					if (Remainder.NumItems > 0) Overflow.Add(Remainder);
+				}
+				if (!Overflow.IsEmpty())
+				{
+					AFGCrate* Crate = nullptr;
+					AFGItemPickup_Spawnable::SpawnInventoryCrate(World, Overflow, TargetLocation, {}, Crate);
+				}
+			}
+			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+			Reply->SetStringField(TEXT("dismantled"), Cls);
+			Reply->SetBoolField(TEXT("gone"), bDead);
+			Reply->SetArrayField(TEXT("refunded"), StacksToJson(Refunded));
+			Reply->SetArrayField(TEXT("overflow"), StacksToJson(Overflow));
+			Result = FinishJson(Reply);
+
 		});
-		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
+		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{Result.StartsWith(TEXT("{\"error\"")), Result};
 	}
 
 	FMcpToolResult ToolBuildMany(const TSharedPtr<FJsonObject>& Args)
@@ -1720,20 +1812,62 @@ namespace
 		{
 			return {true, TEXT("{\"error\":\"items[] required\"}")};
 		}
-		FString Results;
-		int32 Built = 0, Failed = 0, N = 0;
-		for (const TSharedPtr<FJsonValue>& V : *Items)
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid batch payment source\"}")};
+		FMcpToolResult Result{true, TEXT("{\"error\":\"selected payment source unavailable\"}")};
+		RunOnGameThread([&]()
 		{
-			const TSharedPtr<FJsonObject>* IO = nullptr;
-			if (!V->TryGetObject(IO) || !IO || !(*IO).IsValid()) continue;
-			FMcpToolResult R = ToolBuild(*IO);
-			++N;
-			if (R.Text.Contains(TEXT("\"built\"")) || R.Text.Contains(TEXT("\"valid\":true"))) ++Built; else ++Failed;
-			if (!Results.IsEmpty()) Results += TEXT(",");
-			Results += R.Text;
-		}
-		return {false, FString::Printf(TEXT("{\"requested\":%d,\"processed\":%d,\"built\":%d,\"failed\":%d,\"results\":[%s]}"),
-			Items->Num(), N, Built, Failed, *Results)};
+			UWorld* World = GetGameWorld();
+			if (!World || !Wallet.Resolve(World)) return;
+			TArray<TSharedPtr<FJsonObject>> Builds;
+			TArray<FItemAmount> Total;
+			for (const TSharedPtr<FJsonValue>& Value : *Items)
+			{
+				const TSharedPtr<FJsonObject>* Input = nullptr;
+				if (!Value->TryGetObject(Input) || !Input || !Input->IsValid())
+				{
+					Result = {true, TEXT("{\"error\":\"items must be build argument objects\"}")};
+					return;
+				}
+				TSharedPtr<FJsonObject> Build = MakeShared<FJsonObject>();
+				Build->Values = (*Input)->Values;
+				for (const TCHAR* Field : {TEXT("charge_from"), TEXT("storage_x"), TEXT("storage_y"), TEXT("storage_z"), TEXT("storage_radius_m")})
+				{
+					if (const auto* Setting = Args->Values.Find(Field)) Build->SetField(Field, *Setting);
+					else Build->RemoveField(Field);
+				}
+				Builds.Add(Build);
+				bool bDry = false;
+				Build->TryGetBoolField(TEXT("dry_run"), bDry);
+				Build->SetBoolField(TEXT("dry_run"), true);
+				TArray<FItemAmount> Cost;
+				const FMcpToolResult Check = ToolBuild(Build, &Cost);
+				Build->SetBoolField(TEXT("dry_run"), bDry);
+				if (!Check.Text.Contains(TEXT("\"dryRun\":true")))
+				{
+					Result = {true, Check.Text};
+					return;
+				}
+				if (!bDry) Total.Append(Cost);
+			}
+			if (!Wallet.CanPay(Total))
+			{
+				Result = {true, TEXT("{\"error\":\"selected wallet cannot cover full batch cost\"}")};
+				return;
+			}
+			FString Replies;
+			int32 Built = 0;
+			for (const TSharedPtr<FJsonObject>& Build : Builds)
+			{
+				const FMcpToolResult Reply = ToolBuild(Build);
+				if (Reply.Text.Contains(TEXT("\"built\"")) || Reply.Text.Contains(TEXT("\"valid\":true"))) ++Built;
+				if (!Replies.IsEmpty()) Replies += TEXT(",");
+				Replies += Reply.Text;
+			}
+			Result = {false, FString::Printf(TEXT("{\"requested\":%d,\"processed\":%d,\"built\":%d,\"failed\":%d,\"results\":[%s]}"),
+				Builds.Num(), Builds.Num(), Built, Builds.Num() - Built, *Replies)};
+		});
+		return Result;
 	}
 
 	FMcpToolResult ToolBuildBelt(const TSharedPtr<FJsonObject>& Args)
@@ -1746,7 +1880,7 @@ namespace
 		}
 		double Radius = 6.0;
 		Args->TryGetNumberField(TEXT("radius_m"), Radius);
-		FString BeltQuery = TEXT("Conveyor Belt Mk1");
+		FString BeltQuery = TEXT("Conveyor Belt Mk.1");
 		Args->TryGetStringField(TEXT("query"), BeltQuery);
 		// mode: "straight" (orthogonal, only 90-degree corners) or "curve" (free spline),
 		// mirroring the in-game build-mode toggle. via: intermediate anchor points [m].
@@ -1777,8 +1911,10 @@ namespace
 		{
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 		FString Result;
-		RunOnGameThread([&World, FX, FY, FZ, TX, TY, TZ, Radius, &BeltQuery, &BeltMode, MaxSteps, bDry, DryRun, &ViaPts, &Result]()
+		RunOnGameThread([&World, FX, FY, FZ, TX, TY, TZ, Radius, &BeltQuery, &BeltMode, MaxSteps, bDry, DryRun, &ViaPts, &Wallet, &Result]()
 		{
 			const FVector A(FX * 100.0, FY * 100.0, FZ * 100.0);
 			const FVector B(TX * 100.0, TY * 100.0, TZ * 100.0);
@@ -1801,6 +1937,13 @@ namespace
 				FString List;
 				for (const FString& N : Near) { List += N + TEXT("; "); }
 				Result = FString::Printf(TEXT("{\"error\":\"no belt recipe matched\",\"nearMatches\":[\"%s\"]}"), *List);
+				return;
+			}
+
+			AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
+			if (!Recipes || !Recipes->IsRecipeAvailable(Recipe) || !Wallet.Resolve(World))
+			{
+				Result = TEXT("{\"error\":\"belt recipe locked or payment source unavailable\"}");
 				return;
 			}
 
@@ -1918,7 +2061,7 @@ namespace
 				}
 			}
 
-			Result = FinishHoloBuild(H, World, TEXT("build_belt"), bDry);
+			Result = CompleteHologram(H, World, TEXT("build_belt"), bDry, Wallet);
 			if (Result.StartsWith(TEXT("{\"built\"")))
 			{
 				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\",\"from\":%s,\"to\":%s%s}"), *ProductName, *AInfo, BInfo.IsEmpty() ? TEXT("null") : *BInfo, ModeNote.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(",\"mode\":\"%s\""), *ModeNote));
@@ -1957,24 +2100,6 @@ namespace
 		return Best;
 	}
 
-	AFGBuildableStorage* FindWirePaymentStorage(UWorld* World, const FVector& At, double RadiusCm)
-	{
-		AFGBuildableStorage* Best = nullptr;
-		double BestDistance = RadiusCm;
-		for (TActorIterator<AFGBuildableStorage> It(World); It; ++It)
-		{
-			AFGBuildableStorage* Storage = *It;
-			if (!IsValid(Storage)) continue;
-			const double Distance = FVector::Dist(Storage->GetActorLocation(), At);
-			if (Distance <= BestDistance && (!Best || Distance < BestDistance))
-			{
-				Best = Storage;
-				BestDistance = Distance;
-			}
-		}
-		return Best;
-	}
-
 	FMcpToolResult ToolWire(const TSharedPtr<FJsonObject>& Args)
 	{
 		double AX = 0, AY = 0, AZ = 0, BX = 0, BY = 0, BZ = 0, RA = 12.0, RB = 12.0;
@@ -1984,32 +2109,14 @@ namespace
 		Args->TryGetNumberField(TEXT("r1"), RA);
 		Args->TryGetNumberField(TEXT("r2"), RB);
 
-		FString ChargeFrom = TEXT("none");
-		if ((Args->HasField(TEXT("charge_from")) && !Args->TryGetStringField(TEXT("charge_from"), ChargeFrom))
-			|| (ChargeFrom != TEXT("none") && ChargeFrom != TEXT("player") && ChargeFrom != TEXT("storage")))
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args, TEXT("charge_from"), TEXT("none")))
 		{
-			return {true, TEXT("{\"error\":\"charge_from must be none, player or storage\"}")};
-		}
-		FVector StorageAt = FVector::ZeroVector;
-		double StorageRadius = 3.0;
-		const bool bHasStorageArgs = Args->HasField(TEXT("storage_x")) || Args->HasField(TEXT("storage_y"))
-			|| Args->HasField(TEXT("storage_z")) || Args->HasField(TEXT("storage_radius_m"));
-		if (ChargeFrom == TEXT("storage"))
-		{
-			if (!Args->TryGetNumberField(TEXT("storage_x"), StorageAt.X)
-				|| !Args->TryGetNumberField(TEXT("storage_y"), StorageAt.Y)
-				|| !Args->TryGetNumberField(TEXT("storage_z"), StorageAt.Z)
-				|| (Args->HasField(TEXT("storage_radius_m"))
-					&& !Args->TryGetNumberField(TEXT("storage_radius_m"), StorageRadius))
-				|| StorageAt.ContainsNaN() || !FMath::IsFinite(StorageRadius) || StorageRadius <= 0.0)
-			{
+			if (Wallet.Mode == TEXT("storage"))
 				return {true, TEXT("{\"error\":\"storage payment requires storage_x, storage_y, storage_z and a positive storage_radius_m if provided\"}")};
-			}
+			return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 		}
-		else if (bHasStorageArgs)
-		{
-			return {true, TEXT("{\"error\":\"storage coordinates require charge_from=storage\"}")};
-		}
+		const FString& ChargeFrom = Wallet.Mode;
 
 		FString Result = TEXT("{\"error\":\"no active game world\"}");
 		RunOnGameThread([&]()
@@ -2054,64 +2161,6 @@ namespace
 				return;
 			}
 
-			UFGInventoryComponent* PaymentInventory = nullptr;
-			AFGBuildableStorage* PaymentStorage = nullptr;
-			TArray<FItemAmount> Cost;
-			if (ChargeFrom != TEXT("none"))
-			{
-				if (ChargeFrom == TEXT("storage"))
-				{
-					PaymentStorage = FindWirePaymentStorage(World, StorageAt * 100.0, StorageRadius * 100.0);
-					PaymentInventory = StorageInventoryOf(PaymentStorage);
-				}
-				else
-				{
-					APlayerController* Controller = World->GetFirstPlayerController();
-					AFGCharacterPlayer* Player = Controller ? Cast<AFGCharacterPlayer>(Controller->GetPawn()) : nullptr;
-					PaymentInventory = Player ? Player->GetInventory() : nullptr;
-				}
-				if (!PaymentInventory)
-				{
-					Result = FString::Printf(TEXT("{\"error\":\"selected wire payment inventory unavailable\",\"chargeFrom\":\"%s\"}"), *ChargeFrom);
-					return;
-				}
-
-				const FName RecipeName(TEXT("Recipe_PowerLine_C"));
-				TArray<FString> NearRecipes;
-				UClass* RecipeClass = FindClassByPattern(UFGRecipe::StaticClass(), RecipeName.ToString(), NearRecipes);
-				const UFGRecipe* Recipe = RecipeClass && RecipeClass->GetFName() == RecipeName
-					? RecipeClass->GetDefaultObject<UFGRecipe>() : nullptr;
-				if (!Recipe || Recipe->GetIngredients().IsEmpty())
-				{
-					Result = TEXT("{\"error\":\"power line recipe cost unavailable\"}");
-					return;
-				}
-				for (const FItemAmount& Ingredient : Recipe->GetIngredients())
-				{
-					if (!Ingredient.ItemClass || Ingredient.Amount <= 0)
-					{
-						Result = TEXT("{\"error\":\"invalid power line recipe cost\"}");
-						return;
-					}
-					FItemAmount* Existing = Cost.FindByPredicate([&Ingredient](const FItemAmount& Item)
-					{
-						return Item.ItemClass == Ingredient.ItemClass;
-					});
-					if (Existing) Existing->Amount += Ingredient.Amount;
-					else Cost.Add(Ingredient);
-				}
-				for (const FItemAmount& Item : Cost)
-				{
-					const int32 Available = PaymentInventory->GetNumItems(Item.ItemClass);
-					if (Available < Item.Amount)
-					{
-						Result = FString::Printf(TEXT("{\"error\":\"insufficient items for power line\",\"chargeFrom\":\"%s\",\"item\":\"%s\",\"required\":%d,\"available\":%d}"),
-							*ChargeFrom, *McpInternal::McpJsonEscape(ItemName(Item.ItemClass)), Item.Amount, Available);
-						return;
-					}
-				}
-			}
-
 			// The native Connect path bypasses the build gun and its inventory charge.
 			TArray<FString> NearW;
 			UClass* WireCls = FindClassByPattern(AFGBuildableWire::StaticClass(), TEXT("PowerLine"), NearW);
@@ -2128,6 +2177,68 @@ namespace
 				return;
 			}
 
+			TArray<FItemAmount> Cost;
+			TSubclassOf<UFGRecipe> RecipeClass;
+			if (ChargeFrom != TEXT("none"))
+			{
+				FString Product;
+				TArray<FString> Near;
+				AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
+				if (!ResolveBuildRecipe(TEXT("Recipe_PowerLine_C"), RecipeClass, Product, Near)
+					|| !Recipes || !Recipes->IsRecipeAvailable(RecipeClass))
+				{
+					Result = TEXT("{\"error\":\"power line recipe unavailable\"}");
+					return;
+				}
+				const auto AType = static_cast<EPowerConnectionType>(McpInternal::ReflectByteField(CompA, TEXT("mPowerConnectionType")));
+				const auto BType = static_cast<EPowerConnectionType>(McpInternal::ReflectByteField(CompB, TEXT("mPowerConnectionType")));
+				if (CompA == CompB || CompA->GetOwner() == CompB->GetOwner()
+					|| CompA->GetNumFreeConnections() <= 0 || CompB->GetNumFreeConnections() <= 0
+					|| (AType != BType && AType != EPowerConnectionType::PCT_Any && BType != EPowerConnectionType::PCT_Any))
+				{
+					Result = TEXT("{\"error\":\"power sockets cannot accept this connection\"}");
+					return;
+				}
+				const bool bTowerA = AType == EPowerConnectionType::PCT_PowerTower;
+				const bool bTowerB = BType == EPowerConnectionType::PCT_PowerTower;
+				const double Length = FVector::Dist(CompA->GetComponentLocation(), CompB->GetComponentLocation());
+				UObject* WireDefaults = WireCls->GetDefaultObject();
+				const float MaxLength = McpInternal::ReflectFloatField(WireDefaults, bTowerA && bTowerB ? TEXT("mMaxPowerTowerLength") : TEXT("mMaxLength"));
+				if (MaxLength <= 0.0f || Length > MaxLength)
+				{
+					Result = TEXT("{\"error\":\"power line exceeds the native socket span limit\"}");
+					return;
+				}
+				Cost = McpInternal::MergeAmounts(UFGRecipe::GetIngredients(World, RecipeClass));
+				const float LengthPerCost = McpInternal::ReflectFloatField(WireDefaults, TEXT("mLengthPerCost"));
+				if (LengthPerCost > 0.0f)
+				{
+					const int32 Multiplier = FMath::Max(1, FMath::CeilToInt(Length / LengthPerCost));
+					for (FItemAmount& Line : Cost) Line.Amount *= Multiplier;
+				}
+				if (!Wallet.Resolve(World))
+				{
+					Result = TEXT("{\"error\":\"selected wire payment inventory unavailable\"}");
+					return;
+				}
+				if (Cost.IsEmpty() || !Wallet.CanPay(Cost))
+				{
+					Result = TEXT("{\"error\":\"insufficient items for the power line cost\"}");
+					return;
+				}
+			}
+
+
+			if (ChargeFrom != TEXT("none") && !Wallet.Debit(Cost))
+			{
+				Result = TEXT("{\"error\":\"wire payment failed\"}");
+				return;
+			}
+			const auto RestoreCost = [&]()
+			{
+				for (const FItemAmount& Line : Cost) Wallet.Credit(FInventoryStack(Line.Amount, Line.ItemClass));
+			};
+
 			const FVector P0 = CompA->GetComponentLocation();
 			const FVector P1 = CompB->GetComponentLocation();
 			FTransform WT;
@@ -2136,8 +2247,14 @@ namespace
 			AFGBuildableWire* Wire = World->SpawnActorDeferred<AFGBuildableWire>(WireCls, WT, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 			if (!Wire)
 			{
+				RestoreCost();
 				Result = TEXT("{\"error\":\"wire spawn failed\"}");
 				return;
+			}
+			if (RecipeClass)
+			{
+				if (FObjectPropertyBase* BuiltWith = FindFProperty<FObjectPropertyBase>(Wire->GetClass(), TEXT("mBuiltWithRecipe")))
+					BuiltWith->SetObjectPropertyValue_InContainer(Wire, RecipeClass.Get());
 			}
 			UGameplayStatics::FinishSpawningActor(Wire, WT);
 			const bool bConn = Wire->Connect(CompA, CompB);
@@ -2150,45 +2267,22 @@ namespace
 			{
 				// Clean up a dangling wire so we do not litter the world on failure.
 				Wire->Destroy();
+				RestoreCost();
 				Result = FString::Printf(TEXT("{\"error\":\"wire connect failed\",\"connect\":%s,\"sameCircuit\":%s,\"a\":%s,\"b\":%s}"),
 					bConn ? TEXT("true") : TEXT("false"), bSame ? TEXT("true") : TEXT("false"), *AInfo, *BInfo);
 				return;
 			}
-			TArray<FItemAmount> Paid;
-			for (const FItemAmount& Item : Cost)
-			{
-				const int32 Before = PaymentInventory->GetNumItems(Item.ItemClass);
-				PaymentInventory->Remove(Item.ItemClass, Item.Amount);
-				FItemAmount Deduction = Item;
-				Deduction.Amount = Before - PaymentInventory->GetNumItems(Item.ItemClass);
-				if (Deduction.Amount > 0) Paid.Add(Deduction);
-				if (Deduction.Amount != Item.Amount)
-				{
-					Wire->Destroy();
-					bool bRefunded = true;
-					for (const FItemAmount& Removed : Paid)
-					{
-						const int32 Restored = PaymentInventory->AddStack(FInventoryStack(Removed.Amount, Removed.ItemClass), true);
-						bRefunded &= (Restored == Removed.Amount);
-					}
-					Result = bRefunded
-						? TEXT("{\"error\":\"wire payment failed and the line was removed\"}")
-						: TEXT("{\"error\":\"wire payment failed and inventory could not be fully restored\"}");
-					return;
-				}
-			}
-
 			TSharedRef<FJsonObject> Payment = MakeShared<FJsonObject>();
 			Payment->SetStringField(TEXT("chargedFrom"), ChargeFrom);
-			Payment->SetArrayField(TEXT("charged"), McpInternal::AmountsToJson(Paid));
-			if (PaymentStorage)
+			Payment->SetArrayField(TEXT("charged"), McpInternal::AmountsToJson(Cost));
+			if (ChargeFrom == TEXT("storage") && Wallet.Inventory && Wallet.Inventory->GetOwner())
 			{
-				const FVector Location = PaymentStorage->GetActorLocation() / 100.0;
-				TSharedRef<FJsonObject> At = MakeShared<FJsonObject>();
-				At->SetNumberField(TEXT("x"), Location.X);
-				At->SetNumberField(TEXT("y"), Location.Y);
-				At->SetNumberField(TEXT("z"), Location.Z);
-				Payment->SetObjectField(TEXT("storageAt"), At);
+				const FVector Location = Wallet.Inventory->GetOwner()->GetActorLocation() / 100.0;
+				const auto Storage = MakeShared<FJsonObject>();
+				Storage->SetNumberField(TEXT("x"), Location.X);
+				Storage->SetNumberField(TEXT("y"), Location.Y);
+				Storage->SetNumberField(TEXT("z"), Location.Z);
+				Payment->SetObjectField(TEXT("storageAt"), Storage);
 			}
 			Result = FString::Printf(TEXT("{\"built\":\"Build_PowerLine\",\"at\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f},\"sameCircuit\":true,\"a\":%s,\"b\":%s,%s"),
 				WL.X / 100.0, WL.Y / 100.0, WL.Z / 100.0, *AInfo, *BInfo, *FinishJson(Payment).RightChop(1));
@@ -2370,6 +2464,7 @@ namespace
 				if (Machines.Num() >= Limit) continue;
 
 				TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+				J->SetNumberField(TEXT("basePowerMW"), McpInternal::ReflectFloatField(M->GetClass()->GetDefaultObject(), TEXT("mPowerConsumption")));
 				J->SetStringField(TEXT("class"), Cls);
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
 				J->SetNumberField(TEXT("y"), Loc.Y / 100.0);
@@ -3705,26 +3800,26 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"set_recipe","description":"Set a recipe available on the nearest manufacturer. recipe selects an exact class or display name, including alternates. product retains substring matching by product name. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z"],"anyOf":[{"required":["recipe"]},{"required":["product"]}]}},
 	{"name":"get_ground_z","description":"Terrain/building surface Z (meters) at x,y via down-ward trace. Args: x,y (meters).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},
 	{"name":"get_resource_nodes","description":"Resource nodes: resource name, purity (Impure/Normal/Pure), location in meters. Args: limit (default 60).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
-	{"name":"list_recipes","description":"Game crafting/build recipes (products + ingredients with display names; buildable recipes marked with hologram class). Args: item (substring filter on product names, e.g. 'conveyor'), limit (default 40).","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"limit":{"type":"integer"}}}},
+	{"name":"list_recipes","description":"Game crafting/build recipes (products + ingredients with display names; buildable recipes marked with hologram class). Args: item (substring filter on product names, e.g. 'conveyor'), limit (default 40). Non-buildable recipes report seconds per batch, producers and their base power, alternate status, and unlock state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"limit":{"type":"integer"}}}},
 	{"name":"teleport_player","description":"Teleport the player to x,y,z in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},
 	{"name":"lightweight_convert","description":"Convert lightweight instanced buildables (foundations!) into real actors within radius of a point.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}},
 	{"name":"lightweight_list","description":"List lightweight instanced buildables (foundations/walls) near x,y within radius_m: class, index, position.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y"]}},
-	{"name":"lightweight_remove","description":"Remove lightweight instanced buildables near x,y within radius_m (cleanup).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y"]}},
-	{"name":"spawn_buildable","description":"Spawn a buildable class directly (for special classes with no build recipe, e.g. Build_Hub_C). Args: query (exact class name preferred), x,y,z (meters), yaw (deg).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"}},"required":["query"]}},
-	{"name":"move_buildable","description":"Move the nearest buildable whose class contains 'name' (from near_x/y/z within radius_m) to x,y,z. Useful for relocating stasis-parked buildables. Args: name, near_x,near_y,near_z, radius_m, x,y,z.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["name","x","y","z"]}},
+	{"name":"lightweight_remove","description":"[CHEAT] Remove lightweight instanced buildables near x,y within radius_m (cleanup).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y"]},"_meta":{"satisfactory-mcp/cheat":true}},
+	{"name":"spawn_buildable","description":"[CHEAT] Spawn a buildable class directly (for special classes with no build recipe, e.g. Build_Hub_C). Args: query (exact class name preferred), x,y,z (meters), yaw (deg).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"}},"required":["query"]},"_meta":{"satisfactory-mcp/cheat":true}},
+	{"name":"move_buildable","description":"[CHEAT] Move the nearest buildable whose class contains 'name' (from near_x/y/z within radius_m) to x,y,z. Useful for relocating stasis-parked buildables. Args: name, near_x,near_y,near_z, radius_m, x,y,z.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["name","x","y","z"]},"_meta":{"satisfactory-mcp/cheat":true}},
 )json";
 	static const TCHAR* ToolsJsonA2 = LR"json(
-	{"name":"set_phase","description":"Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]}},
-	{"name":"give_item","description":"Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]}},
-	{"name":"build","description":"Build through the game's hologram pipeline and pay from player inventory. query is a product display name or class substring. x,y,z,grid and flat_z use meters and yaw uses degrees. dry_run returns placement validation. allow_synthetic_node_placement opts into placing an extractor after a successful resource-node snap when its synthetic hit only fails the generic placement check.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"}},"required":["query","x","y","z"]}},
-	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to OUTPUT connector near from_* and INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)).","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
-	{"name":"build_many","description":"Batch build in one call: items[] where each item has the same fields as build (query,x,y,z,yaw,grid,flat_z,dry_run). Runs sequentially through the same hologram pipeline; returns per-item results plus built/failed counts.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}}},"required":["items"]}},
+	{"name":"set_phase","description":"[CHEAT] Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]},"_meta":{"satisfactory-mcp/cheat":true}},
+	{"name":"give_item","description":"[CHEAT] Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]},"_meta":{"satisfactory-mcp/cheat":true}},
+	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
+	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to OUTPUT connector near from_* and INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
-	{"name":"wire","description":"Connect two native power sockets and verify they share one circuit. Coordinates and radii are in meters. Set charge_from=player to pay the Power Line recipe from the player inventory, or charge_from=storage with storage_x/y/z to pay from the closest storage container within storage_radius_m (default 3). charge_from=none is free and is the default. The response reports items actually charged. Existing circuits are never charged again.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage"],"default":"none"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["x1","y1","z1","x2","y2","z2"]}},
+	{"name":"wire","description":"Connect two power sockets. Paid modes use the unlocked Power Line recipe. An existing connection is never charged again. Unpaid wiring is the default.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage","depot"],"default":"none"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["x1","y1","z1","x2","y2","z2"]},"_meta":{"satisfactory-mcp/cheatArguments":{"charge_from":{"equals":"none","default":"none"}}}},
 	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"power_check","description":"Power diagnostics near point: generators (canStart, capacity MW) and consumers actual vs target consumption MW (0 actual = unpowered or idle). Args: near_x,near_y,radius_m.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number"}},"required":["near_x","near_y"]}},
-	{"name":"dismantle","description":"Dismantle nearest buildable to x,y,z within radius_m (optional name substring filter). Args: x,y,z,radius_m,name,apply (default true; false = preview target only),force (hard-destroy if the game event leaves the actor alive).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"}},"required":["x","y","z"]}}
+	{"name":"dismantle","description":"Dismantle a buildable or reachable starting pod and send its native refund to player, storage or Depot. apply=false previews the target.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"},"refund_to":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"force":{"equals":true,"default":false}}}}
 ])json";
 	static const TCHAR* ToolsJsonRailroad = LR"json(
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
@@ -3738,18 +3833,18 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"set_train_self_driving","description":"Enable or disable self-driving for a specific train by name. Args: train_name (string), enabled (bool, default true).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["train_name"]}}
 )json";
 	static const TCHAR* ToolsJsonProgression = LR"json(
-	,{"name":"new_game","description":"Create a new game session and travel into it (works from the main menu or in-game). Args: session_name (required), starting_location (default 'Grass Fields'; e.g. 'Grass Fields', 'Rocky Desert', 'Northern Forest', 'Dune Desert'), skip_onboarding (bool, default true), map_asset (optional full soft object path). Poll get_game_info until inMainMenu=false and hasPawn=true.","inputSchema":{"type":"object","properties":{"session_name":{"type":"string"},"starting_location":{"type":"string"},"skip_onboarding":{"type":"boolean"},"map_asset":{"type":"string"}},"required":["session_name"]}},
+	,{"name":"new_game","description":"Create a new game session and travel into it (works from the main menu or in-game). Args: session_name (required), starting_location (default 'Grass Fields'; e.g. 'Grass Fields', 'Rocky Desert', 'Northern Forest', 'Dune Desert'), skip_onboarding (bool, default true), map_asset (optional full soft object path). Poll get_game_info until inMainMenu=false and hasPawn=true.","inputSchema":{"type":"object","properties":{"session_name":{"type":"string"},"starting_location":{"type":"string"},"skip_onboarding":{"type":"boolean"},"map_asset":{"type":"string"}},"required":["session_name"]},"_meta":{"satisfactory-mcp/cheatArguments":{"skip_onboarding":{"equals":true,"default":true}}}},
 	{"name":"get_progression","description":"Snapshot of progression: game phase, active/remaining phase costs, HUB status & active milestone, Space Elevator status & input inventory, and MAM status.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"list_schematics","description":"List game schematics (HUB milestones, tutorials, MAM, alternates, AWESOME Shop, etc.). Args: type ('all'|'milestone'|'tutorial'|'mam'|'alternate'|'resource_sink'|'hard_drive'|'story'|'customization'|'custom'|'cheat'|'prototype'), tier (int), state ('available'|'purchased'|'locked'|'hidden'), query (substring), include_unlocks (bool), limit (default 100, max 1000).","inputSchema":{"type":"object","properties":{"type":{"type":"string"},"tier":{"type":"integer"},"state":{"type":"string"},"query":{"type":"string"},"include_unlocks":{"type":"boolean"},"limit":{"type":"integer"}}}},
 	{"name":"select_milestone","description":"Select a HUB milestone/tutorial schematic as the active schematic. Args: schematic (class name, display name, or substring).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"}},"required":["schematic"]}},
-	{"name":"submit_milestone","description":"Pay off and optionally launch the HUB freighter for a milestone (defaults to the active schematic). Args: schematic (optional), from_player_inventory (bool, default true; false cheats the cost directly), launch (bool, default true).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"}}}},
-	{"name":"unlock_schematic","description":"Cheat/fast-forward unlock a schematic or all HUB schematics up to a tier. Args: schematic (class/display/substring) and/or tier (int, inclusive).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tier":{"type":"integer"}}}},
+	{"name":"submit_milestone","description":"Pay off and optionally launch the HUB freighter for a milestone (defaults to the active schematic). Args: schematic (optional), from_player_inventory (bool, default true; false cheats the cost directly), launch (bool, default true). Select player, storage or Depot with charge_from.","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}}},"_meta":{"satisfactory-mcp/cheatArguments":{"from_player_inventory":{"equals":false,"default":true}}}},
+	{"name":"unlock_schematic","description":"[CHEAT] Cheat/fast-forward unlock a schematic or all HUB schematics up to a tier. Args: schematic (class/display/substring) and/or tier (int, inclusive).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tier":{"type":"integer"}}},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"get_space_elevator","description":"Read Space Elevator actor state, input ports, input inventory, readiness, upgrade timer, and target phase remaining costs.","inputSchema":{"type":"object","properties":{}}},
-	{"name":"submit_space_elevator","description":"Pay remaining phase costs and optionally launch. Set pay_remaining=false to launch using only previously delivered parts. With pay_remaining=true (default), from_player_inventory chooses inventory payment (default) or free payment. launch defaults to true. The optional complete_final flag marks the game completed only after it has reached the terminal game phase.","inputSchema":{"type":"object","properties":{"pay_remaining":{"type":"boolean"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"complete_final":{"type":"boolean"}}}},
+	{"name":"submit_space_elevator","description":"Pay remaining phase costs and optionally launch. Set pay_remaining=false to launch using only previously delivered parts. With pay_remaining=true (default), from_player_inventory chooses inventory payment (default) or free payment. launch defaults to true. The optional complete_final flag marks the game completed only after it has reached the terminal game phase. Select player, storage or Depot with charge_from.","inputSchema":{"type":"object","properties":{"pay_remaining":{"type":"boolean"},"from_player_inventory":{"type":"boolean"},"launch":{"type":"boolean"},"complete_final":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}}},"_meta":{"satisfactory-mcp/cheatArguments":{"from_player_inventory":{"equals":false,"default":true}}}},
 	{"name":"get_mam_status","description":"Read MAM activation, all research trees and their nodes (costs, state, afford/initiate flags), completed research, and unclaimed hard drives. Args: tree (optional substring), include_nodes (bool, default true).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"include_nodes":{"type":"boolean"}}}},
-	{"name":"start_mam_research","description":"Start a MAM research node (or hard drive research) using items from player inventory. Args: schematic (required: class/display/substring), tree (optional tree filter).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tree":{"type":"string"}},"required":["schematic"]}},
-	{"name":"claim_mam_research","description":"Claim completed MAM research (optionally finishing ongoing research timer immediately). Args: schematic (optional; defaults to first completed or ongoing), finish_now (bool, default false).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"finish_now":{"type":"boolean"}}}},
-	{"name":"unlock_mam_tree","description":"Fast-forward unlock one MAM research tree (or 'all'), optionally unlocking all non-event node schematics inside it. Args: tree (required: name/class substring or 'all'), unlock_all_nodes (bool, default false).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"unlock_all_nodes":{"type":"boolean"}},"required":["tree"]}}
+	{"name":"start_mam_research","description":"Start a MAM research node (or hard drive research) using items from player inventory. Args: schematic (required: class/display/substring), tree (optional tree filter). Select player, storage or Depot with charge_from.","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tree":{"type":"string"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["schematic"]}},
+	{"name":"claim_mam_research","description":"Claim completed MAM research (optionally finishing ongoing research timer immediately). Args: schematic (optional; defaults to first completed or ongoing), finish_now (bool, default false).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"finish_now":{"type":"boolean"}}},"_meta":{"satisfactory-mcp/cheatArguments":{"finish_now":{"equals":true,"default":false}}}},
+	{"name":"unlock_mam_tree","description":"[CHEAT] Fast-forward unlock one MAM research tree (or 'all'), optionally unlocking all non-event node schematics inside it. Args: tree (required: name/class substring or 'all'), unlock_all_nodes (bool, default false).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"unlock_all_nodes":{"type":"boolean"}},"required":["tree"]},"_meta":{"satisfactory-mcp/cheat":true}}
 )json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
 	if (BStr.EndsWith(TEXT("]"))) {
@@ -3761,24 +3856,38 @@ FString FMcpTools::GetToolsListJson()
 	)json";
 	static const TCHAR* ToolsJsonPipes = LR"json(
 	,{"name":"get_pipe_status","description":"Read pipe connectors, fluid contents, flow per minute and head lift for nearby buildables. Coordinates and radius are in meters.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
-	{"name":"build_pipe","description":"Snap a pipeline between two nearby fluid ports. The source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. query defaults to Pipeline Mk.1.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"build_pipe","description":"Snap a pipeline between two nearby fluid ports. The source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. query defaults to Pipeline Mk.1. Select player, storage or Depot with charge_from.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"reset_power_fuse","description":"Reset the fuse on the circuit at the nearest power connector. Coordinates and search radius are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}}
 	)json";
 	static const TCHAR* ToolsJsonCommerce = LR"json(
 	,{"name":"get_sink_status","description":"Read AWESOME Sink point balances, the next coupon threshold, and available coupons.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"claim_sink_coupons","description":"Print coupons at the AWESOME Sink near x,y,z and collect them into the player inventory. Coupons that cannot fit stay in the sink.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["x","y","z"]}},
-	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the player inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"}},"required":["x","y","z","schematic"]}},
+	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the player inventory. Select player, storage or Depot with charge_from.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["x","y","z","schematic"]}},
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000}},"required":["item"]}}
 	)json";
+	static const TCHAR* ToolsJsonManual = LR"json(
+	,{"name":"construct_test","description":"[CHEAT] Diagnose construction by bypassing placement and cost.","_meta":{"satisfactory-mcp/cheat":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["query","x","y","z"]}},
+	{"name":"hand_mine","description":"Start, check or cancel a timed job mining a nearby resource node or deposit into the pioneer inventory. Coordinates in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
+	{"name":"hand_craft","description":"Start, check or cancel a timed job crafting an unlocked recipe at a reachable Crafting Bench or Equipment Workshop.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"recipe":{"type":"string"}}}},
+	{"name":"gather","description":"Collect a nearby pickup, harvest hand-pickable foliage, or open and collect crash-site loot. survey shows nearby target coordinates.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"kind":{"type":"string","enum":["pickup","foliage","crash_site","survey"],"default":"pickup"},"charge_from":{"type":"string","enum":["player","storage","depot"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}}}},
+	{"name":"initialize_starting_inventory","description":"[CHEAT] Grant the fixed starter kit in a world crate once per save.","inputSchema":{"type":"object","properties":{}},"_meta":{"satisfactory-mcp/cheat":true}},
+	{"name":"transfer_items","description":"Transfer actual item stacks between storage, a world crate, and factory slots without the player inventory.","inputSchema":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","crate","input","fuel","output"]},"radius_m":{"type":"number","default":3}},"required":["x","y","z","slot"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","crate","input","fuel","output"]},"radius_m":{"type":"number","default":3}},"required":["x","y","z","slot"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000,"default":1}},"required":["from","to","item"]}}
+)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
+
+	if (ToolName == TEXT("hand_mine")) return ToolHandMine(Args);
+	if (ToolName == TEXT("hand_craft")) return ToolHandCraft(Args);
+	if (ToolName == TEXT("gather")) return ToolGather(Args);
+	if (ToolName == TEXT("initialize_starting_inventory")) return ToolInitializeStartingInventory();
+	if (ToolName == TEXT("transfer_items")) return ToolTransferItems(Args);
 
 	if (ToolName == TEXT("get_game_info"))
 	{
@@ -3801,9 +3910,10 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
-						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s}"),
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"startingInventoryUsed\":%s,\"modBuildTime\":\"%s\"}"),
 							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
-							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"));
+							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"), StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"),
+							ANSI_TO_TCHAR(__DATE__ " " __TIME__));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
 			}))
@@ -4041,9 +4151,9 @@ namespace McpInternal
 	{
 		return ::MakePointHit(Position, Actor, Normal);
 	}
-	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun)
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet)
 	{
-		return ::FinishHoloBuild(Hologram, World, Label, bDryRun);
+		return ::CompleteHologram(Hologram, World, Label, bDryRun, Wallet);
 	}
 	FString HoloDisqualifierText(AFGHologram* Hologram) { return ::HoloDisqualifierText(Hologram); }
 

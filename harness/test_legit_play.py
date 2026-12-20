@@ -1,0 +1,58 @@
+"""Offline tests for the tool metadata consumed by paid-play clients."""
+
+import json
+from pathlib import Path
+import re
+import unittest
+
+TOOLS_CPP = Path(__file__).resolve().parents[1] / "Source/SatisfactoryMCP/Private/McpTools.cpp"
+
+
+class ToolDiscoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = TOOLS_CPP.read_text()
+        catalog, dispatch = source.split("FMcpToolResult FMcpTools::Call", 1)
+        chunks = dict(re.findall(r'(ToolsJson\w+) = LR"json\((.*?)\)json"', catalog, re.S))
+        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual"]
+        text = (
+            chunks["ToolsJsonA"] + chunks["ToolsJsonA2"] + chunks["ToolsJsonB"].rstrip()[:-1]
+            + "".join(chunks[f"ToolsJson{name}"] for name in names) + "]"
+        )
+        cls.catalog = json.loads(text)
+        cls.tools = {tool["name"]: tool for tool in cls.catalog}
+        cls.dispatch = set(re.findall(r'ToolName == TEXT\("([^"]+)"\)', dispatch))
+
+    def test_tool_catalog_and_routes_match(self):
+        self.assertEqual(len(self.catalog), len(self.tools))
+        self.assertEqual(set(self.tools), self.dispatch)
+
+    def test_cheat_tools_have_machine_readable_markers(self):
+        for name in ("give_item", "spawn_buildable", "construct_test", "unlock_schematic",
+                     "unlock_mam_tree", "set_phase", "initialize_starting_inventory"):
+            with self.subTest(name=name):
+                tool = self.tools[name]
+                self.assertIs(tool["_meta"]["satisfactory-mcp/cheat"], True)
+                self.assertTrue(tool["description"].startswith("[CHEAT]"))
+
+    def test_cheat_arguments_match_schema_defaults(self):
+        cases = (
+            ("new_game", "skip_onboarding", True, True),
+            ("wire", "charge_from", "none", "none"),
+            ("submit_milestone", "from_player_inventory", False, True),
+            ("submit_space_elevator", "from_player_inventory", False, True),
+            ("claim_mam_research", "finish_now", True, False),
+            ("build", "allow_synthetic_node_placement", True, False),
+        )
+        for tool_name, field, equals, default in cases:
+            with self.subTest(tool=tool_name, field=field):
+                tool = self.tools[tool_name]
+                rule = tool["_meta"]["satisfactory-mcp/cheatArguments"][field]
+                self.assertEqual(rule, {"equals": equals, "default": default})
+                schema = tool["inputSchema"]["properties"][field]
+                if "default" in schema:
+                    self.assertEqual(schema["default"], default)
+
+
+if __name__ == "__main__":
+    unittest.main()

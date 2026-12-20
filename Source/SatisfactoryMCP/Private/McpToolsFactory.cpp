@@ -2,9 +2,12 @@
 
 #include "Buildables/FGBuildableFactory.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "FGCrate.h"
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "UObject/UnrealType.h"
 
 namespace McpFactory
 {
@@ -34,6 +37,34 @@ namespace McpFactory
 		if (Slot == TEXT("fuel")) return TEXT("mFuelInventory");
 		if (Slot == TEXT("storage")) return TEXT("mStorageInventory");
 		return nullptr;
+	}
+
+	int32 MoveActualStacks(UFGInventoryComponent* Source, UFGInventoryComponent* Destination,
+		TSubclassOf<UFGItemDescriptor> Item, int32 Count)
+	{
+		if (Source == Destination) return 0;
+		const FArrayProperty* Stacks = FindFProperty<FArrayProperty>(Source->GetClass(), TEXT("mInventoryStacks"));
+		if (!Stacks) return 0;
+		const int32 Size = FScriptArrayHelper_InContainer(Stacks, Source).Num();
+		int32 Remaining = Source->GetNumItems(Item);
+		int32 Moved = 0;
+		for (int32 Index = 0; Index < Size && Moved < Count && Remaining > 0; ++Index)
+		{
+			FInventoryStack Stack;
+			if (!Source->GetStackFromIndex(Index, Stack) || Stack.Item.GetItemClass() != Item) continue;
+			Stack.NumItems = FMath::Min(Count - Moved, Stack.NumItems);
+			const int32 Added = Destination->AddStack(Stack, true);
+			if (Added <= 0) continue;
+			Source->RemoveFromIndex(Index, Added, Destination);
+
+			// World crates can destroy themselves immediately when emptied.
+			const int32 After = IsValid(Source) ? Source->GetNumItems(Item) : 0;
+			const int32 Removed = FMath::Clamp(Remaining - After, 0, Added);
+			if (Removed < Added) Destination->Remove(Item, Added - Removed);
+			Moved += Removed;
+			Remaining = After;
+		}
+		return Moved;
 	}
 }
 
@@ -78,9 +109,7 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 
 		UFGInventoryComponent* Source = bToMachine ? Player : Machine;
 		UFGInventoryComponent* Destination = bToMachine ? Machine : Player;
-		const int32 Available = FMath::Min(Count, Source->GetNumItems(Item));
-		const int32 Moved = Available > 0 ? Destination->AddStack(FInventoryStack(Available, Item), true) : 0;
-		if (Moved > 0) Source->Remove(Item, Moved);
+		const int32 Moved = McpFactory::MoveActualStacks(Source, Destination, Item, Count);
 
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("machine"), Factory->GetClass()->GetName());
@@ -142,6 +171,84 @@ FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args)
 		Reply->SetNumberField(TEXT("pendingProductionMultiplier"), McpInternal::ReflectFloatField(Factory, TEXT("mPendingProductionBoost"), 1.f));
 		Reply->SetNumberField(TEXT("maxClockPercent"), 100.f * MaxPotential);
 		Reply->SetNumberField(TEXT("maxProductionMultiplier"), MaxBoost);
+		Result = {false, McpInternal::FinishJson(Reply)};
+	});
+	return Result;
+}
+
+FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args)
+{
+	const TSharedPtr<FJsonObject>* FromArgs = nullptr;
+	const TSharedPtr<FJsonObject>* ToArgs = nullptr;
+	McpFactory::FTarget From, To;
+	FString FromSlot, ToSlot, Query;
+	int32 Count = 1;
+	if (!Args->TryGetObjectField(TEXT("from"), FromArgs) || !Args->TryGetObjectField(TEXT("to"), ToArgs)
+		|| !From.Read(*FromArgs) || !To.Read(*ToArgs)
+		|| !(*FromArgs)->TryGetStringField(TEXT("slot"), FromSlot) || !(*ToArgs)->TryGetStringField(TEXT("slot"), ToSlot)
+		|| !Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty()
+		|| (Args->HasField(TEXT("count")) && !Args->TryGetNumberField(TEXT("count"), Count))
+		|| Count < 1 || Count > 10000)
+		return {true, TEXT("{\"error\":\"from and to endpoints (x,y,z,slot), item and positive count required\"}")};
+
+	const bool bFromStorage = FromSlot == TEXT("storage");
+	const bool bFromCrate = FromSlot == TEXT("crate");
+	const bool bToStorage = ToSlot == TEXT("storage");
+	if ((!(bFromStorage || bFromCrate) && FromSlot != TEXT("output"))
+		|| (!bToStorage && ToSlot != TEXT("input") && ToSlot != TEXT("fuel"))
+		|| (!(bFromStorage || bFromCrate) && !bToStorage))
+		return {true, TEXT("{\"error\":\"storage or crate to storage/input/fuel, or output to storage required\"}")};
+
+	FMcpToolResult Result{true, TEXT("{\"error\":\"two distinct inventories within radius required\"}")};
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		if (!World) return;
+		const auto Resolve = [&](const McpFactory::FTarget& Target, const FString& Slot) -> UFGInventoryComponent*
+		{
+			if (Slot == TEXT("storage"))
+			{
+				McpInternal::FWallet Wallet;
+				Wallet.Mode = TEXT("storage");
+				Wallet.StorageAt = Target.At;
+				Wallet.RadiusCm = Target.RadiusCm;
+				return Wallet.Resolve(World) ? Wallet.Inventory : nullptr;
+			}
+			if (Slot == TEXT("crate"))
+			{
+				AFGCrate* Crate = nullptr;
+				double Best = FMath::Square(Target.RadiusCm);
+				for (TActorIterator<AFGCrate> It(World); It; ++It)
+				{
+					const double Distance = FVector::DistSquared(It->GetActorLocation(), Target.At);
+					if (Distance > Best) continue;
+					Best = Distance;
+					Crate = *It;
+				}
+				return Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Crate, TEXT("mInventory")));
+			}
+			return Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(
+				McpInternal::FindFactoryNear(World, Target.At, Target.RadiusCm), McpFactory::InventoryField(Slot)));
+		};
+		UFGInventoryComponent* Source = Resolve(From, FromSlot);
+		UFGInventoryComponent* Destination = Resolve(To, ToSlot);
+		if (!Source || !Destination || Source == Destination) return;
+
+		TArray<FString> Near;
+		const auto Item = McpInternal::FindItemDescriptor(Query, Near);
+		if (!Item)
+		{
+			Result = {true, TEXT("{\"error\":\"item not found\"}")};
+			return;
+		}
+
+		const int32 Before = Source->GetNumItems(Item);
+		const int32 Moved = McpFactory::MoveActualStacks(Source, Destination, Item, Count);
+		const auto Reply = MakeShared<FJsonObject>();
+		Reply->SetStringField(TEXT("item"), McpInternal::ItemName(Item));
+		Reply->SetNumberField(TEXT("moved"), Moved);
+		Reply->SetNumberField(TEXT("sourceCount"), Before - Moved);
+		Reply->SetNumberField(TEXT("destinationCount"), Destination->GetNumItems(Item));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
