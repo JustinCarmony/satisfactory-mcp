@@ -77,7 +77,7 @@ nodes:
     prerequisites: [iron_viaduct_rods]
     scenario: iron_viaduct
     proves: A downstream Screw Constructor delivers native Screws from the Rod line.
-    status: planned
+    status: implemented
     evidence: ""
 
   - id: part_assembly
