@@ -1762,7 +1762,14 @@ namespace
 
 			const FVector TargetLocation = Target->GetActorLocation();
 			Target->ProcessEvent(DismantleFn, nullptr);
-			bool bDead = !IsValid(Target);
+			bool bDead = !IsValid(Target) || Target->IsPendingKillPending();
+			if (!bDead && Target->IsA<AFGBuildable>())
+			{
+				// Native factory dismantling can wait for its visual effect before
+				// destroying the actor. Finish the already validated removal
+				// here so its refund and the actor removal share one transaction.
+				bDead = Target->Destroy();
+			}
 			if (!bDead && bForce) bDead = Target->Destroy();
 			TArray<FInventoryStack> Overflow;
 			TArray<FInventoryStack> Refunded;
