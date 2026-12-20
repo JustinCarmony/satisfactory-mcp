@@ -817,11 +817,11 @@ namespace
 						const auto Info = MakeShared<FJsonObject>();
 						Info->SetStringField(TEXT("class"), Producer->GetName());
 						UObject* Default = Producer->GetDefaultObject();
-						const FText Display = ReflectTextField(Default, TEXT("mDisplayName"));
+						const FText Display = McpInternal::ReflectTextField(Default, TEXT("mDisplayName"));
 						if (!Display.IsEmpty()) Info->SetStringField(TEXT("name"), Display.ToString());
 						if (Producer->IsChildOf(AFGBuildableFactory::StaticClass()))
 						{
-							Info->SetNumberField(TEXT("basePowerMW"), ReflectFloatField(Default, TEXT("mPowerConsumption")));
+							Info->SetNumberField(TEXT("basePowerMW"), McpInternal::ReflectFloatField(Default, TEXT("mPowerConsumption")));
 						}
 						Producers.Add(MakeShared<FJsonValueObject>(Info));
 					}
@@ -2192,14 +2192,14 @@ namespace
 				const bool bTowerB = BType == EPowerConnectionType::PCT_PowerTower;
 				const double Length = FVector::Dist(CompA->GetComponentLocation(), CompB->GetComponentLocation());
 				UObject* WireDefaults = WireCls->GetDefaultObject();
-				const float MaxLength = ReflectFloatField(WireDefaults, bTowerA && bTowerB ? TEXT("mMaxPowerTowerLength") : TEXT("mMaxLength"));
+				const float MaxLength = McpInternal::ReflectFloatField(WireDefaults, bTowerA && bTowerB ? TEXT("mMaxPowerTowerLength") : TEXT("mMaxLength"));
 				if (MaxLength <= 0.0f || Length > MaxLength)
 				{
 					Result = TEXT("{\"error\":\"power line exceeds the native socket span limit\"}");
 					return;
 				}
 				Cost = McpInternal::MergeAmounts(UFGRecipe::GetIngredients(World, RecipeClass));
-				const float LengthPerCost = ReflectFloatField(WireDefaults, TEXT("mLengthPerCost"));
+				const float LengthPerCost = McpInternal::ReflectFloatField(WireDefaults, TEXT("mLengthPerCost"));
 				if (LengthPerCost > 0.0f)
 				{
 					const int32 Multiplier = FMath::Max(1, FMath::CeilToInt(Length / LengthPerCost));
@@ -2439,7 +2439,7 @@ namespace
 				if (Machines.Num() >= Limit) continue;
 
 				TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
-				J->SetNumberField(TEXT("basePowerMW"), ReflectFloatField(M->GetClass()->GetDefaultObject(), TEXT("mPowerConsumption")));
+				J->SetNumberField(TEXT("basePowerMW"), McpInternal::ReflectFloatField(M->GetClass()->GetDefaultObject(), TEXT("mPowerConsumption")));
 				J->SetStringField(TEXT("class"), Cls);
 				J->SetNumberField(TEXT("x"), Loc.X / 100.0);
 				J->SetNumberField(TEXT("y"), Loc.Y / 100.0);

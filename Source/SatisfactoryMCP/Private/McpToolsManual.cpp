@@ -27,13 +27,11 @@
 
 namespace
 {
-	using namespace McpInternal;
-
-	FMcpToolResult Error(const FString& Message)
+	FMcpToolResult McpManualError(const FString& Message)
 	{
 		const auto Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("error"), Message);
-		return {true, FinishJson(Reply)};
+		return {true, McpInternal::FinishJson(Reply)};
 	}
 
 	bool ReadPoint(const TSharedPtr<FJsonObject>& Args, FVector& At)
@@ -56,7 +54,7 @@ namespace
 	{
 		if (!IsValid(Character) || !IsValid(Target)) return false;
 		const FVector From = Eyes(Character);
-		const float Reach = ReflectFloatField(Character, TEXT("mUseDistance"));
+		const float Reach = McpInternal::ReflectFloatField(Character, TEXT("mUseDistance"));
 		if (Reach <= 0.0f || FVector::DistSquared(From, At) > FMath::Square(Reach)) return false;
 		FHitResult Hit;
 		const FCollisionQueryParams Trace(SCENE_QUERY_STAT(McpManualUse), true, Character);
@@ -106,13 +104,13 @@ namespace
 
 	UFGInventoryComponent* Inventory(AFGCharacterPlayer* Player)
 	{
-		return Cast<UFGInventoryComponent>(ReflectObjectField(Player, TEXT("mInventory")));
+		return Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Player, TEXT("mInventory")));
 	}
 
 	bool IsPlayerBusy(AFGCharacterPlayer* Player, UFGWorkBench* Bench)
 	{
-		return ReflectObjectField(Player->GetActiveResourceMiner(), TEXT("mActiveResourceNode"))
-			|| ReflectObjectField(Bench, TEXT("mPlayerWorkingAtBench"));
+		return McpInternal::ReflectObjectField(Player->GetActiveResourceMiner(), TEXT("mActiveResourceNode"))
+			|| McpInternal::ReflectObjectField(Bench, TEXT("mPlayerWorkingAtBench"));
 	}
 
 	void FinishJob(const TCHAR* State, const FString& Reason = {})
@@ -129,7 +127,7 @@ namespace
 		AActor* Target = Job.Target.Get();
 		UFGWorkBench* Bench = Job.Bench.Get();
 		UFGInventoryComponent* Items = Inventory(Player);
-		if (!World || !Items || !Target || !IsValid(Player) || Player != LocalCharacter(World))
+		if (!World || !Items || !Target || !IsValid(Player) || Player != McpInternal::LocalCharacter(World))
 		{
 			FinishJob(TEXT("stopped"), TEXT("target or pioneer unavailable"));
 			return;
@@ -192,7 +190,7 @@ namespace
 			Reply->SetNumberField(TEXT("itemsCollected"), Job.Collected);
 			Reply->SetNumberField(TEXT("secondsPerCycle"), Job.Duration);
 		}
-		return {false, FinishJson(Reply)};
+		return {false, McpInternal::FinishJson(Reply)};
 	}
 
 	FMcpToolResult ManualJob(const TSharedPtr<FJsonObject>& Args, EManualJob Kind)
@@ -200,7 +198,7 @@ namespace
 		FString Action = TEXT("start");
 		if ((Args->HasField(TEXT("action")) && !Args->TryGetStringField(TEXT("action"), Action))
 			|| (Action != TEXT("start") && Action != TEXT("status") && Action != TEXT("cancel")))
-			return Error(TEXT("action must be start, status or cancel"));
+			return McpManualError(TEXT("action must be start, status or cancel"));
 
 		FVector At = FVector::ZeroVector;
 		int32 Count = 1;
@@ -209,12 +207,12 @@ namespace
 			|| (Args->HasField(TEXT("cycles")) && !Args->TryGetNumberField(TEXT("cycles"), Count))
 			|| Count < 1 || Count > 1000
 			|| (Kind == EManualJob::Craft && (!Args->TryGetStringField(TEXT("recipe"), Query) || Query.IsEmpty()))))
-			return Error(TEXT("start requires x,y,z; provide 1 to 1000 cycles and a recipe for crafting"));
+			return McpManualError(TEXT("start requires x,y,z; provide 1 to 1000 cycles and a recipe for crafting"));
 
-		FMcpToolResult Result = Error(TEXT("no active pioneer"));
-		RunOnGameThread([&]()
+		FMcpToolResult Result = McpManualError(TEXT("no active pioneer"));
+		McpInternal::RunOnGameThread([&]()
 		{
-			UWorld* World = GetGameWorld();
+			UWorld* World = McpInternal::GetGameWorld();
 			if (!World) return;
 			if (Action != TEXT("start"))
 			{
@@ -223,11 +221,11 @@ namespace
 				Result = JobReply(World, Kind);
 				return;
 			}
-			AFGCharacterPlayer* Player = LocalCharacter(World);
+			AFGCharacterPlayer* Player = McpInternal::LocalCharacter(World);
 			if (!Inventory(Player)) return;
 			if (Job.World.Get() == World && Job.Timer.IsValid())
 			{
-				Result = Error(TEXT("a hand mining or crafting job is already active"));
+				Result = McpManualError(TEXT("a hand mining or crafting job is already active"));
 				return;
 			}
 			FManualJob Next;
@@ -243,12 +241,12 @@ namespace
 				AFGResourceNode* Node = NearActor<AFGResourceNode>(World, At);
 				if (!Node || !Node->HasAnyResources() || !CanReach(Player, Node, Node->GetActorLocation() + FVector(0, 0, 30.0)))
 				{
-					Result = Error(TEXT("no mineable node or deposit within reach"));
+					Result = McpManualError(TEXT("no mineable node or deposit within reach"));
 					return;
 				}
 				Next.Target = Node;
 				Next.At = Node->GetActorLocation() + FVector(0, 0, 30.0);
-				Next.Duration = ReflectFloatField(ReflectObjectField(Player, TEXT("mResourceMiner")), TEXT("mMiningCycleDuration"));
+				Next.Duration = McpInternal::ReflectFloatField(McpInternal::ReflectObjectField(Player, TEXT("mResourceMiner")), TEXT("mMiningCycleDuration"));
 			}
 			else
 			{
@@ -276,7 +274,7 @@ namespace
 							Next.Bench = Bench;
 							Next.At = Location;
 							Next.Recipe = Recipe.Get();
-							const float Speed = ReflectFloatField(Bench, TEXT("mManufacturingSpeed"));
+							const float Speed = McpInternal::ReflectFloatField(Bench, TEXT("mManufacturingSpeed"));
 							Next.Duration = Speed > 0.0f ? UFGRecipe::GetManualManufacturingDuration(Recipe) / Speed : 0.0f;
 							break;
 						}
@@ -284,13 +282,13 @@ namespace
 				}
 				if (!Next.Bench.IsValid())
 				{
-					Result = Error(TEXT("no reachable bench that can make this unlocked recipe"));
+					Result = McpManualError(TEXT("no reachable bench that can make this unlocked recipe"));
 					return;
 				}
 			}
 			if (!FMath::IsFinite(Next.Duration) || Next.Duration <= 0.0f || IsPlayerBusy(Player, Next.Bench.Get()))
 			{
-				Result = Error(TEXT("native cycle duration unavailable or pioneer already working"));
+				Result = McpManualError(TEXT("native cycle duration unavailable or pioneer already working"));
 				return;
 			}
 			Job = MoveTemp(Next);
@@ -333,15 +331,15 @@ bool StartingInventoryGranted(UWorld* World)
 
 FMcpToolResult ToolInitializeStartingInventory()
 {
-	FMcpToolResult Result = Error(TEXT("no active pioneer"));
-	RunOnGameThread([&]()
+	FMcpToolResult Result = McpManualError(TEXT("no active pioneer"));
+	McpInternal::RunOnGameThread([&]()
 	{
-		UWorld* World = GetGameWorld();
-		AFGCharacterPlayer* Player = World ? LocalCharacter(World) : nullptr;
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGCharacterPlayer* Player = World ? McpInternal::LocalCharacter(World) : nullptr;
 		if (!Player || !World->HasBegunPlay()) return;
 		if (StartingInventoryGranted(World))
 		{
-			Result = Error(TEXT("starting inventory already granted in this save"));
+			Result = McpManualError(TEXT("starting inventory already granted in this save"));
 			return;
 		}
 		const struct { const TCHAR* Class; int32 Count; } Kit[] = {
@@ -352,10 +350,10 @@ FMcpToolResult ToolInitializeStartingInventory()
 		for (const auto& Line : Kit)
 		{
 			TArray<FString> Near;
-			const auto Item = FindItemDescriptor(Line.Class, Near);
+			const auto Item = McpInternal::FindItemDescriptor(Line.Class, Near);
 			if (!Item || Item->GetFName() != FName(Line.Class))
 			{
-				Result = Error(FString(TEXT("starter kit class unavailable: ")) + Line.Class);
+				Result = McpManualError(FString(TEXT("starter kit class unavailable: ")) + Line.Class);
 				return;
 			}
 			Stacks.Emplace(Line.Count, Item);
@@ -369,17 +367,17 @@ FMcpToolResult ToolInitializeStartingInventory()
 		if (!IsValid(Crate))
 		{
 			State->Destroy();
-			Result = Error(TEXT("native crate creation failed"));
+			Result = McpManualError(TEXT("native crate creation failed"));
 			return;
 		}
 		State->bGranted = true;
 		const auto Reply = MakeShared<FJsonObject>();
-		Reply->SetArrayField(TEXT("granted"), StacksToJson(Stacks));
+		Reply->SetArrayField(TEXT("granted"), McpInternal::StacksToJson(Stacks));
 		const FVector At = Crate->GetActorLocation() / 100.0;
 		Reply->SetNumberField(TEXT("x"), At.X);
 		Reply->SetNumberField(TEXT("y"), At.Y);
 		Reply->SetNumberField(TEXT("z"), At.Z);
-		Result = {false, FinishJson(Reply)};
+		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
 }
@@ -389,17 +387,17 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 	FVector At;
 	FString Kind = TEXT("pickup");
 	if (Args->HasField(TEXT("kind")) && !Args->TryGetStringField(TEXT("kind"), Kind))
-		return Error(TEXT("kind must be pickup, foliage, crash_site or survey"));
-	if (Kind != TEXT("survey") && !ReadPoint(Args, At)) return Error(TEXT("x,y,z in meters required"));
+		return McpManualError(TEXT("kind must be pickup, foliage, crash_site or survey"));
+	if (Kind != TEXT("survey") && !ReadPoint(Args, At)) return McpManualError(TEXT("x,y,z in meters required"));
 
-	FWallet Wallet;
-	if (!Wallet.Read(Args)) return Error(TEXT("invalid charge_from or storage coordinates"));
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args)) return McpManualError(TEXT("invalid charge_from or storage coordinates"));
 
-	FMcpToolResult Result = Error(TEXT("no eligible item within reach"));
-	RunOnGameThread([&]()
+	FMcpToolResult Result = McpManualError(TEXT("no eligible item within reach"));
+	McpInternal::RunOnGameThread([&]()
 	{
-		UWorld* World = GetGameWorld();
-		AFGCharacterPlayer* Player = World ? LocalCharacter(World) : nullptr;
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGCharacterPlayer* Player = World ? McpInternal::LocalCharacter(World) : nullptr;
 		UFGInventoryComponent* Items = Inventory(Player);
 		if (!Items) return;
 		const auto Reply = MakeShared<FJsonObject>();
@@ -416,14 +414,14 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 			};
 			if (AFGStartingPod* Pod = NearActor<AFGStartingPod>(World, From, 1000.0))
 				Reply->SetObjectField(TEXT("startingPod"), Point(Pod->GetActorLocation()));
-			if (AFGItemPickup* Pickup = NearActor<AFGItemPickup>(World, From, ReflectFloatField(Player, TEXT("mUseDistance"))))
+			if (AFGItemPickup* Pickup = NearActor<AFGItemPickup>(World, From, McpInternal::ReflectFloatField(Player, TEXT("mUseDistance"))))
 				Reply->SetObjectField(TEXT("pickup"), Point(Pickup->GetActorLocation()));
 			AFGFoliageRemovalSubsystem* Foliage = AFGFoliageRemovalSubsystem::Get(World);
 			UHierarchicalInstancedStaticMeshComponent* Component = nullptr;
 			int32 Id = INDEX_NONE;
 			FVector Location;
 			TEnumAsByte<EProximityEffectTypes> Type = PET_None;
-			if (Foliage && Foliage->GetClosestFoliage(From, ReflectFloatField(Player, TEXT("mUseDistance")),
+			if (Foliage && Foliage->GetClosestFoliage(From, McpInternal::ReflectFloatField(Player, TEXT("mUseDistance")),
 				UFGFoliageIdentifier_Pickupable::StaticClass(), Component, Id, Location, Type))
 			{
 				Reply->SetObjectField(TEXT("foliage"), Point(Location));
@@ -431,17 +429,17 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 		}
 		else if (Kind == TEXT("foliage"))
 		{
-			AFGFoliagePickup* Proxy = Cast<AFGFoliagePickup>(ReflectObjectField(Player, TEXT("mFoliagePickupProxy")));
+			AFGFoliagePickup* Proxy = Cast<AFGFoliagePickup>(McpInternal::ReflectObjectField(Player, TEXT("mFoliagePickupProxy")));
 			AFGFoliageRemovalSubsystem* Foliage = AFGFoliageRemovalSubsystem::Get(World);
 			const FVector From = Eyes(Player);
-			const float Reach = ReflectFloatField(Player, TEXT("mUseDistance"));
+			const float Reach = McpInternal::ReflectFloatField(Player, TEXT("mUseDistance"));
 			const double Now = World->GetTimeSeconds();
 			if (!Proxy || !Foliage || Reach <= 0.0f || FVector::DistSquared(From, At) > FMath::Square(Reach))
 				return;
-			const float Interval = ReflectFloatField(Proxy, TEXT("mPickupRepeatInterval"), 0.5f);
+			const float Interval = McpInternal::ReflectFloatField(Proxy, TEXT("mPickupRepeatInterval"), 0.5f);
 			if (LastFoliageWorld.Get() == World && Now - LastFoliagePickupTime < Interval)
 			{
-				Result = Error(TEXT("native foliage pickup interval has not elapsed"));
+				Result = McpManualError(TEXT("native foliage pickup interval has not elapsed"));
 				return;
 			}
 			UHierarchicalInstancedStaticMeshComponent* Component = nullptr;
@@ -478,7 +476,7 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 		{
 			AFGDropPod* Pod = NearActor<AFGDropPod>(World, At, 200.0);
 			if (!Pod || !CanReach(Player, Pod, Pod->GetActorLocation())) return;
-			if (!ReflectBoolField(Pod, TEXT("mHasBeenOpened")))
+			if (!McpInternal::ReflectBoolField(Pod, TEXT("mHasBeenOpened")))
 			{
 				const FStructProperty* CostField = FindFProperty<FStructProperty>(Pod->GetClass(), TEXT("mUnlockCost"));
 				if (!CostField) return;
@@ -486,16 +484,16 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 				TArray<FItemAmount> Cost;
 				if (Unlock.CostType == EFGDropPodUnlockCostType::Item) Cost.Add(Unlock.ItemCost);
 				bool bOpened = false;
-				if (!Wallet.Resolve(World) || !WithPlayerWallet(World, Player, Wallet, Cost, [&](UFGInventoryComponent*)
+				if (!Wallet.Resolve(World) || !McpInternal::WithPlayerWallet(World, Player, Wallet, Cost, [&](UFGInventoryComponent*)
 				{
 					bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
 				}) || !bOpened)
 				{
-					Result = Error(TEXT("crash site power or item requirement is unmet"));
+					Result = McpManualError(TEXT("crash site power or item requirement is unmet"));
 					return;
 				}
 			}
-			UFGInventoryComponent* Loot = Cast<UFGInventoryComponent>(ReflectObjectField(Pod, TEXT("mInventoryComponent")));
+			UFGInventoryComponent* Loot = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Pod, TEXT("mInventoryComponent")));
 			if (!Loot) return;
 			TArray<FInventoryStack> Stacks;
 			Loot->GetInventoryStacks(Stacks, false);
@@ -508,14 +506,14 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 				Stack.NumItems = Moved;
 				Picked.Add(Stack);
 			}
-			Reply->SetArrayField(TEXT("gathered"), StacksToJson(Picked));
+			Reply->SetArrayField(TEXT("gathered"), McpInternal::StacksToJson(Picked));
 		}
 		else
 		{
-			Result = Error(TEXT("kind must be pickup, foliage, crash_site or survey"));
+			Result = McpManualError(TEXT("kind must be pickup, foliage, crash_site or survey"));
 			return;
 		}
-		Result = {false, FinishJson(Reply)};
+		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
 }
