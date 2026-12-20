@@ -1957,6 +1957,24 @@ namespace
 		return Best;
 	}
 
+	AFGBuildableStorage* FindWirePaymentStorage(UWorld* World, const FVector& At, double RadiusCm)
+	{
+		AFGBuildableStorage* Best = nullptr;
+		double BestDistance = RadiusCm;
+		for (TActorIterator<AFGBuildableStorage> It(World); It; ++It)
+		{
+			AFGBuildableStorage* Storage = *It;
+			if (!IsValid(Storage)) continue;
+			const double Distance = FVector::Dist(Storage->GetActorLocation(), At);
+			if (Distance <= BestDistance && (!Best || Distance < BestDistance))
+			{
+				Best = Storage;
+				BestDistance = Distance;
+			}
+		}
+		return Best;
+	}
+
 	FMcpToolResult ToolWire(const TSharedPtr<FJsonObject>& Args)
 	{
 		double AX = 0, AY = 0, AZ = 0, BX = 0, BY = 0, BZ = 0, RA = 12.0, RB = 12.0;
@@ -1966,11 +1984,38 @@ namespace
 		Args->TryGetNumberField(TEXT("r1"), RA);
 		Args->TryGetNumberField(TEXT("r2"), RB);
 
-		UWorld* World = GetGameWorld();
-		if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
-		FString Result;
-		RunOnGameThread([&World, AX, AY, AZ, BX, BY, BZ, RA, RB, &Result]()
+		FString ChargeFrom = TEXT("none");
+		if ((Args->HasField(TEXT("charge_from")) && !Args->TryGetStringField(TEXT("charge_from"), ChargeFrom))
+			|| (ChargeFrom != TEXT("none") && ChargeFrom != TEXT("player") && ChargeFrom != TEXT("storage")))
 		{
+			return {true, TEXT("{\"error\":\"charge_from must be none, player or storage\"}")};
+		}
+		FVector StorageAt = FVector::ZeroVector;
+		double StorageRadius = 3.0;
+		const bool bHasStorageArgs = Args->HasField(TEXT("storage_x")) || Args->HasField(TEXT("storage_y"))
+			|| Args->HasField(TEXT("storage_z")) || Args->HasField(TEXT("storage_radius_m"));
+		if (ChargeFrom == TEXT("storage"))
+		{
+			if (!Args->TryGetNumberField(TEXT("storage_x"), StorageAt.X)
+				|| !Args->TryGetNumberField(TEXT("storage_y"), StorageAt.Y)
+				|| !Args->TryGetNumberField(TEXT("storage_z"), StorageAt.Z)
+				|| (Args->HasField(TEXT("storage_radius_m"))
+					&& !Args->TryGetNumberField(TEXT("storage_radius_m"), StorageRadius))
+				|| StorageAt.ContainsNaN() || !FMath::IsFinite(StorageRadius) || StorageRadius <= 0.0)
+			{
+				return {true, TEXT("{\"error\":\"storage payment requires storage_x, storage_y, storage_z and a positive storage_radius_m if provided\"}")};
+			}
+		}
+		else if (bHasStorageArgs)
+		{
+			return {true, TEXT("{\"error\":\"storage coordinates require charge_from=storage\"}")};
+		}
+
+		FString Result = TEXT("{\"error\":\"no active game world\"}");
+		RunOnGameThread([&]()
+		{
+			UWorld* World = GetGameWorld();
+			if (!World) return;
 			const FVector A(AX * 100.0, AY * 100.0, AZ * 100.0);
 			const FVector B(BX * 100.0, BY * 100.0, BZ * 100.0);
 
@@ -1994,13 +2039,69 @@ namespace
 			UObject* CircB = CircuitOf(CompB);
 			if (CircA && CircA == CircB)
 			{
-				Result = FString::Printf(TEXT("{\"alreadyConnected\":true,\"a\":%s,\"b\":%s}"), *AInfo, *BInfo);
+				Result = FString::Printf(TEXT("{\"alreadyConnected\":true,\"a\":%s,\"b\":%s,\"chargedFrom\":\"none\",\"charged\":[]}"), *AInfo, *BInfo);
 				return;
 			}
 
-			// Wires have no build-menu recipe: vanilla constructs Build_PowerLine and calls
-			// its native Connect() between the two circuit connection components. Do exactly
-			// that (the wire hologram path needs real physics snaps we cannot fake reliably).
+			UFGInventoryComponent* PaymentInventory = nullptr;
+			AFGBuildableStorage* PaymentStorage = nullptr;
+			TArray<FItemAmount> Cost;
+			if (ChargeFrom != TEXT("none"))
+			{
+				if (ChargeFrom == TEXT("storage"))
+				{
+					PaymentStorage = FindWirePaymentStorage(World, StorageAt * 100.0, StorageRadius * 100.0);
+					PaymentInventory = StorageInventoryOf(PaymentStorage);
+				}
+				else
+				{
+					APlayerController* Controller = World->GetFirstPlayerController();
+					AFGCharacterPlayer* Player = Controller ? Cast<AFGCharacterPlayer>(Controller->GetPawn()) : nullptr;
+					PaymentInventory = Player ? Player->GetInventory() : nullptr;
+				}
+				if (!PaymentInventory)
+				{
+					Result = FString::Printf(TEXT("{\"error\":\"selected wire payment inventory unavailable\",\"chargeFrom\":\"%s\"}"), *ChargeFrom);
+					return;
+				}
+
+				const FName RecipeName(TEXT("Recipe_PowerLine_C"));
+				TArray<FString> NearRecipes;
+				UClass* RecipeClass = FindClassByPattern(UFGRecipe::StaticClass(), RecipeName.ToString(), NearRecipes);
+				const UFGRecipe* Recipe = RecipeClass && RecipeClass->GetFName() == RecipeName
+					? RecipeClass->GetDefaultObject<UFGRecipe>() : nullptr;
+				if (!Recipe || Recipe->GetIngredients().IsEmpty())
+				{
+					Result = TEXT("{\"error\":\"power line recipe cost unavailable\"}");
+					return;
+				}
+				for (const FItemAmount& Ingredient : Recipe->GetIngredients())
+				{
+					if (!Ingredient.ItemClass || Ingredient.Amount <= 0)
+					{
+						Result = TEXT("{\"error\":\"invalid power line recipe cost\"}");
+						return;
+					}
+					FItemAmount* Existing = Cost.FindByPredicate([&Ingredient](const FItemAmount& Item)
+					{
+						return Item.ItemClass == Ingredient.ItemClass;
+					});
+					if (Existing) Existing->Amount += Ingredient.Amount;
+					else Cost.Add(Ingredient);
+				}
+				for (const FItemAmount& Item : Cost)
+				{
+					const int32 Available = PaymentInventory->GetNumItems(Item.ItemClass);
+					if (Available < Item.Amount)
+					{
+						Result = FString::Printf(TEXT("{\"error\":\"insufficient items for power line\",\"chargeFrom\":\"%s\",\"item\":\"%s\",\"required\":%d,\"available\":%d}"),
+							*ChargeFrom, *McpInternal::McpJsonEscape(ItemName(Item.ItemClass)), Item.Amount, Available);
+						return;
+					}
+				}
+			}
+
+			// The native Connect path bypasses the build gun and its inventory charge.
 			TArray<FString> NearW;
 			UClass* WireCls = FindClassByPattern(AFGBuildableWire::StaticClass(), TEXT("PowerLine"), NearW);
 			if (!WireCls)
@@ -2042,10 +2143,46 @@ namespace
 					bConn ? TEXT("true") : TEXT("false"), bSame ? TEXT("true") : TEXT("false"), *AInfo, *BInfo);
 				return;
 			}
-			Result = FString::Printf(TEXT("{\"built\":\"Build_PowerLine\",\"at\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f},\"sameCircuit\":true,\"a\":%s,\"b\":%s}"),
-				WL.X / 100.0, WL.Y / 100.0, WL.Z / 100.0, *AInfo, *BInfo);
+			TArray<FItemAmount> Paid;
+			for (const FItemAmount& Item : Cost)
+			{
+				const int32 Before = PaymentInventory->GetNumItems(Item.ItemClass);
+				PaymentInventory->Remove(Item.ItemClass, Item.Amount);
+				FItemAmount Deduction = Item;
+				Deduction.Amount = Before - PaymentInventory->GetNumItems(Item.ItemClass);
+				if (Deduction.Amount > 0) Paid.Add(Deduction);
+				if (Deduction.Amount != Item.Amount)
+				{
+					Wire->Destroy();
+					bool bRefunded = true;
+					for (const FItemAmount& Removed : Paid)
+					{
+						const int32 Restored = PaymentInventory->AddStack(FInventoryStack(Removed.Amount, Removed.ItemClass), true);
+						bRefunded &= (Restored == Removed.Amount);
+					}
+					Result = bRefunded
+						? TEXT("{\"error\":\"wire payment failed and the line was removed\"}")
+						: TEXT("{\"error\":\"wire payment failed and inventory could not be fully restored\"}");
+					return;
+				}
+			}
+
+			TSharedRef<FJsonObject> Payment = MakeShared<FJsonObject>();
+			Payment->SetStringField(TEXT("chargedFrom"), ChargeFrom);
+			Payment->SetArrayField(TEXT("charged"), McpInternal::AmountsToJson(Paid));
+			if (PaymentStorage)
+			{
+				const FVector Location = PaymentStorage->GetActorLocation() / 100.0;
+				TSharedRef<FJsonObject> At = MakeShared<FJsonObject>();
+				At->SetNumberField(TEXT("x"), Location.X);
+				At->SetNumberField(TEXT("y"), Location.Y);
+				At->SetNumberField(TEXT("z"), Location.Z);
+				Payment->SetObjectField(TEXT("storageAt"), At);
+			}
+			Result = FString::Printf(TEXT("{\"built\":\"Build_PowerLine\",\"at\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f},\"sameCircuit\":true,\"a\":%s,\"b\":%s,%s"),
+				WL.X / 100.0, WL.Y / 100.0, WL.Z / 100.0, *AInfo, *BInfo, *FinishJson(Payment).RightChop(1));
 		});
-		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
+		return {Result.StartsWith(TEXT("{\"error\"")), Result};
 	}
 
 	FMcpToolResult ToolResetPowerFuse(const TSharedPtr<FJsonObject>& Args)
@@ -3573,7 +3710,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"build_many","description":"Batch build in one call: items[] where each item has the same fields as build (query,x,y,z,yaw,grid,flat_z,dry_run). Runs sequentially through the same hologram pipeline; returns per-item results plus built/failed counts.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}}},"required":["items"]}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
-	{"name":"wire","description":"Run a power line like a player: wire hologram snaps between the power connector near x1,y1,z1 and the one near x2,y2,z2 (machine<->pole or pole<->pole), then verifies both ends share one power circuit. Args: x1,y1,z1,x2,y2,z2 (meters), r1,r2 search radius m.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"}},"required":["x1","y1","z1","x2","y2","z2"]}},
+	{"name":"wire","description":"Connect two native power sockets and verify they share one circuit. Coordinates and radii are in meters. Set charge_from=player to pay the Power Line recipe from the player inventory, or charge_from=storage with storage_x/y/z to pay from the closest storage container within storage_radius_m (default 3). charge_from=none is free and is the default. The response reports items actually charged. Existing circuits are never charged again.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage"],"default":"none"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["x1","y1","z1","x2","y2","z2"]}},
 	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"power_check","description":"Power diagnostics near point: generators (canStart, capacity MW) and consumers actual vs target consumption MW (0 actual = unpowered or idle). Args: near_x,near_y,radius_m.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number"}},"required":["near_x","near_y"]}},
 	{"name":"dismantle","description":"Dismantle nearest buildable to x,y,z within radius_m (optional name substring filter). Args: x,y,z,radius_m,name,apply (default true; false = preview target only),force (hard-destroy if the game event leaves the actor alive).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"}},"required":["x","y","z"]}}

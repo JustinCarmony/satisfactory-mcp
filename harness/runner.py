@@ -974,6 +974,84 @@ def inventory_item_count(stacks: list[dict[str, Any]], item: str) -> int:
     return sum(s["count"] for s in stacks if s["item"] == item)
 
 
+def scenario_wire_payment(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    x, y = -548.0, 2324.0
+    poles = [
+        build_with_recipe_cost(client, "Power Pole Mk.1", x + offset, y, ground_z(client, x + offset, y) + 0.2)
+        for offset in range(0, 41, 10)
+    ]
+    store_y = y + 10
+    store = build_with_recipe_cost(client, "Storage Container", x, store_y, ground_z(client, x, store_y) + 0.2)
+    store_at = store["at"]
+    storage_args = {f"storage_{axis}": value for axis, value in store_at.items()}
+    storage_filter = {f"near_{axis}": value for axis, value in store_at.items()}
+    recipe = next(
+        row for row in client.call("list_recipes", {"item": "Power Line"})["items"]
+        if row["recipe"] == "Recipe_PowerLine_C"
+    )
+    amount = next(item["count"] for item in recipe["ingredients"] if item["item"] == "Cable")
+
+    def wire_args(first: int, second: int) -> dict[str, Any]:
+        a, b = poles[first]["at"], poles[second]["at"]
+        return {
+            "x1": a["x"], "y1": a["y"], "z1": a["z"] + 5,
+            "x2": b["x"], "y2": b["y"], "z2": b["z"] + 5,
+            "r1": 4, "r2": 4,
+        }
+
+    def stored_cable() -> int:
+        rows = client.call("list_storages", {**storage_filter, "radius_m": 1, "include_empty": True})["storages"]
+        assert len(rows) == 1 and rows[0]["class"] == store["built"], rows
+        return inventory_item_count(rows[0]["items"], "Cable")
+
+    def assert_rejected(args: dict[str, Any], message: str) -> None:
+        reply, _, is_error = client.call_raw("wire", args)
+        assert is_error and message in reply["error"], reply
+
+    def assert_paid(args: dict[str, Any], source: str) -> dict[str, Any]:
+        reply = client.call("wire", args)
+        assert reply.get("sameCircuit") and reply["chargedFrom"] == source, reply
+        assert [(item["item"], item["count"]) for item in reply["charged"]] == [("Cable", amount)], reply
+        return reply
+
+    first_line = wire_args(0, 1)
+    clear_items_for_exact(client, [{"item": "Cable", "count": amount}])
+    transfer = client.call("transfer_machine_item", {**store_at, "slot": "storage", "item": "Cable", "count": amount})
+    assert transfer["moved"] == amount and stored_cable() == amount, transfer
+    assert inv_counts(client).get("Cable", 0) == 0
+    assert_rejected({**first_line, "charge_from": "player"}, "insufficient items")
+    assert_rejected({**first_line, "charge_from": "storage"}, "requires storage_x")
+    assert stored_cable() == amount and inv_counts(client).get("Cable", 0) == 0
+
+    ensure_items(client, [{"item": "Cable", "count": amount}])
+    assert_paid({**first_line, "charge_from": "player"}, "player")
+    assert inv_counts(client).get("Cable", 0) == 0 and stored_cable() == amount
+    duplicate = client.call("wire", {**first_line, "charge_from": "player"})
+    assert duplicate.get("alreadyConnected") and duplicate["charged"] == [], duplicate
+
+    ensure_items(client, [{"item": "Cable", "count": amount}])
+    second_line = wire_args(1, 2)
+    assert_rejected(
+        {**second_line, **storage_args, "storage_x": x - 100, "charge_from": "storage"},
+        "payment inventory unavailable",
+    )
+    paid = assert_paid({**second_line, **storage_args, "charge_from": "storage"}, "storage")
+    assert all(abs(paid["storageAt"][axis] - store_at[axis]) <= 0.1 for axis in ("x", "y", "z")), paid
+    assert stored_cable() == 0 and inv_counts(client).get("Cable", 0) == amount
+    third_line = wire_args(2, 3)
+    assert_rejected({**third_line, **storage_args, "charge_from": "storage"}, "insufficient items")
+
+    for args in ({**third_line, "charge_from": "none"}, wire_args(3, 4)):
+        free = client.call("wire", args)
+        assert free.get("sameCircuit") and free["chargedFrom"] == "none" and free["charged"] == [], free
+    assert inv_counts(client).get("Cable", 0) == amount and stored_cable() == 0
+    evidence = client.save_capture("wire_payment", {
+        "mode": "perspective", "x": x - 10, "y": y - 27, "z": poles[0]["at"]["z"] + 14,
+        "yaw": 39, "pitch": -17,
+    })
+    return f"player and storage each paid {amount} Cable; empty sources, duplicate, and free calls verified", evidence
+
+
 def scenario_machine_inventory_and_recipe(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
     pos = ctx["player_pos"]
     ox, oy, oz = find_clear_flat_origin(client, pos["x"] + 70, pos["y"] + 85)
@@ -1432,6 +1510,7 @@ SCENARIOS = {
     "scenario_foundations_and_dismantle": scenario_foundations_and_dismantle,
     "scenario_hub_milestone_real": scenario_hub_milestone_real,
     "scenario_basic_power_and_automation": scenario_basic_power_and_automation,
+    "scenario_wire_payment": scenario_wire_payment,
     "scenario_mam_research_real": scenario_mam_research_real,
     "scenario_space_elevator_phase1_real": scenario_space_elevator_phase1_real,
     "scenario_machine_inventory_and_recipe": scenario_machine_inventory_and_recipe,
