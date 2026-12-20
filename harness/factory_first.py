@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import fcntl
 import json
@@ -32,6 +33,10 @@ ROD_STOCKPILE_FUEL = 80
 PART_ASSEMBLY = "Schematic_2-1_C"
 HUB = (-776.0, 2202.0)
 CACHE_SITES = ((-800.0, 2179.0), (-790.0, 2179.0))
+SCOPED_SCENARIOS = {
+    "bootstrap_courtyard_plates", "bootstrap_courtyard_rotors",
+    "refill_campaign_supply",
+}
 MUTATIONS = {
     "build", "build_belt", "wire", "transfer_machine_item", "set_recipe", "reset_power_fuse",
     "configure_machine", "select_milestone", "submit_milestone", "save_game",
@@ -81,18 +86,23 @@ def campaign_status(nodes, receipts, attempt, paused):
     }
 
 
+class PlayerAreaBusy(McpError):
+    """The player is too close to begin a scoped action."""
+
+
 class FactoryRun:
-    def __init__(self, journal_dir, *, unattended=False):
+    def __init__(self, journal_dir, *, unattended=False, actor_scoped=False):
         self.client = McpClient()
         self.directory = journal_dir
         self.state_file = self.directory / "game-receipts.json"
         self.log = read_json(self.state_file)
         self.player_pose = None
         self.unattended = unattended
+        self.in_work_unit = False
         self.attempt = {}
         self.attempt_file = None
         self.world_id = self.guard()["worldId"]
-        if unattended:
+        if unattended and not actor_scoped:
             self.player_pose = self.idle_pose()
             time.sleep(2)
             self.check_takeover()
@@ -112,10 +122,23 @@ class FactoryRun:
         return state["positionMeters"], state["yawDegrees"]
 
     def check_takeover(self):
-        if self.unattended and (STATE_DIR / "pause").exists():
+        if self.unattended and not getattr(self, "in_work_unit", False) and (STATE_DIR / "pause").exists():
             raise McpError("The campaign is paused by the local pause file")
         if self.player_pose is not None and self.idle_pose() != self.player_pose:
             raise McpError("The player moved or turned during the run")
+
+    @contextmanager
+    def work_unit(self, actors):
+        """Admit a short group before any inventory moves, then finish its paired transfers."""
+        self.guard()
+        self.check_takeover()
+        if player_near_actors(self, actors):
+            raise PlayerAreaBusy("Yielding while the player is near a campaign work actor")
+        self.in_work_unit = True
+        try:
+            yield
+        finally:
+            self.in_work_unit = False
 
     def mutate(self, tool, args):
         if tool not in MUTATIONS:
@@ -534,7 +557,7 @@ def courtyard_supply_plan(run, *, repeat=False):
     statuses = {}
     clear_circuits = []
     for item, burner, fuse, machine, buffer, recipe in circuits:
-        actors = (burner["at"], fuse, machine["at"], buffer["at"], *(cache["at"] for cache in caches))
+        actors = supply_circuit_actors(burner, fuse, machine, buffer, caches)
         if any(player_near_actor(player, actor) for actor in actors):
             if repeat:
                 continue
@@ -556,22 +579,29 @@ def courtyard_supply_plan(run, *, repeat=False):
     return clear_circuits, caches, reserves, statuses
 
 
+def supply_circuit_actors(burner, fuse, machine, buffer, caches):
+    return burner["at"], fuse, machine["at"], buffer["at"], *(cache["at"] for cache in caches)
+
+
 def refill_campaign_burner(run, burner, cache, available):
     count = min(available, 200)  # One native Biomass stack. The fuel slot accepts only what fits.
     if not count:
         return 0
-    withdraw(run, cache, FUEL, count)
+    taken = withdraw(run, cache, FUEL, count)
     transfer = run.mutate("transfer_machine_item", {
         **burner["at"], "radius_m": 1, "slot": "fuel", "item": FUEL, "count": count,
     })
     moved = transfer["moved"]
     if transfer["machine"] != burner["built"] or not 0 <= moved <= count:
         raise McpError(f"Unexpected burner transfer: {transfer}")
+    if transfer["playerCount"] != taken["playerCount"] - moved:
+        raise McpError("The player's Biomass changed during the burner transfer")
     if moved < count:
         returned = run.mutate("transfer_machine_item", {
             **cache["at"], "radius_m": 1, "slot": "storage", "item": FUEL, "count": count - moved,
         })
-        if returned["machine"] != cache["built"] or returned["moved"] != count - moved:
+        if (returned["machine"] != cache["built"] or returned["moved"] != count - moved
+                or returned["playerCount"] != taken["playerCount"] - count):
             raise McpError(f"Could not return excess Biomass to its reserve: {returned}")
     return moved
 
@@ -581,30 +611,28 @@ def restore_courtyard_supply(run, plan, *, checkpoint="courtyard_supply_restored
     before = {item: storage_count(run, buffer, item) for item, _, _, _, buffer, _ in circuits}
     receipts = {}
     player_fuel = inv_counts(run.client).get(FUEL, 0) if repeat else None
-    for item, burner, fuse, machine, _, _ in circuits:
-        loaded = 0
-        for index, cache in enumerate(caches):
-            moved = refill_campaign_burner(run, burner, cache, min(200 - loaded, reserves[index]))
-            reserves[index] -= moved
-            loaded += moved
-            if reserves[index] or loaded == 200:
-                break
-        if item == "Screws" and statuses[item]["isPaused"]:
-            reply = run.mutate("configure_machine", {**machine["at"], "radius_m": 1, "standby": False})
-            if reply["standby"] or reply["machine"] != machine["built"]:
-                raise McpError(f"The campaign Screw standby did not release: {reply}")
-        breaker = None
-        if not repeat or not statuses[item]["hasPower"]:
-            breaker = run.mutate("reset_power_fuse", {**fuse, "radius_m": 5})
-        if breaker and breaker["isTripped"]:
-            raise McpError(f"The {item} circuit is still tripped: {breaker}")
-        receipts[item] = {"biomassTransferred": loaded, "fuse": breaker, "bufferBefore": before[item]}
+    for item, burner, fuse, machine, buffer, _ in circuits:
+        actors = supply_circuit_actors(burner, fuse, machine, buffer, caches)
+        try:
+            with (run.work_unit(actors) if repeat else nullcontext()):
+                receipts[item] = refill_campaign_circuit(
+                    run, burner, fuse, machine, caches, reserves, statuses[item],
+                    before[item], repeat=repeat, restart_screws=item == "Screws",
+                )
+        except PlayerAreaBusy:
+            if not repeat:
+                raise
+
+    if not receipts:
+        raise PlayerAreaBusy("Yielding while the player is near all eligible circuits or starter reserves")
 
     if not repeat:
         wait_for_storage(run, circuits[0][4], "Screws", before["Screws"] + 4, 60)
     elif inv_counts(run.client).get(FUEL, 0) != player_fuel:
         raise McpError("The player Biomass count changed during the reserve refill")
     for item, _, _, machine, buffer, _ in circuits:
+        if item not in receipts:
+            continue
         status = machine_status_at(run.client, machine["at"], machine["built"])
         after = storage_count(run, buffer, item)
         receipts[item].update(hasPower=status["hasPower"], producing=status["isProducing"], bufferAfter=after)
@@ -622,8 +650,34 @@ def restore_courtyard_supply(run, plan, *, checkpoint="courtyard_supply_restored
     }
 
 
+def refill_campaign_circuit(run, burner, fuse, machine, caches, reserves, status, before, *,
+                            repeat, restart_screws):
+    loaded = 0
+    for index, cache in enumerate(caches):
+        moved = refill_campaign_burner(run, burner, cache, min(200 - loaded, reserves[index]))
+        reserves[index] -= moved
+        loaded += moved
+        if reserves[index] or loaded == 200:
+            break
+    if restart_screws and status["isPaused"]:
+        reply = run.mutate("configure_machine", {**machine["at"], "radius_m": 1, "standby": False})
+        if reply["standby"] or reply["machine"] != machine["built"]:
+            raise McpError(f"The campaign Screw standby did not release: {reply}")
+    breaker = None
+    if not repeat or not status["hasPower"]:
+        breaker = run.mutate("reset_power_fuse", {**fuse, "radius_m": 5})
+    if breaker and breaker["isTripped"]:
+        raise McpError(f"The circuit at {fuse} is still tripped: {breaker}")
+    return {"biomassTransferred": loaded, "fuse": breaker, "bufferBefore": before}
+
+
 def player_near_actor(player, actor):
     return math.hypot(player["x"] - actor["x"], player["y"] - actor["y"]) < 12
+
+
+def player_near_actors(run, actors):
+    player = run.client.call("get_player_state")["positionMeters"]
+    return any(player_near_actor(player, actor) for actor in actors)
 
 
 def courtyard_batch_plan(run, output, expected, target, feed):
@@ -715,18 +769,23 @@ def verify_courtyard_batch(run, courtyard, feed, item, target, recipe, timeout):
 def load_courtyard_batch(run, plan, checkpoint, recipe=None):
     courtyard, sources, feed, item, before, target = plan
     hopper, machine = courtyard["hopper"], courtyard["assembler"]
+    actors = [hopper["at"], *(sources[ingredient]["at"] for ingredient in feed)]
     if recipe:
-        reply = run.mutate("set_recipe", {**machine["at"], "radius_m": 1, "recipe": recipe})
-        status = machine_status_at(run.client, machine["at"], machine["built"])
-        if not reply["recipeSet"] or status["recipe"] != recipe:
-            raise McpError(f"The Courtyard did not select {recipe}: {reply}, {status}")
-    for ingredient, count in feed.items():
-        withdraw(run, sources[ingredient], ingredient, count)
-        reply = run.mutate("transfer_machine_item", {
-            **hopper["at"], "radius_m": 1, "slot": "storage", "item": ingredient, "count": count,
-        })
-        if reply["machine"] != hopper["built"] or reply["moved"] != count:
-            raise McpError(f"The Courtyard hopper did not accept {count} {ingredient}: {reply}")
+        actors.append(machine["at"])
+    with run.work_unit(actors):
+        if recipe:
+            reply = run.mutate("set_recipe", {**machine["at"], "radius_m": 1, "recipe": recipe})
+            status = machine_status_at(run.client, machine["at"], machine["built"])
+            if not reply["recipeSet"] or status["recipe"] != recipe:
+                raise McpError(f"The Courtyard did not select {recipe}: {reply}, {status}")
+        for ingredient, count in feed.items():
+            taken = withdraw(run, sources[ingredient], ingredient, count)
+            reply = run.mutate("transfer_machine_item", {
+                **hopper["at"], "radius_m": 1, "slot": "storage", "item": ingredient, "count": count,
+            })
+            if (reply["machine"] != hopper["built"] or reply["moved"] != count
+                    or reply["playerCount"] != taken["playerCount"] - count):
+                raise McpError(f"The Courtyard hopper did not accept {count} {ingredient}: {reply}")
     recipe = recipe or COURTYARD_RECIPE
     allowance = courtyard_batch_allowance(feed, recipe, target - before)
     output = verify_courtyard_batch(run, courtyard, feed, item, target, recipe, allowance)
@@ -891,6 +950,7 @@ def withdraw(run, actor, item, count, slot="storage"):
     })
     if result["moved"] != count or result["machine"] != actor["built"]:
         raise McpError(f"Could not withdraw {count} {item}: {result}")
+    return result
 
 
 PAVILION_CABLER = {"at": point(-308, 2372, -17), "built": "Build_ConstructorMk1_C"}
@@ -2067,7 +2127,12 @@ def run_step(run, node, attempt_file=None):
             outcome["attemptId"] = attempt["id"]
         run.record(name, outcome)
     except Exception as error:
-        run.record_attempt(name, error)
+        mutations = attempt.get("mutations", [])
+        if (isinstance(error, PlayerAreaBusy) and attempt
+                and all(row["tool"] == "save_game" and row.get("result", {}).get("ok") for row in mutations)):
+            attempt_file.unlink()
+        else:
+            run.record_attempt(name, error)
         raise
 
 
@@ -2135,13 +2200,14 @@ def main():
             if not status["next"] and not args.refill:
                 print(json.dumps(status, indent=2))
                 return
-            run = FactoryRun(args.journal_dir, unattended=True)
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             if args.refill:
                 node = {"id": f"refill_{uuid.uuid4().hex[:8]}", "status": "implemented",
                         "scenario": "refill_campaign_supply"}
             else:
                 node = next(node for node in nodes if node["id"] == status["next"])
+            run = FactoryRun(args.journal_dir, unattended=True,
+                             actor_scoped=node["scenario"] in SCOPED_SCENARIOS)
             run_step(run, node, attempt_file)
             return
 
