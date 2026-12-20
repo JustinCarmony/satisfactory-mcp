@@ -434,6 +434,29 @@ class FactoryRun:
         )
 
 
+    def start_courtyard_wire(self):
+        buffer, cache, before, reserve, fuel = courtyard_wire_preflight(self)
+        pause_pavilion_cable(self)
+        if fuel:
+            fuel_pavilion_wire(self)
+        paused = machine_status_at(self.client, PAVILION_CABLER["at"], PAVILION_CABLER["built"])
+        coiler = machine_status_at(self.client, PAVILION_COILER["at"], PAVILION_COILER["built"])
+        remaining = storage_count(self, cache, FUEL)
+        if not paused["isPaused"] or reserve - remaining != fuel or (before < COURTYARD_WIRE and not coiler["hasPower"]):
+            raise McpError("Could not verify the Pavilion standby, Wire power and reserve Biomass debit")
+        return {
+            "summary": "Reserved the Pavilion's Wire output for the first Courtyard wing",
+            "wireBefore": before,
+            "wireAfter": storage_count(self, buffer, "Wire"),
+            "wireTarget": COURTYARD_WIRE,
+            "biomassTransferred": fuel,
+            "reserveBefore": reserve,
+            "reserveAfter": remaining,
+            "screenshot": self.viewport("courtyard_wire_start"),
+            "save": self.save("factory_first_courtyard_wire_start"),
+        }
+
+
 def connect_belt(run, source, destination):
     start_status = machine_status_at(run.client, source["at"], source["built"])
     end_status = machine_status_at(run.client, destination["at"], destination["built"])
@@ -627,7 +650,9 @@ def withdraw(run, actor, item, count, slot="storage"):
 PAVILION_CABLER = {"at": point(-308, 2372, -17), "built": "Build_ConstructorMk1_C"}
 PAVILION_BURNER = {"at": point(-316, 2340, -17), "built": "Build_GeneratorBiomass_Automated_C"}
 PAVILION_FUSE = point(-325, 2342, -12)
+PAVILION_COILER = {"at": point(-332, 2358, -17), "built": "Build_ConstructorMk1_C"}
 PAVILION_BOOTSTRAP_FUEL = 12
+COURTYARD_WIRE = 28
 WIRE_BOOTSTRAP_TIMEOUT = 150
 
 
@@ -675,6 +700,42 @@ def set_pavilion_standby(run, standby):
         raise McpError(f"Could not {action}: {result}")
 
 
+def pause_pavilion_cable(run):
+    marker = pavilion_standby_marker()
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    write_json(marker, {
+        "attemptId": (getattr(run, "attempt", None) or {}).get("id"),
+        "setAt": datetime.now(ZoneInfo("America/Denver")).isoformat(timespec="seconds"),
+        "machine": PAVILION_CABLER,
+    })
+    set_pavilion_standby(run, True)
+
+
+def fuel_pavilion_wire(run):
+    stock_burner(run, PAVILION_BURNER, PAVILION_BOOTSTRAP_FUEL)
+    fuse = run.mutate("reset_power_fuse", {**PAVILION_FUSE, "radius_m": 5})
+    if fuse["isTripped"]:
+        raise McpError(f"The Copper Pavilion did not restart: {fuse}")
+
+
+def courtyard_wire_preflight(run):
+    buffer = run.log["copper_pavilion"]["wireBuffer"]
+    cache = run.log["starter_supply"]["fuelContainers"][0]
+    cabler = machine_status_at(run.client, PAVILION_CABLER["at"], PAVILION_CABLER["built"])
+    coiler = machine_status_at(run.client, PAVILION_COILER["at"], PAVILION_COILER["built"])
+    if (cabler["recipe"] != "Recipe_Cable_C" or cabler["isPaused"] or pavilion_standby_marker().exists()
+            or coiler["recipe"] != "Recipe_Wire_C" or coiler["isPaused"]
+            or not all(port["connected"] for port in coiler["connections"])):
+        raise McpError("The recorded Pavilion Wire and Cable path is unavailable")
+    machine_status_at(run.client, PAVILION_BURNER["at"], PAVILION_BURNER["built"])
+    before = storage_count(run, buffer, "Wire")
+    reserve = storage_count(run, cache, FUEL)
+    fuel = PAVILION_BOOTSTRAP_FUEL if before < COURTYARD_WIRE and not coiler["hasPower"] else 0
+    if reserve < fuel:
+        raise McpError(f"The starter cache has {reserve} of {fuel} required Biomass")
+    return buffer, cache, before, reserve, fuel
+
+
 def supply_viaduct_wire(run, count):
     """Borrow Wire from the Copper Pavilion buffer and return the Biomass spent doing it.
 
@@ -698,18 +759,9 @@ def supply_viaduct_wire(run, count):
     if storage_count(run, buffer, "Wire") < count:
         machine_status_at(run.client, PAVILION_BURNER["at"], PAVILION_BURNER["built"])
         if not status["isPaused"]:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            write_json(marker, {
-                "attemptId": (getattr(run, "attempt", None) or {}).get("id"),
-                "setAt": datetime.now(ZoneInfo("America/Denver")).isoformat(timespec="seconds"),
-                "machine": PAVILION_CABLER,
-            })
-            set_pavilion_standby(run, True)
-        stock_burner(run, PAVILION_BURNER, PAVILION_BOOTSTRAP_FUEL)
+            pause_pavilion_cable(run)
+        fuel_pavilion_wire(run)
         fuel = PAVILION_BOOTSTRAP_FUEL
-        fuse = run.mutate("reset_power_fuse", {**PAVILION_FUSE, "radius_m": 5})
-        if fuse["isTripped"]:
-            raise McpError(f"The Copper Pavilion did not restart: {fuse}")
         deadline = time.monotonic() + WIRE_BOOTSTRAP_TIMEOUT
         while (available := storage_count(run, buffer, "Wire")) < count:
             if time.monotonic() >= deadline:
@@ -1272,6 +1324,8 @@ def run_step(run, node, attempt_file=None):
         raise McpError(f"The council or live verification has not prepared {name} yet")
     if name == "stockpile_viaduct_rods":
         rod_stockpile_preflight(run)
+    elif name == "start_courtyard_wire":
+        courtyard_wire_preflight(run)
     elif name == "part_assembly":
         part_assembly_plan(run)
     if attempt_file is not None:

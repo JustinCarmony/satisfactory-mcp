@@ -112,9 +112,25 @@ nodes:
     status: implemented
     evidence: ""
 
-  - id: smart_plating_courtyard
+  - id: start_courtyard_wire
     wave: 1
     prerequisites: [part_assembly]
+    scenario: start_courtyard_wire
+    proves: Reserve the Copper Pavilion's native Wire output for the first Courtyard wing.
+    status: implemented
+    evidence: ""
+
+  - id: courtyard_reinforced_plates
+    wave: 1
+    prerequisites: [start_courtyard_wire]
+    scenario: courtyard_reinforced_plates
+    proves: Restore the Cable wing after collecting Wire and deliver Reinforced Iron Plate to a native buffer.
+    status: planned
+    evidence: ""
+
+  - id: smart_plating_courtyard
+    wave: 1
+    prerequisites: [courtyard_reinforced_plates]
     scenario: smart_plating_courtyard
     proves: Two separate assembly wings deliver Rotors and Reinforced Iron Plate to the Smart Plating assembler.
     status: planned
