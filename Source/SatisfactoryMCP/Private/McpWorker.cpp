@@ -8,6 +8,7 @@
 #include "EngineUtils.h"
 #include "FGActorRepresentationManager.h"
 #include "FGCharacterPlayer.h"
+#include "FGIconDatabaseSubsystem.h"
 #include "FGInventoryComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -168,6 +169,7 @@ void AMcpWorker::EndPlay(const EEndPlayReason::Type Reason)
 
 bool AMcpWorker::AddAsRepresentation()
 {
+	ResolveMarkerTexture();
 	auto* Manager = AFGActorRepresentationManager::Get(GetWorld());
 	if (!Manager || !MarkerTexture || WorkerName.IsEmpty()) return false;
 	bMarker = Manager->FindActorRepresentation(this) != nullptr || Manager->CreateAndAddNewRepresentation(this) != nullptr;
@@ -204,17 +206,23 @@ void AMcpWorker::RefreshAppearance(AFGCharacterPlayer* Pioneer)
 			}
 		}
 	}
-	if (!MarkerTexture)
+}
+
+void AMcpWorker::ResolveMarkerTexture()
+{
+	if (MarkerTexture) return;
+	const auto* Icons = AFGIconDatabaseSubsystem::Get(GetWorld());
+	if (!Icons || !Icons->IsInitialized()) return;
+
+	TArray<FIconData> Stamps;
+	Icons->GetAllIconDataForType(EIconType::ESIT_MapStamp, false, Stamps);
+	for (const FIconData& Stamp : Stamps)
 	{
-		if (auto* Representation = Cast<IFGActorRepresentationInterface>(Pioneer))
-			MarkerTexture = Representation->GetActorRepresentationTexture();
-		if (!MarkerTexture)
+		if (!Stamp.Texture.ToSoftObjectPath().GetLongPackageName().StartsWith(TEXT("/Game/FactoryGame/"))) continue;
+		if (auto* Texture = Cast<UTexture2D>(UFGIconLibrary::GetTextureFromIconData(Stamp)))
 		{
-			if (auto* Manager = AFGActorRepresentationManager::Get(GetWorld()))
-			{
-				if (auto* Representation = Manager->FindActorRepresentation(Pioneer))
-					MarkerTexture = Representation->GetRepresentationTexture();
-			}
+			MarkerTexture = Texture;
+			return;
 		}
 	}
 }
@@ -352,6 +360,7 @@ TSharedRef<FJsonObject> AMcpWorker::Describe()
 	{
 		auto Marker = McpInternal::WorkerPosition(Representation->GetActorLocation());
 		Marker->SetStringField(TEXT("name"), Representation->GetRepresentationText().ToString());
+		Marker->SetStringField(TEXT("icon"), GetNameSafe(Representation->GetRepresentationTexture()));
 		Marker->SetBoolField(TEXT("shownOnMap"), Representation->GetShouldShowOnMap());
 		Marker->SetBoolField(TEXT("shownInCompass"), Representation->GetShouldShowInCompass());
 		Reply->SetObjectField(TEXT("marker"), Marker);

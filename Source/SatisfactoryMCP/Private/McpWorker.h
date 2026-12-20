@@ -64,12 +64,13 @@ public:
 	virtual UMaterialInterface* GetActorRepresentationCompassMaterial() override { return nullptr; }
 	virtual FText GetActorRepresentationText() override { return FText::FromString(WorkerName); }
 	virtual FLinearColor GetActorRepresentationColor() override { return FLinearColor(0.1f, 0.8f, 1.0f); }
-	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Player; }
+	virtual ERepresentationType GetActorRepresentationType() override { return ERepresentationType::RT_Default; }
 	virtual bool GetActorShouldShowInCompass() override { return true; }
 	virtual bool GetActorShouldShowOnMap() override { return true; }
 
 private:
 	void RefreshAppearance(AFGCharacterPlayer* Pioneer);
+	void ResolveMarkerTexture();
 	void RefreshLabel();
 	void AdvanceMove(float DeltaSeconds);
 	void TickQueue();
