@@ -53,6 +53,8 @@
 #include "Buildables/FGBuildablePowerPole.h"
 #include "FGPowerConnectionComponent.h"
 #include "FGPowerInfoComponent.h"
+#include "FGPowerCircuit.h"
+#include "FGPlayerController.h"
 #include "UObject/UnrealType.h"
 #include "FGRailroadSubsystem.h"
 #include "FGRailroadTimeTable.h"
@@ -2045,6 +2047,48 @@ namespace
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
 
+	FMcpToolResult ToolResetPowerFuse(const TSharedPtr<FJsonObject>& Args)
+	{
+		FVector At;
+		if (!Args->TryGetNumberField(TEXT("x"), At.X)
+			|| !Args->TryGetNumberField(TEXT("y"), At.Y)
+			|| !Args->TryGetNumberField(TEXT("z"), At.Z) || At.ContainsNaN())
+		{
+			return {true, TEXT("{\"error\":\"x,y,z required\"}")};
+		}
+		double Radius = 8.0;
+		Args->TryGetNumberField(TEXT("radius_m"), Radius);
+		if (!FMath::IsFinite(Radius) || Radius <= 0.0) return {true, TEXT("{\"error\":\"radius_m must be positive\"}")};
+		FMcpToolResult Result{true, TEXT("{\"error\":\"no active game world\"}")};
+		RunOnGameThread([&]()
+		{
+			UWorld* World = GetGameWorld();
+			if (!World) return;
+			FString Info;
+			UFGPowerConnectionComponent* Connector = FindPowerConnectorNear(World, At * 100.0, Radius * 100.0, Info);
+			UFGPowerCircuit* Circuit = nullptr;
+			if (Connector)
+			{
+				if (UFunction* Function = Connector->FindFunction(TEXT("GetPowerCircuit")))
+				{
+					Connector->ProcessEvent(Function, &Circuit);
+				}
+			}
+			if (!Circuit)
+			{
+				Result = {true, TEXT("{\"error\":\"no circuit at selected power connector\"}")};
+				return;
+			}
+			const bool bWasTripped = McpInternal::ReflectBoolField(Circuit, TEXT("mIsFuseTriggered"));
+			if (bWasTripped) Circuit->ResetFuse(Cast<AFGPlayerController>(World->GetFirstPlayerController()));
+			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+			Reply->SetBoolField(TEXT("wasTripped"), bWasTripped);
+			Reply->SetBoolField(TEXT("isTripped"), McpInternal::ReflectBoolField(Circuit, TEXT("mIsFuseTriggered")));
+			Result = {false, FinishJson(Reply)};
+		});
+		return Result;
+	}
+
 	FMcpToolResult ToolPowerCheck(const TSharedPtr<FJsonObject>& Args)
 	{
 		double NX = 0, NY = 0, Radius = 80.0;
@@ -2102,9 +2146,12 @@ namespace
 				}
 				FString CanStr = bCan ? FString(TEXT("true")) : FString(TEXT("false"));
 				FString FuelStr = bHasFuel ? FString(TEXT("true")) : FString(TEXT("false"));
+				const UFGPowerInfoComponent* Info = G->FindComponentByClass<UFGPowerInfoComponent>();
+				const float Active = Info ? Info->GetBaseProduction()
+					+ Info->GetDynamicProductionCapacity() * Info->GetDynamicProductionDemandFactor() : 0.f;
 				if (!Gens.IsEmpty()) Gens += TEXT(",");
-				Gens += FString::Printf(TEXT("{\"class\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"canStart\":%s,\"capacity\":%.1f,\"hasFuel\":%s,\"fuelAmount\":%.1f,\"sockets\":[%s]}"),
-					*G->GetClass()->GetName(), L.X / 100.0, L.Y / 100.0, *CanStr, Cap, *FuelStr, FuelAmt, *SocketStr(G));
+				Gens += FString::Printf(TEXT("{\"class\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"canStart\":%s,\"capacity\":%.1f,\"activeProduction\":%.2f,\"hasFuel\":%s,\"fuelAmount\":%.1f,\"sockets\":[%s]}"),
+					*G->GetClass()->GetName(), L.X / 100.0, L.Y / 100.0, *CanStr, Cap, Active, *FuelStr, FuelAmt, *SocketStr(G));
 				if (++GenN >= 6) break;
 			}
 			for (TObjectIterator<UFGPowerInfoComponent> It; It; ++It)
@@ -3542,7 +3589,8 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonPipes = LR"json(
 	,{"name":"get_pipe_status","description":"Read pipe connectors, fluid contents, flow per minute and head lift for nearby buildables. Coordinates and radius are in meters.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"build_pipe","description":"Snap a pipeline between two nearby fluid ports. The source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. query defaults to Pipeline Mk.1.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
-	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}}
+	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
+	{"name":"reset_power_fuse","description":"Reset the fuse on the circuit at the nearest power connector. Coordinates and search radius are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}}
 	)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
 		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + TEXT("]");
@@ -3632,6 +3680,8 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	}
 	if (ToolName == TEXT("power_check"))
 		return ToolPowerCheck(Args);
+	if (ToolName == TEXT("reset_power_fuse"))
+		return ToolResetPowerFuse(Args);
 	if (ToolName == TEXT("wire"))
 		return ToolWire(Args);
 	if (ToolName == TEXT("get_machine_status"))
