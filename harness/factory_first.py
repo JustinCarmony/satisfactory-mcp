@@ -503,7 +503,7 @@ def stock_burner(run, burner, count=40):
         raise McpError(f"Could not transfer the starter Biomass from player inventory to the burner: {fuel}")
 
 
-def courtyard_supply_plan(run):
+def courtyard_supply_plan(run, *, repeat=False):
     west = run.log["iron_viaduct_plates"]
     east = run.log["iron_viaduct_rods"]
     screw = run.log["iron_viaduct"]
@@ -532,19 +532,31 @@ def courtyard_supply_plan(run):
         raise McpError("Neither starter reserve has Biomass")
     player = run.client.call("get_player_state")["positionMeters"]
     statuses = {}
+    clear_circuits = []
     for item, burner, fuse, machine, buffer, recipe in circuits:
-        for actor in (burner["at"], fuse, machine["at"], buffer["at"], *(cache["at"] for cache in caches)):
-            if math.hypot(player["x"] - actor["x"], player["y"] - actor["y"]) < 12:
-                raise McpError(f"Yielding while the player is near the {item} circuit or starter reserve")
+        actors = (burner["at"], fuse, machine["at"], buffer["at"], *(cache["at"] for cache in caches))
+        courtyard_occupied = (item == "Reinforced Iron Plate"
+                              and -586 <= player["x"] <= -542 and 2358 <= player["y"] <= 2418)
+        if courtyard_occupied or any(math.hypot(player["x"] - actor["x"], player["y"] - actor["y"]) < 12
+                                     for actor in actors):
+            if repeat:
+                continue
+            raise McpError(f"Yielding while the player is near the {item} circuit or starter reserve")
         machine_status_at(run.client, burner["at"], burner_class)
         status = machine_status_at(run.client, machine["at"], machine["built"])
-        if status["recipe"] != recipe:
+        valid_recipes = (recipe, "Recipe_Rotor_C") if repeat and item == "Reinforced Iron Plate" else (recipe,)
+        if status["recipe"] not in valid_recipes:
             raise McpError(f"The recorded {item} machine changed recipe")
         own_standby = item == "Screws" and run.log["stockpile_viaduct_rods"]["screwStandbySet"]
-        if status["isPaused"] and not own_standby:
+        if status["isPaused"] and (repeat or not own_standby):
+            if repeat:
+                continue
             raise McpError(f"Yielding while the {item} machine is on standby without a campaign record")
         statuses[item] = status
-    return circuits, caches, reserves, statuses
+        clear_circuits.append((item, burner, fuse, machine, buffer, recipe))
+    if not clear_circuits:
+        raise McpError("Yielding while all commissioned circuits or starter reserves are in use")
+    return clear_circuits, caches, reserves, statuses
 
 
 def refill_campaign_burner(run, burner, cache, available):
@@ -567,10 +579,11 @@ def refill_campaign_burner(run, burner, cache, available):
     return moved
 
 
-def restore_courtyard_supply(run, plan):
+def restore_courtyard_supply(run, plan, *, checkpoint="courtyard_supply_restored", repeat=False):
     circuits, caches, reserves, statuses = plan
     before = {item: storage_count(run, buffer, item) for item, _, _, _, buffer, _ in circuits}
     receipts = {}
+    player_fuel = inv_counts(run.client).get(FUEL, 0) if repeat else None
     for item, burner, fuse, machine, _, _ in circuits:
         loaded = 0
         for index, cache in enumerate(caches):
@@ -583,13 +596,17 @@ def restore_courtyard_supply(run, plan):
             reply = run.mutate("configure_machine", {**machine["at"], "radius_m": 1, "standby": False})
             if reply["standby"] or reply["machine"] != machine["built"]:
                 raise McpError(f"The campaign Screw standby did not release: {reply}")
-        breaker = run.mutate("reset_power_fuse", {**fuse, "radius_m": 5})
-        if breaker["isTripped"]:
+        breaker = None
+        if not repeat or not statuses[item]["hasPower"]:
+            breaker = run.mutate("reset_power_fuse", {**fuse, "radius_m": 5})
+        if breaker and breaker["isTripped"]:
             raise McpError(f"The {item} circuit is still tripped: {breaker}")
         receipts[item] = {"biomassTransferred": loaded, "fuse": breaker, "bufferBefore": before[item]}
 
-    screw_buffer = circuits[0][4]
-    wait_for_storage(run, screw_buffer, "Screws", before["Screws"] + 4, 60)
+    if not repeat:
+        wait_for_storage(run, circuits[0][4], "Screws", before["Screws"] + 4, 60)
+    elif inv_counts(run.client).get(FUEL, 0) != player_fuel:
+        raise McpError("The player Biomass count changed during the reserve refill")
     for item, _, _, machine, buffer, _ in circuits:
         status = machine_status_at(run.client, machine["at"], machine["built"])
         after = storage_count(run, buffer, item)
@@ -599,11 +616,12 @@ def restore_courtyard_supply(run, plan):
     if [storage_count(run, cache, FUEL) for cache in caches] != reserves:
         raise McpError("Native reserve debits differ from the recorded burner transfers")
     return {
-        "summary": "Refilled the five commissioned circuits and verified fresh Screws in native storage",
+        "summary": ("Topped up clear production circuits from native reserves and verified machine power"
+                    if repeat else "Refilled the five commissioned circuits and verified fresh Screws in native storage"),
         "circuits": receipts,
         "reserveAfter": reserves,
-        "screenshot": run.viewport("courtyard_supply_restored"),
-        "save": run.save("factory_first_courtyard_supply_restored"),
+        "screenshot": run.viewport(checkpoint),
+        "save": run.save(f"factory_first_{checkpoint}"),
     }
 
 
@@ -1861,6 +1879,9 @@ def run_step(run, node, attempt_file=None):
     elif name == "restore_courtyard_supply":
         plan = courtyard_supply_plan(run)
         scenario = lambda: restore_courtyard_supply(run, plan)
+    elif node["scenario"] == "refill_campaign_supply":
+        plan = courtyard_supply_plan(run, repeat=True)
+        scenario = lambda: restore_courtyard_supply(run, plan, checkpoint=name, repeat=True)
     elif name == "stockpile_viaduct_rods":
         rod_stockpile_preflight(run)
     elif name == "start_courtyard_wire":
@@ -1911,11 +1932,14 @@ def main():
                            help="release the hold after inspecting and recovering the named attempt")
     operation.add_argument("--reconcile-interruption", metavar="NODE",
                            help="record a receipt for a held attempt whose game change already landed")
+    parser.add_argument("--refill", action="store_true", help="with --next, top up clear commissioned circuits")
     parser.add_argument("--check-only", action="store_true",
                         help="with --reconcile-interruption, verify the evidence without saving or recording")
     args = parser.parse_args()
     if args.check_only and args.reconcile_interruption is None:
         parser.error("--check-only requires --reconcile-interruption")
+    if args.refill and not args.next:
+        parser.error("--refill requires --next")
     nodes = parse_capabilities(GRAPH)
     attempt_file = STATE_DIR / "attempt.json"
     pause_file = STATE_DIR / "pause"
@@ -1955,12 +1979,18 @@ def main():
                 raise McpError(f"Campaign paused by {pause_file}")
             if status["openingReceiptsMissing"]:
                 raise McpError(f"Complete the opening steps manually: {status['openingReceiptsMissing']}")
-            if not status["next"]:
+            if args.refill and "restore_courtyard_supply" not in status["verified"]:
+                raise McpError("Commission and verify the five supply circuits before a repeat refill")
+            if not status["next"] and not args.refill:
                 print(json.dumps(status, indent=2))
                 return
             run = FactoryRun(args.journal_dir, unattended=True)
             STATE_DIR.mkdir(parents=True, exist_ok=True)
-            node = next(node for node in nodes if node["id"] == status["next"])
+            if args.refill:
+                node = {"id": f"refill_{uuid.uuid4().hex[:8]}", "status": "implemented",
+                        "scenario": "refill_campaign_supply"}
+            else:
+                node = next(node for node in nodes if node["id"] == status["next"])
             run_step(run, node, attempt_file)
             return
 
