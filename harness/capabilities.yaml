@@ -124,9 +124,9 @@ nodes:
     wave: 2
     proves: Place Resource Well Pressurizer + Extractors (Nitrogen Gas), pipe gas + liquid + solids into Blender, and verify output produced.
     prerequisites: [oil_refinery_packager_fuel_power]
-    tools: [build, wire]
+    tools: [get_resource_wells, build, wire, build_pipe, set_recipe]
     scenario: scenario_resource_well_and_blender
-    status: missing
+    status: implemented
     evidence: ""
 
   - id: drop_pods_and_hard_drives

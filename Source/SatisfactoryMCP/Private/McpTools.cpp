@@ -28,6 +28,10 @@
 #include "Resources/FGBuildDescriptor.h"
 #include "Resources/FGResourceDescriptor.h"
 #include "Resources/FGResourceNode.h"
+#include "Resources/FGResourceNodeFrackingCore.h"
+#include "Resources/FGResourceNodeFrackingSatellite.h"
+#include "Buildables/FGBuildableFrackingActivator.h"
+#include "Buildables/FGBuildableFrackingExtractor.h"
 #include "Resources/FGResourceDeposit.h"
 #include "FGWaterVolume.h"
 #include "Components/BrushComponent.h"
@@ -638,6 +642,57 @@ namespace
 			{
 				Result = TEXT("{\"groundZ_m\":null}");
 			}
+		});
+		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
+	}
+
+	TSharedRef<FJsonObject> ResourceWellNodeToJson(AFGResourceNodeBase* Node)
+	{
+		const FVector Location = Node->GetActorLocation() / 100.0;
+		TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		Row->SetNumberField(TEXT("x"), Location.X);
+		Row->SetNumberField(TEXT("y"), Location.Y);
+		Row->SetNumberField(TEXT("z"), Location.Z);
+		Row->SetBoolField(TEXT("occupied"), ReflectBoolField(Node, TEXT("mIsOccupied"), false));
+		return Row;
+	}
+
+	FMcpToolResult ToolResourceWells(const TSharedPtr<FJsonObject>& Args)
+	{
+		FString ResourceFilter;
+		Args->TryGetStringField(TEXT("resource"), ResourceFilter);
+		UWorld* World = GetGameWorld();
+		if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+
+		FString Result;
+		RunOnGameThread([&]()
+		{
+			TArray<TSharedPtr<FJsonValue>> Wells;
+			for (TActorIterator<AFGResourceNodeFrackingCore> It(World); It; ++It)
+			{
+				if (!IsValid(*It)) continue;
+				TArray<AFGResourceNodeFrackingSatellite*> Satellites;
+				It->GetSatellites(Satellites);
+				TArray<TSharedPtr<FJsonValue>> Rows;
+				for (AFGResourceNodeFrackingSatellite* Satellite : Satellites)
+				{
+					if (!IsValid(Satellite)) continue;
+					const FString Resource = ItemName(Satellite->GetResourceClass());
+					if (!ResourceFilter.IsEmpty() && !Resource.Contains(ResourceFilter)) continue;
+					TSharedRef<FJsonObject> Row = ResourceWellNodeToJson(Satellite);
+					Row->SetStringField(TEXT("resource"), Resource);
+					Row->SetBoolField(TEXT("active"), ReflectByteField(Satellite, TEXT("mState"), 0) == FSS_Active);
+					Rows.Add(MakeShared<FJsonValueObject>(Row));
+				}
+				if (Rows.IsEmpty()) continue;
+				TSharedRef<FJsonObject> Well = ResourceWellNodeToJson(*It);
+				Well->SetStringField(TEXT("id"), It->GetPathName());
+				Well->SetArrayField(TEXT("satellites"), Rows);
+				Wells.Add(MakeShared<FJsonValueObject>(Well));
+			}
+			TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+			Root->SetArrayField(TEXT("wells"), Wells);
+			Result = FinishJson(Root);
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
@@ -1440,7 +1495,10 @@ namespace
 
 			// Extractor holograms must snap onto a real resource-node actor: the vanilla
 			// build gun hits the node's collider; a plain ground trace fails NeedsResourceNode.
-			if (H->IsA(AFGResourceExtractorHologram::StaticClass()))
+			const UClass* BuildClass = Cast<UClass>(ReflectObjectField(H, TEXT("mBuildClass")));
+			const bool bWellCore = BuildClass && BuildClass->IsChildOf(AFGBuildableFrackingActivator::StaticClass());
+			const bool bWellSatellite = BuildClass && BuildClass->IsChildOf(AFGBuildableFrackingExtractor::StaticClass());
+			if (bWellCore || bWellSatellite || H->IsA(AFGResourceExtractorHologram::StaticClass()))
 			{
 				AFGResourceNodeBase* BestNode = nullptr;
 				double BestD = 1e9;
@@ -1510,6 +1568,13 @@ namespace
 					}
 					return;
 				}
+			}
+
+			if (bWellCore || bWellSatellite)
+			{
+				H->Destroy();
+				Result = TEXT("{\"error\":\"resource well building must target the matching core or satellite\"}");
+				return;
 			}
 
 			// Prefer a REAL engine trace hit (like the build gun's aim raycast): some
@@ -3616,6 +3681,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"build_pipe","description":"Snap a pipeline between two nearby fluid ports. The source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. query defaults to Pipeline Mk.1.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"reset_power_fuse","description":"Reset the fuse on the circuit at the nearest power connector. Coordinates and search radius are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}}
+		,{"name":"get_resource_wells","description":"List resource well core locations with satellite coordinates, activation, occupancy and resource. Optionally filter satellites by resource name.","inputSchema":{"type":"object","properties":{"resource":{"type":"string"}}}}
 	)json";
 	static const TCHAR* ToolsJsonCommerce = LR"json(
 	,{"name":"get_sink_status","description":"Read AWESOME Sink point balances, the next coupon threshold, and available coupons.","inputSchema":{"type":"object","properties":{}}},
@@ -3687,6 +3753,10 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	if (ToolName == TEXT("list_storages"))
 	{
 		return ToolListStorages(Args);
+	}
+	if (ToolName == TEXT("get_resource_wells"))
+	{
+		return ToolResourceWells(Args);
 	}
 	if (ToolName == TEXT("get_resource_nodes"))
 	{

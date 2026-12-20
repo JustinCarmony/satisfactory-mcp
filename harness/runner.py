@@ -1424,6 +1424,120 @@ def scenario_space_elevator_phases_1_to_5_and_victory(
     )
 
 
+def scenario_resource_well_and_blender(client: McpClient, ctx: dict[str, Any]) -> tuple[str, str]:
+    client.call("unlock_schematic", {"tier": 8})
+    wells = client.call("get_resource_wells", {"resource": "Nitrogen Gas"})["wells"]
+    assert wells, "No Nitrogen Gas resource wells were found"
+    well = min(wells, key=lambda row: math.hypot(row["x"] + 1450, row["y"] - 1220))
+    assert math.hypot(well["x"] + 1450, well["y"] - 1220) < 100 and not well["occupied"], well
+    x, y, z = (well[k] for k in ("x", "y", "z"))
+    client.call("teleport_player", {"x": x - 12, "y": y - 12, "z": z + 6})
+    time.sleep(2)
+    pressurizer = build_with_recipe_cost(
+        client, "Resource Well Pressurizer", x, y, z, allow_synthetic_node_placement=True,
+    )
+    assert pressurizer["nodeSnap"], pressurizer
+
+    # Use the southwestern edge of the well to keep the production platform clear of other satellites.
+    satellite = min(
+        well["satellites"],
+        key=lambda row: math.hypot(row["x"] + 1476, row["y"] - 1257),
+    )
+    sx, sy = satellite["x"], satellite["y"]
+    ox, oy, _ = find_clear_flat_origin(client, sx - 54, sy + 8)
+    plane = max(satellite["z"], z, *(ground_z(client, ox + i * 8, oy + j * 8)
+                for i in range(8) for j in range(5))) + 2.5
+    build_platform(client, ox, oy, plane, 8, 5)
+
+    def place(name: str, dx: float, dy: float, **options: Any) -> dict[str, Any]:
+        return build_with_recipe_cost(client, name, ox + dx, oy + dy, plane + 0.6, **options)
+
+    poles = [place("Power Pole Mk.3", offset, 0) for offset in (10, 48)]
+    pole_positions = [{**pole["at"], "z": pole["at"]["z"] + 10} for pole in poles]
+
+    def link(start: dict[str, float], end: dict[str, float], r1: int = 3, r2: int = 2) -> None:
+        result = client.call("wire", {
+            **{f"{k}1": val for k, val in start.items()}, **{f"{k}2": val for k, val in end.items()},
+            "r1": r1, "r2": r2,
+        })
+        assert result.get("sameCircuit") or result.get("alreadyConnected"), result
+
+    def connect(actor: dict[str, Any], pole_index: int) -> None:
+        status = machine_status_at(client, actor["at"], actor["built"])
+        socket = status["powerSockets"][0]
+        link(pole_positions[pole_index], {axis: socket[f"p{axis}"] for axis in ("x", "y", "z")})
+
+    def load_storage(actor: dict[str, Any], item: str, count: int) -> None:
+        result = client.call("give_item", {"item": item, "count": count, **{
+            f"storage_{key}": value for key, value in actor["at"].items()
+        }})
+        assert result["added"] == count and result["target"] == actor["built"], result
+
+    ensure_items(client, [{"item": "Cable", "count": 120}])
+    link(*pole_positions, r2=3)
+    recipes = client.call("list_recipes", {"item": "Biomass Burner"})["items"]
+    bio = next(row for row in recipes if row["recipe"] == "Recipe_GeneratorBiomass_Automated_C")
+    for ix in range(10):
+        ensure_items(client, bio["ingredients"])
+        burner = place("Desc_GeneratorBiomass_Automated_C", 4 + (ix % 5) * 11, 12 + (ix // 5) * 8)
+        load_storage(burner, "Solid Biofuel", 100)
+        connect(burner, int(ix % 5 >= 2))
+    connect(pressurizer, 1)
+    fuse = client.call("reset_power_fuse", {**pole_positions[1], "radius_m": 3})
+    assert not fuse["isTripped"], fuse
+
+    deadline = time.monotonic() + 100
+    while True:
+        status = next(row for row in client.call("get_resource_wells", {"resource": "Nitrogen Gas"})["wells"]
+                      if row["id"] == well["id"])
+        if all(row["active"] for row in status["satellites"]):
+            break
+        assert time.monotonic() < deadline, status
+        time.sleep(2)
+
+    extractor = build_with_recipe_cost(
+        client, "Resource Well Extractor", sx, sy, satellite["z"], allow_synthetic_node_placement=True,
+    )
+    assert extractor["nodeSnap"], extractor
+    blender = place("Blender", 35, 37, yaw=180, flat_z=plane + 0.51)
+    packager = place("Packager", 10, 33)
+    for actor, recipe in ((blender, "Recipe_NitricAcid_C"), (packager, "Recipe_UnpackageWater_C")):
+        result = client.call("set_recipe", {**actor["at"], "recipe": recipe})
+        assert result["recipe"] == recipe, result
+    connect(blender, 1)
+    connect(packager, 0)
+
+    for actor, item, count in ((blender, "Iron Plate", 10), (packager, "Packaged Water", 30)):
+        ensure_items(client, [{"item": item, "count": count}])
+        added = client.call("transfer_machine_item", {**actor["at"], "slot": "input", "item": item, "count": count})
+        assert added["moved"] == count, added
+
+    def ports(actor: dict[str, Any], direction: str) -> list[dict[str, Any]]:
+        args = {f"near_{axis}": val for axis, val in actor["at"].items()}
+        nearby = client.call("get_pipe_status", {**args, "radius_m": 2})["buildables"]
+        row = next(row for row in nearby if row["class"] == actor["built"])
+        return [port for port in row["ports"] if port["type"] == direction]
+
+    inputs = sorted(ports(blender, "in"), key=lambda port: port["name"])
+    assert len(inputs) == 2, inputs
+    ensure_items(client, [{"item": "Copper Sheet", "count": 120}])
+    pipe_between(client, ports(extractor, "out")[0], inputs[0])
+    pipe_between(client, ports(packager, "out")[0], inputs[1])
+    deadline = time.monotonic() + 180
+    while True:
+        machine = machine_status_at(client, blender["at"], blender["built"])
+        produced = inventory_item_count(machine["outputInventory"], "Nitric Acid")
+        fluids = {port.get("fluid") for port in ports(blender, "in")}
+        if produced > 0 and fluids == {"Nitrogen Gas", "Water"}:
+            break
+        assert time.monotonic() < deadline, (machine, fluids)
+        time.sleep(2)
+    evidence = client.save_capture("resource_well_and_blender", {
+        "mode": "perspective", "x": ox - 22, "y": oy + 75, "z": plane + 44, "yaw": -35, "pitch": -23,
+    })
+    return f"{len(status['satellites'])} satellites activated; piped Nitrogen Gas and Water; produced {produced / 1000:g} m³ Nitric Acid", evidence
+
+
 SCENARIOS = {
     "scenario_awesome_sink_and_shop": scenario_awesome_sink_and_shop,
     "scenario_dimensional_depot": scenario_dimensional_depot,
@@ -1438,6 +1552,7 @@ SCENARIOS = {
     "scenario_overclock_and_somersloop": scenario_overclock_and_somersloop,
     "scenario_pipes_and_water_coal_power": scenario_pipes_and_water_coal_power,
     "scenario_oil_refinery_packager_fuel_power": scenario_oil_refinery_packager_fuel_power,
+    "scenario_resource_well_and_blender": scenario_resource_well_and_blender,
     "scenario_all_hub_tiers_0_to_9": scenario_all_hub_tiers_0_to_9,
     "scenario_space_elevator_phases_1_to_5_and_victory": scenario_space_elevator_phases_1_to_5_and_victory,
 }
