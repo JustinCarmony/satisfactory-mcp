@@ -2104,7 +2104,11 @@ namespace
 
 		McpInternal::FWallet Wallet;
 		if (!Wallet.Read(Args, TEXT("charge_from"), TEXT("none")))
+		{
+			if (Wallet.Mode == TEXT("storage"))
+				return {true, TEXT("{\"error\":\"storage payment requires storage_x, storage_y, storage_z and a positive storage_radius_m if provided\"}")};
 			return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
+		}
 		const FString& ChargeFrom = Wallet.Mode;
 
 		FString Result = TEXT("{\"error\":\"no active game world\"}");
@@ -2205,9 +2209,14 @@ namespace
 					const int32 Multiplier = FMath::Max(1, FMath::CeilToInt(Length / LengthPerCost));
 					for (FItemAmount& Line : Cost) Line.Amount *= Multiplier;
 				}
-				if (Cost.IsEmpty() || !Wallet.Resolve(World) || !Wallet.CanPay(Cost))
+				if (!Wallet.Resolve(World))
 				{
-					Result = TEXT("{\"error\":\"selected wallet cannot cover the power line cost\"}");
+					Result = TEXT("{\"error\":\"selected wire payment inventory unavailable\"}");
+					return;
+				}
+				if (Cost.IsEmpty() || !Wallet.CanPay(Cost))
+				{
+					Result = TEXT("{\"error\":\"insufficient items for the power line cost\"}");
 					return;
 				}
 			}
@@ -2259,6 +2268,15 @@ namespace
 			TSharedRef<FJsonObject> Payment = MakeShared<FJsonObject>();
 			Payment->SetStringField(TEXT("chargedFrom"), ChargeFrom);
 			Payment->SetArrayField(TEXT("charged"), McpInternal::AmountsToJson(Cost));
+			if (ChargeFrom == TEXT("storage") && Wallet.Inventory && Wallet.Inventory->GetOwner())
+			{
+				const FVector Location = Wallet.Inventory->GetOwner()->GetActorLocation() / 100.0;
+				const auto Storage = MakeShared<FJsonObject>();
+				Storage->SetNumberField(TEXT("x"), Location.X);
+				Storage->SetNumberField(TEXT("y"), Location.Y);
+				Storage->SetNumberField(TEXT("z"), Location.Z);
+				Payment->SetObjectField(TEXT("storageAt"), Storage);
+			}
 			Result = FString::Printf(TEXT("{\"built\":\"Build_PowerLine\",\"at\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f},\"sameCircuit\":true,\"a\":%s,\"b\":%s,%s"),
 				WL.X / 100.0, WL.Y / 100.0, WL.Z / 100.0, *AInfo, *BInfo, *FinishJson(Payment).RightChop(1));
 		});

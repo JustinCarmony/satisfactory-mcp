@@ -120,6 +120,38 @@ namespace
 		Job.Reason = Reason;
 	}
 
+	bool CompleteCraft(UWorld* World, UFGWorkBench* Bench, TSubclassOf<UFGRecipe> Recipe, UFGInventoryComponent* Items)
+	{
+		if (!Bench || !Recipe || !Bench->CanProduce(Recipe, Items)) return false;
+
+		McpInternal::FWallet Wallet;
+		Wallet.Inventory = Items;
+		const TArray<FItemAmount> Cost = McpInternal::MergeAmounts(UFGRecipe::GetIngredients(World, Recipe));
+		TArray<FInventoryStack> Products;
+		for (const FItemAmount& Line : UFGRecipe::GetProducts(Recipe))
+		{
+			if (Line.ItemClass && Line.Amount > 0) Products.Emplace(Line.Amount, Line.ItemClass);
+		}
+		if (Products.IsEmpty() || !Wallet.Debit(Cost)) return false;
+
+		// The native workbench award function expects a player bound to the
+		// active UI. Apply the same recipe to the inventory on the game thread.
+		TArray<FItemAmount> Added;
+		if (Items->HasEnoughSpaceForStacks(Products))
+		{
+			for (const FInventoryStack& Stack : Products)
+			{
+				const int32 Count = Items->AddStack(Stack);
+				if (Count != Stack.NumItems) break;
+				Added.Emplace(Stack.Item.GetItemClass(), Count);
+			}
+		}
+		if (Added.Num() == Products.Num()) return true;
+		for (const FItemAmount& Line : Added) Items->Remove(Line.ItemClass, Line.Amount);
+		for (const FItemAmount& Line : Cost) Wallet.Credit(FInventoryStack(Line.Amount, Line.ItemClass));
+		return false;
+	}
+
 	void AdvanceJob()
 	{
 		UWorld* World = Job.World.Get();
@@ -166,12 +198,11 @@ namespace
 		else
 		{
 			const TSubclassOf<UFGRecipe> Recipe(Job.Recipe.Get());
-			if (!Bench || !Recipe || !Bench->CanProduce(Recipe, Items))
+			if (!CompleteCraft(World, Bench, Recipe, Items))
 			{
 				FinishJob(TEXT("stopped"), TEXT("missing ingredients or room for the craft"));
 				return;
 			}
-			Bench->RemoveIngredientsAndAwardRewards(Items, Recipe);
 		}
 		Job.CycleStarted = Now;
 		if (++Job.Completed == Job.Count) FinishJob(TEXT("completed"));
@@ -469,7 +500,34 @@ FMcpToolResult ToolGather(const TSharedPtr<FJsonObject>& Args)
 		{
 			AFGItemPickup* Pickup = NearActor<AFGItemPickup>(World, At, 100.0);
 			if (!Pickup || !CanReach(Player, Pickup, Pickup->GetActorLocation()) || !Pickup->CanBePickedUp(Player)) return;
-			Player->PickUpItem(Pickup);
+			const float Seconds = McpInternal::ReflectFloatField(Pickup, TEXT("mTimeToPickUp"));
+			if (Seconds > 0.0f)
+			{
+				// Collectible actors such as slugs start their own collection timer
+				// in OnUse. PickUpItem is the immediate post-collection path.
+				UObject* Collector = McpInternal::ReflectObjectField(Pickup, TEXT("mCollector"));
+				if (Collector && Collector != Player) return;
+				if (!Collector)
+				{
+					UFunction* Use = Pickup->FindFunction(TEXT("OnUse"));
+					if (!Use) return;
+					FObjectPropertyBase* By = FindFProperty<FObjectPropertyBase>(Use, TEXT("byCharacter"));
+					FStructProperty* StateParam = FindFProperty<FStructProperty>(Use, TEXT("state"));
+					if (!By || !StateParam) return;
+					FUseState State;
+					State.SetUseState(UFGUseState_Valid::StaticClass());
+					State.UseLocation = Pickup->GetActorLocation();
+					FStructOnScope Params(Use);
+					By->SetObjectPropertyValue_InContainer(Params.GetStructMemory(), Player);
+					StateParam->CopyCompleteValue(StateParam->ContainerPtrToValuePtr<void>(Params.GetStructMemory()), &State);
+					Pickup->ProcessEvent(Use, Params.GetStructMemory());
+				}
+				Reply->SetNumberField(TEXT("collectionSeconds"), Seconds);
+			}
+			else
+			{
+				Player->PickUpItem(Pickup);
+			}
 			Reply->SetBoolField(TEXT("requested"), true);
 		}
 		else if (Kind == TEXT("crash_site"))

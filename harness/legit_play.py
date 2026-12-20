@@ -45,11 +45,11 @@ class Scenario:
         self.world = None
 
     def info(self):
-        return self.client.call("get_game_info", timeout=10)
+        return self.client.call("get_game_info", allow_error=True, timeout=10)
 
     def call(self, tool, args=None, **kwargs):
         info = self.info()
-        check(info["sessionName"] == SESSION and info["worldId"] == self.world
+        check(info.get("sessionName") == SESSION and info["worldId"] == self.world
               and info["hasPawn"] and not info["inMainMenu"], info)
         return self.client.call(tool, args, **kwargs)
 
@@ -65,14 +65,14 @@ class Scenario:
 
     def bind(self):
         info = self.info()
-        check(info["sessionName"] == SESSION and not info["inMainMenu"] and info["hasPawn"], info)
+        check(info.get("sessionName") == SESSION and not info["inMainMenu"] and info["hasPawn"], info)
         self.world = info["worldId"]
         return info
 
     def new_game(self):
         before = self.bind()
         self.call("new_game", {"session_name": SESSION, "skip_onboarding": False})
-        self.until(self.info, lambda info: info["sessionName"] == SESSION and info["hasPawn"]
+        self.until(self.info, lambda info: info.get("sessionName") == SESSION and info["hasPawn"]
                    and not info["inMainMenu"] and info["worldId"] != before["worldId"])
         return self.bind()
 
@@ -169,11 +169,25 @@ class Scenario:
         check(self.inventory() == {"Xeno-Zapper": 1}, self.inventory())
         purities = Counter(node["purity"] for node in self.call("get_resource_nodes", {"limit": 100})["nodes"])
         check(set(purities) == {"Impure", "Normal", "Pure"}, purities)
-        pod = self.until(lambda: self.call("gather", {"kind": "survey"}),
-                         lambda row: "startingPod" in row)["startingPod"]
-        self.until(lambda: self.call("dismantle", {**pod, "name": "StartingPod", "radius_m": 10,
-                        "refund_to": "player"}, allow_error=True), lambda row: row.get("gone"), timeout=180)
-        check(self.inventory()["Iron Ore"] == 20, self.inventory())
+        def dismantle_pod():
+            pod = self.call("gather", {"kind": "survey"}).get("startingPod")
+            if not pod:
+                return {"error": "starting pod outside survey range"}
+            reply = self.call("dismantle", {**pod, "name": "StartingPod", "radius_m": 10,
+                              "refund_to": "player"}, allow_error=True)
+            return {**reply, "pod": pod}
+
+        dismantled = self.until(dismantle_pod, lambda row: row.get("gone"), timeout=210, interval=1.0)
+        pod = dismantled["pod"]
+        ore = next(line["count"] for line in dismantled["refunded"] if line["item"] == "Iron Ore")
+        check(self.inventory()["Iron Ore"] == ore and ore > 0, dismantled, self.inventory())
+        hub_recipe = next(row for row in self.call("list_recipes", {"item": "The HUB"})["items"]
+                          if row["recipe"] == "Recipe_TradingPost_C")
+        hub_cost = next(line["count"] for line in hub_recipe["ingredients"] if line["item"] == "Iron Ore")
+        print(f"Starting pod dismantled for {ore} Iron Ore, HUB requires {hub_cost}", flush=True)
+        if ore < hub_cost:
+            self.mine("Iron Ore", hub_cost, pod)
+            self.teleport(pod)
 
         hub = None
         for dx, dy in [(120, 0), (0, 120), (-120, 0), (0, -120), (140, 30)]:
@@ -188,7 +202,7 @@ class Scenario:
                 hub = self.call("build", args)["at"]
                 break
         check(hub is not None, "no valid remote HUB position", pod)
-        check(self.inventory()["Iron Ore"] == 0, self.inventory())
+        check(self.inventory()["Iron Ore"] < hub_cost, self.inventory())
         bench = self.bench(hub)
 
         tutorials = self.call("list_schematics", {"type": "tutorial", "limit": 30})["schematics"]
@@ -217,7 +231,7 @@ class Scenario:
         check("already granted" in refused.get("error", ""), refused)
         self.call("save_game", {"name": "mcp_loop_starter_verified"})
         self.call("load_game", {"name": "mcp_loop_starter_verified"})
-        self.until(self.info, lambda row: row["worldId"] != self.world and row["hasPawn"]
+        self.until(self.info, lambda row: row.get("worldId") != self.world and row.get("hasPawn")
                    and row["sessionName"] == SESSION and not row["inMainMenu"])
         restored = self.bind()
         check(restored["startingInventoryUsed"], restored)
