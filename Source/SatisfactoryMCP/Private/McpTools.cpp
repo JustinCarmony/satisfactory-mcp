@@ -1834,7 +1834,7 @@ namespace
 				}
 				TSharedPtr<FJsonObject> Build = MakeShared<FJsonObject>();
 				Build->Values = (*Input)->Values;
-				for (const TCHAR* Field : {TEXT("charge_from"), TEXT("storage_x"), TEXT("storage_y"), TEXT("storage_z"), TEXT("storage_radius_m")})
+				for (const TCHAR* Field : {TEXT("charge_from"), TEXT("worker"), TEXT("storage_x"), TEXT("storage_y"), TEXT("storage_z"), TEXT("storage_radius_m")})
 				{
 					if (const auto* Setting = Args->Values.Find(Field)) Build->SetField(Field, *Setting);
 					else Build->RemoveField(Field);
