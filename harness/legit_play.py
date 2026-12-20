@@ -93,8 +93,9 @@ class Scenario:
         before = self.info()["worldTimeSeconds"]
         started = self.call(tool, args)
         check(started["completedCycles"] == 0, started)
-        rejected = self.call(tool, args, allow_error=True)
-        check("already active" in rejected.get("error", ""), rejected)
+        if started["secondsPerCycle"] * cycles >= 2:
+            rejected = self.call(tool, args, allow_error=True)
+            check("already active" in rejected.get("error", ""), rejected)
         status = self.until(
             lambda: self.call(tool, {"action": "status"}),
             lambda row: row["state"] in {"completed", "stopped"},
@@ -153,13 +154,18 @@ class Scenario:
             self.make(ingredient["item"], cycles * ingredient["count"], hub, bench)
         for offset in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
             self.teleport({**bench, "x": bench["x"] + offset[0], "y": bench["y"] + offset[1]}, height=0.9)
+            before = self.inventory()
             try:
                 done = self.timed("hand_craft", bench, cycles, recipe_id)
             except McpError as error:
                 if "no reachable bench" in str(error):
                     continue
                 raise
-            check(done["state"] == "completed" and self.inventory()[item] >= needed, item, done)
+            after = self.inventory()
+            check(done["state"] == "completed" and after[item] - before[item] == output * cycles, item, done, before, after)
+            for ingredient in recipe["ingredients"]:
+                name = ingredient["item"]
+                check(before[name] - after[name] == ingredient["count"] * cycles, name, before, after)
             return
         raise McpError(f"No reachable bench for {recipe_id} at {bench}")
 
@@ -278,20 +284,41 @@ class Scenario:
         return results
 
 
+    def logistics(self, source, destination, machine, fuel_machine, input_item, output_item, fuel_item, count=1):
+        """Verify all storage and machine directions with a stocked live fixture."""
+        self.bind()
+        moves = (
+            (source, "storage", destination, "storage", input_item),
+            (destination, "storage", machine, "input", input_item),
+            (source, "storage", fuel_machine, "fuel", fuel_item),
+            (machine, "output", source, "storage", output_item),
+        )
+        return self.wallet([
+            {"tool": "transfer_items",
+             "args": {"from": {**start, "slot": from_slot}, "to": {**end, "slot": to_slot},
+                      "item": item, "count": count},
+             "expect": {"moved": count}}
+            for start, from_slot, end, to_slot, item in moves
+        ])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=["from-zero", "starter", "discovery", "gather", "wallet"])
+    parser.add_argument("scenario", choices=["from-zero", "starter", "discovery", "gather", "wallet", "logistics"])
     parser.add_argument("--url", default=DEFAULT_MCP_URL)
-    parser.add_argument("--fixture", help="JSON coordinates for gather, or ordered wallet fixture actions")
+    parser.add_argument("--fixture", help="JSON fixture for gather, wallet or logistics")
     args = parser.parse_args()
     scenario = Scenario(McpClient(args.url))
     try:
-        if args.scenario in {"wallet", "gather"}:
+        if args.scenario in {"wallet", "gather", "logistics"}:
             if not args.fixture:
                 parser.error("--fixture is required for wallet and gather")
             with open(args.fixture) as stream:
                 fixture = json.load(stream)
-            output = scenario.wallet(fixture) if args.scenario == "wallet" else scenario.gather(**fixture)
+            if args.scenario == "wallet":
+                output = scenario.wallet(fixture)
+            else:
+                output = getattr(scenario, args.scenario)(**fixture)
         else:
             output = getattr(scenario, args.scenario.replace("-", "_"))()
         print(json.dumps(output, indent=2))

@@ -71,6 +71,10 @@ report elapsed game time. Use `starter` to verify the exact grant and
 refusal after save and reload. `gather` accepts a JSON fixture with a
 `kind` and `point`; `wallet` accepts an ordered JSON list of tool arguments
 and expected results, and checks that the pioneer inventory stays unchanged.
+Use `logistics` with a fixture containing `source`, `destination`, `machine`, and
+`fuel_machine` coordinates, input, output, and fuel item names, and an optional
+`count`. It checks storage-to-storage, storage-to-input, storage-to-fuel,
+and output-to-storage against stocked inventories.
 
 ## Security
 
