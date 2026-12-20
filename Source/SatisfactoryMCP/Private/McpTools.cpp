@@ -653,7 +653,7 @@ namespace
 		Row->SetNumberField(TEXT("x"), Location.X);
 		Row->SetNumberField(TEXT("y"), Location.Y);
 		Row->SetNumberField(TEXT("z"), Location.Z);
-		Row->SetBoolField(TEXT("occupied"), ReflectBoolField(Node, TEXT("mIsOccupied"), false));
+		Row->SetBoolField(TEXT("occupied"), McpInternal::ReflectBoolField(Node, TEXT("mIsOccupied")));
 		return Row;
 	}
 
@@ -681,7 +681,8 @@ namespace
 					if (!ResourceFilter.IsEmpty() && !Resource.Contains(ResourceFilter)) continue;
 					TSharedRef<FJsonObject> Row = ResourceWellNodeToJson(Satellite);
 					Row->SetStringField(TEXT("resource"), Resource);
-					Row->SetBoolField(TEXT("active"), ReflectByteField(Satellite, TEXT("mState"), 0) == FSS_Active);
+					const uint8 State = McpInternal::ReflectByteField(Satellite, TEXT("mState"));
+					Row->SetBoolField(TEXT("active"), State == static_cast<uint8>(EFrackingSatelliteState::FSS_Active));
 					Rows.Add(MakeShared<FJsonValueObject>(Row));
 				}
 				if (Rows.IsEmpty()) continue;
