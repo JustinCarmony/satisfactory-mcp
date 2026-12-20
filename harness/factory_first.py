@@ -349,6 +349,26 @@ class FactoryRun:
     def iron_viaduct(self):
         return build_iron_viaduct_screws(self)
 
+    def stockpile_viaduct_rods(self):
+        screw = self.log["iron_viaduct"]["constructor"]
+        rods = self.log["iron_viaduct_rods"]
+        screws, paused = rod_stockpile_preflight(self)
+        before = storage_count(self, rods["buffer"], "Iron Rod")
+        if not paused:
+            result = self.mutate("configure_machine", {**screw["at"], "radius_m": 1, "standby": True})
+            if result.get("standby") is not True:
+                raise McpError(f"The Screw Constructor did not enter standby: {result}")
+        after = wait_for_storage(self, rods["buffer"], "Iron Rod", before + 2, 60)
+        if not machine_status_at(self.client, screw["at"], screw["built"])["isPaused"]:
+            raise McpError("The Screw Constructor did not stay in standby")
+        return {
+            "summary": f"Reserved {screws} native Screws and retained {after - before} fresh Iron Rods",
+            "screwsReserved": screws, "rodBufferBefore": before, "rodBufferAfter": after,
+            "screwStandbySet": not paused,
+            "screenshot": self.viewport("viaduct_rod_stockpile"),
+            "save": self.save("factory_first_viaduct_rod_stockpile"),
+        }
+
     def restart_plate_production(self):
         plates = self.log["iron_viaduct_plates"]
         return restart_production(
@@ -999,11 +1019,35 @@ def build_iron_viaduct_screws(run):
     }
 
 
+def rod_stockpile_preflight(run):
+    run.guard()
+    viaduct = run.log["iron_viaduct"]
+    screw = viaduct["constructor"]
+    rods = run.log["iron_viaduct_rods"]["constructor"]
+    player = run.client.call("get_player_state")["positionMeters"]
+    if -530 <= player["x"] <= -500 and 2325 <= player["y"] <= 2400:
+        raise McpError("The player is in the east Viaduct work area")
+    screws = storage_count(run, viaduct["buffer"], "Screws")
+    if screws < 500:
+        raise McpError(f"The east buffer has {screws} of 500 required Screws")
+    rod_status = machine_status_at(run.client, rods["at"], rods["built"])
+    screw_status = machine_status_at(run.client, screw["at"], screw["built"])
+    for status, recipe in ((rod_status, "Recipe_IronRod_C"), (screw_status, "Recipe_Screw_C")):
+        if status["recipe"] != recipe or not all(port["connected"] for port in status["connections"]):
+            raise McpError(f"The east span no longer has the recorded recipe and connections: {status}")
+    if not rod_status["hasPower"] or rod_status["isPaused"]:
+        raise McpError("The Rod Constructor must be powered and running to stockpile Rods")
+    return screws, screw_status["isPaused"]
+
+
 def run_step(run, node, attempt_file=None):
     name = node["id"]
     scenario = getattr(run, node["scenario"], None) if node["status"] == "implemented" else None
     if scenario is None:
         raise McpError(f"The council or live verification has not prepared {name} yet")
+    if name == "stockpile_viaduct_rods":
+        rod_stockpile_preflight(run)
+        run.check_takeover()
     attempt = {}
     if attempt_file is not None:
         attempt_id = uuid.uuid4().hex
