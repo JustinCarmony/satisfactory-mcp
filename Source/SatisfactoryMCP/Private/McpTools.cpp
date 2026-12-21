@@ -2310,12 +2310,20 @@ namespace
 				H->DispatchBeginPlay();
 			}
 
+			// Loose ends aim at the real surface below the point, like the build gun does.
+			const auto SurfaceHit = [World](const FVector& P)
+			{
+				FHitResult Hit;
+				FCollisionQueryParams Q(SCENE_QUERY_STAT(McpBeltEnd), false);
+				if (World->LineTraceSingleByChannel(Hit, P + FVector(0.0, 0.0, 300.0), P - FVector(0.0, 0.0, 600.0), ECC_WorldStatic, Q)) return Hit;
+				return MakePointHit(P, nullptr, FVector(0.f, 0.f, 1.f));
+			};
 			const FHitResult HitFrom = OutConn
 				? MakePointHit(P0, OutConn->GetOuterBuildable(), OutConn->GetForwardVector())
-				: MakePointHit(A, nullptr, FVector(0.f, 0.f, 1.f));
+				: SurfaceHit(A);
 			const FHitResult HitTo = InConn
 				? MakePointHit(InConn->GetComponentLocation(), InConn->GetOuterBuildable(), InConn->GetForwardVector())
-				: MakePointHit(B, nullptr, FVector(0.f, 0.f, 1.f));
+				: SurfaceHit(B);
 
 			// Native build modes: read mBuildModeStraight / mBuildModeCurve off the
 			// hologram (blueprint classes, names not hardcoded) and override.
