@@ -42,16 +42,16 @@ idle.
 | `set_worker_status` | `worker, text?, icon?`. Supply text, icon, or both. Text is a single line of up to 80 characters. The active job supplies its own label until it ends. |
 | `despawn_worker` | `name, storage_x, storage_y, storage_z, storage_radius_m?`. Removes an idle worker after its entire inventory fits in the selected storage container. |
 | `teleport_player_to_worker` | `name`. Teleports the human pioneer to a safe ground spot at least 3 m from the named live worker (or beside the HUB when `name` is `"HUB"`), facing the target. Uses the same code path as the in-game menu and never moves or alters workers. |
-| `open_worker_menu` | `open?` (default `true`). Opens, refreshes, or closes the in-game `F8` worker teleport menu and returns the live destination list. |
+| `open_worker_menu` | `open?` (default `true`). Opens, refreshes, or closes the in-game `J` worker teleport menu and returns the live destination list. |
 
-#### In-game worker teleport menu (`F8`)
+#### In-game worker teleport menu (`J`)
 
-While playing in a loaded world, press **`F8`** (unbound in vanilla Satisfactory) to open the **Worker Teleport** overlay menu:
+While playing in a loaded world, press **`J`** (unbound in vanilla Satisfactory; `F8` also works as a secondary alias) to open the **Worker Teleport** overlay menu:
 
 - Lists the **HUB** (when built) and every live worker with its name, colored job icon and role tag, active task or status text, and distance from the pioneer.
 - Refreshes automatically on open (and via the **Refresh** button) to reflect workers spawned or removed since the last open.
 - Clicking any destination teleports only the human pioneer to a clear ground spot at least 3 m from the worker (or beside the HUB), facing the target, and closes the menu. Workers continue running uninterrupted.
-- Press **`F8`**, **`Esc`**, click **Close**, or click outside the dialog to close the menu and return mouse and keyboard control to the game. `F8` is ignored while typing in a text input or when the pause menu is open.
+- Press **`J`**, **`F8`**, **`Esc`**, click **Close**, or click outside the dialog to close the menu and return mouse and keyboard control to the game. Hotkeys are ignored while typing in a text input, when the mouse cursor is active, or when any other Satisfactory menu/pause screen is open.
 
 Worker capacity is five at Project Assembly phase index 0 (Onboarding), then
 grows by two per unlocked phase. For example, Distribution Platform (index 1)

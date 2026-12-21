@@ -460,7 +460,7 @@ namespace
 											.Padding(FMargin(0.f, 2.f, 0.f, 0.f))
 											[
 												SAssignNew(SubtitleText, STextBlock)
-												.Text(FText::FromString(TEXT("Press F8 or Esc to close")))
+												.Text(FText::FromString(TEXT("Press J or Esc to close")))
 												.Font(SubtitleFont)
 												.ColorAndOpacity(FLinearColor(0.68f, 0.74f, 0.82f, 1.f))
 											]
@@ -553,7 +553,7 @@ namespace
 		virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
 		{
 			const FKey Key = InKeyEvent.GetKey();
-			if (!InKeyEvent.IsRepeat() && (Key == EKeys::Escape || Key == EKeys::F8))
+			if (!InKeyEvent.IsRepeat() && (Key == EKeys::Escape || Key == EKeys::J || Key == EKeys::F8))
 			{
 				OnCloseRequested.ExecuteIfBound();
 				return FReply::Handled();
@@ -591,8 +591,8 @@ namespace
 			if (SubtitleText.IsValid())
 			{
 				const FString CountLabel = (WorkerCount == 1)
-					? TEXT("1 live worker  |  F8 or Esc to close")
-					: FString::Printf(TEXT("%d live workers  |  F8 or Esc to close"), WorkerCount);
+					? TEXT("1 live worker  |  J or Esc to close")
+					: FString::Printf(TEXT("%d live workers  |  J or Esc to close"), WorkerCount);
 				SubtitleText->SetText(FText::FromString(CountLabel));
 			}
 
@@ -796,8 +796,7 @@ namespace
 		TWeakObjectPtr<UGameViewportClient> Viewport;
 		FTSTicker::FDelegateHandle TickerHandle;
 		FDelegateHandle WorldTearDownHandle;
-		bool bSwallowF8Up = false;
-		bool bSwallowEscUp = false;
+		FKey SwallowUpKey;
 	};
 
 	FMenuState& State()
@@ -846,6 +845,11 @@ namespace
 			}
 		}
 
+		static bool IsToggleKey(const FKey& Key)
+		{
+			return Key == EKeys::J || Key == EKeys::F8;
+		}
+
 		virtual bool HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent) override
 		{
 			const FKey Key = InKeyEvent.GetKey();
@@ -853,38 +857,33 @@ namespace
 			{
 				if (!InKeyEvent.IsRepeat() && Key == EKeys::Escape)
 				{
-					State().bSwallowEscUp = true;
+					State().SwallowUpKey = Key;
 					McpWorkerMenu::Close();
 					return true;
 				}
-				if (!InKeyEvent.IsRepeat() && Key == EKeys::F8
+				if (!InKeyEvent.IsRepeat() && IsToggleKey(Key)
 					&& !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown()
 					&& !InKeyEvent.IsShiftDown() && !InKeyEvent.IsCommandDown())
 				{
-					State().bSwallowF8Up = true;
+					State().SwallowUpKey = Key;
 					McpWorkerMenu::Close();
 					return true;
 				}
 				return false;
 			}
 
-			if (!InKeyEvent.IsRepeat() && Key == EKeys::F8
+			if (!InKeyEvent.IsRepeat() && IsToggleKey(Key)
 				&& !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown()
 				&& !InKeyEvent.IsShiftDown() && !InKeyEvent.IsCommandDown())
 			{
 				if (IsTypingInEditableText()) return false;
 				UWorld* World = McpInternal::GetGameWorld();
 				if (!IsPlayableWorld(World)) return false;
-				if (APlayerController* PC = World->GetFirstPlayerController())
-				{
-					if (AFGPlayerController* FGPC = Cast<AFGPlayerController>(PC))
-					{
-						if (FGPC->IsPauseMenuOpen()) return false;
-					}
-				}
+				APlayerController* PC = World->GetFirstPlayerController();
+				if (!PC || PC->ShouldShowMouseCursor() || HasOtherActiveUi(PC)) return false;
 				if (McpWorkerMenu::Open())
 				{
-					State().bSwallowF8Up = true;
+					State().SwallowUpKey = Key;
 					return true;
 				}
 			}
@@ -893,15 +892,9 @@ namespace
 
 		virtual bool HandleKeyUpEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent) override
 		{
-			const FKey Key = InKeyEvent.GetKey();
-			if (Key == EKeys::F8 && State().bSwallowF8Up)
+			if (State().SwallowUpKey.IsValid() && InKeyEvent.GetKey() == State().SwallowUpKey)
 			{
-				State().bSwallowF8Up = false;
-				return true;
-			}
-			if (Key == EKeys::Escape && State().bSwallowEscUp)
-			{
-				State().bSwallowEscUp = false;
+				State().SwallowUpKey = FKey();
 				return true;
 			}
 			return false;
@@ -1237,7 +1230,7 @@ FMcpToolResult ToolOpenWorkerMenu(const TSharedPtr<FJsonObject>& Args)
 
 		const auto Reply = MakeShared<FJsonObject>();
 		Reply->SetBoolField(TEXT("open"), McpWorkerMenu::IsOpen());
-		Reply->SetStringField(TEXT("hotkey"), TEXT("F8"));
+		Reply->SetStringField(TEXT("hotkey"), TEXT("J"));
 		Reply->SetArrayField(TEXT("entries"), EntriesToJson(GatherEntries(World)));
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
