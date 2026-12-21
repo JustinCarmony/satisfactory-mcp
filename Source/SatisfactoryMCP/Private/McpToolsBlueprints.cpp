@@ -1190,6 +1190,13 @@ namespace McpBlueprints
 				bFoundPort = (*PiecePtr)->Ports.IsEmpty();
 			};
 
+			auto AppendReason = [](FString& Dst, const FString& Part)
+			{
+				if (Part.IsEmpty()) return;
+				if (!Dst.IsEmpty()) Dst += TEXT("; ");
+				Dst += Part;
+			};
+
 			// Belts & Lifts
 			for (const FBeltDef& B : Doc.Belts)
 			{
@@ -1200,7 +1207,7 @@ namespace McpBlueprints
 				if (!bFromOk || !bToOk)
 				{
 					bWillSnap = false;
-					ConnReason = TEXT("endpoint piece did not pass preview");
+					AppendReason(ConnReason, TEXT("endpoint piece did not pass preview"));
 				}
 				const FString BeltQuery = !B.RecipeName.IsEmpty() ? B.RecipeName : (!B.ProductName.IsEmpty() ? B.ProductName : TEXT("Conveyor Belt Mk.1"));
 				TSubclassOf<UFGRecipe> BeltRecipe;
@@ -1212,7 +1219,7 @@ namespace McpBlueprints
 				{
 					bWillSnap = false;
 					const FString Msg = FString::Printf(TEXT("belt recipe locked or unknown: %s"), *BeltQuery);
-					ConnReason += (ConnReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Msg;
+					AppendReason(ConnReason, Msg);
 					AddUniqueBounded(Out.MissingUnlocks, Msg);
 				}
 				const FString FromKey = B.FromPiece + TEXT(":") + B.FromPort;
@@ -1220,12 +1227,12 @@ namespace McpBlueprints
 				if (!B.FromPort.IsEmpty() && UsedBeltPorts.Contains(FromKey))
 				{
 					bWillSnap = false;
-					ConnReason += TEXT("; duplicate output port usage");
+					AppendReason(ConnReason, TEXT("duplicate output port usage"));
 				}
 				if (!B.ToPort.IsEmpty() && UsedBeltPorts.Contains(ToKey))
 				{
 					bWillSnap = false;
-					ConnReason += TEXT("; duplicate input port usage");
+					AppendReason(ConnReason, TEXT("duplicate input port usage"));
 				}
 				UsedBeltPorts.Add(FromKey);
 				UsedBeltPorts.Add(ToKey);
@@ -1237,14 +1244,14 @@ namespace McpBlueprints
 				if (!bHasFromPort || !bHasToPort)
 				{
 					bWillSnap = false;
-					ConnReason += TEXT("; named belt port not found on piece");
+					AppendReason(ConnReason, TEXT("named belt port not found on piece"));
 				}
 				const double DistCm = FVector::Dist(FromCm, ToCm);
 				const double MaxLenCm = B.bLift ? 4800.0 : 5600.0;
 				if (DistCm > MaxLenCm)
 				{
 					bWillSnap = false;
-					ConnReason += FString::Printf(TEXT("; span %.1f m exceeds max %.1f m"), DistCm / 100.0, MaxLenCm / 100.0);
+					AppendReason(ConnReason, FString::Printf(TEXT("span %.1f m exceeds max %.1f m"), DistCm / 100.0, MaxLenCm / 100.0));
 				}
 
 				// Belt cost calculation: prefer captured exact native multiplier when span length matches capture.
@@ -1424,7 +1431,7 @@ namespace McpBlueprints
 				if (!bFoundA || !bFoundB)
 				{
 					bWillSnap = false;
-					ConnReason += TEXT("; named power socket not found on piece");
+					AppendReason(ConnReason, TEXT("named power socket not found on piece"));
 				}
 				const FString RootA = FindWireRoot(W.FromPiece);
 				const FString RootB = FindWireRoot(W.ToPiece);
@@ -1436,12 +1443,12 @@ namespace McpBlueprints
 					if (++UsedWireSlots.FindOrAdd(KeyA) > MaxA)
 					{
 						bWillSnap = false;
-						ConnReason += FString::Printf(TEXT("; socket %s exceeds max connections (%d)"), *KeyA, MaxA);
+						AppendReason(ConnReason, FString::Printf(TEXT("socket %s exceeds max connections (%d)"), *KeyA, MaxA));
 					}
 					if (++UsedWireSlots.FindOrAdd(KeyB) > MaxB)
 					{
 						bWillSnap = false;
-						ConnReason += FString::Printf(TEXT("; socket %s exceeds max connections (%d)"), *KeyB, MaxB);
+						AppendReason(ConnReason, FString::Printf(TEXT("socket %s exceeds max connections (%d)"), *KeyB, MaxB));
 					}
 				}
 				const double DistCm = FVector::Dist(ACm, BCm);
@@ -1452,7 +1459,7 @@ namespace McpBlueprints
 				if (DistCm > LimitCm)
 				{
 					bWillSnap = false;
-					ConnReason += FString::Printf(TEXT("; wire span %.1f m exceeds max %.1f m"), DistCm / 100.0, LimitCm / 100.0);
+					AppendReason(ConnReason, FString::Printf(TEXT("wire span %.1f m exceeds max %.1f m"), DistCm / 100.0, LimitCm / 100.0));
 				}
 				if (bHasWireRecipe && !bRedundantCircuit)
 				{
@@ -1973,7 +1980,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 				FSocketDef SD;
 				SD.Name = Sock->GetName();
 				SD.LocalOffsetM = (Sock->GetComponentLocation() - B->GetActorLocation()) / 100.0;
-				SD.MaxConnections = FMath::Max(1, McpInternal::ReflectIntField(Sock, TEXT("mMaxNumConnections"), 1));
+				SD.MaxConnections = FMath::Max(1, Sock->GetMaxNumConnections());
 				P.PowerSockets.Add(MoveTemp(SD));
 			}
 

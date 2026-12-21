@@ -82,20 +82,16 @@ def main():
         # Unlock MAM (for overclocking) and Tier 2 first; verify FICSIT Blueprints gate if Tier 4 isn't unlocked yet.
         call("unlock_mam_tree", {"tree": "all", "unlock_all_nodes": True})
         call("unlock_schematic", {"tier": 2})
-        # Give plenty of concrete & plates to build a flat test deck (12 x 10 foundations = 96m x 80m).
-        call("give_item", {"item": "Concrete", "count": 2000})
-        call("give_item", {"item": "Iron Plate", "count": 2000})
-        call("give_item", {"item": "Iron Rod", "count": 1000})
-        call("give_item", {"item": "Wire", "count": 2000})
-        call("give_item", {"item": "Cable", "count": 1000})
-        call("give_item", {"item": "Portable Miner", "count": 5})
+        # Give concrete & plates for the 12x10 deck first so starter inventory slots don't fill up.
+        call("give_item", {"item": "Concrete", "count": 700})
+        call("give_item", {"item": "Iron Plate", "count": 400})
 
-        # Build a clean flat 10x10 foundation deck (80m x 80m) in batches.
+        # Build a clean flat 12x10 foundation deck (96m x 80m) in batches.
         tiles = []
-        for ix in range(10):
+        for ix in range(12):
             for iy in range(10):
                 tiles.append({
-                    "query": "Foundation 1m",
+                    "query": "Recipe_Foundation_8x1_01_C",
                     "x": base_x + ix * 8.0,
                     "y": base_y + iy * 8.0,
                     "z": deck_z,
@@ -104,6 +100,14 @@ def main():
         for start in range(0, len(tiles), 25):
             r = call("build_many", {"items": tiles[start:start + 25]})
             check(r.get("built", 0) == len(tiles[start:start + 25]), r)
+
+        # Now stock remaining materials for fixtures.
+        call("give_item", {"item": "Iron Plate", "count": 400})
+        call("give_item", {"item": "Iron Rod", "count": 400})
+        call("give_item", {"item": "Wire", "count": 500})
+        call("give_item", {"item": "Cable", "count": 400})
+        call("give_item", {"item": "Concrete", "count": 400})
+        call("give_item", {"item": "Portable Miner", "count": 2})
 
         # Build two storage containers on the edge of the deck: one rich wallet, one poor wallet.
         rich = {"x": base_x + 4.0, "y": base_y + 4.0, "z": top_z}
@@ -138,17 +142,17 @@ def main():
         m_stat = call("get_machine_status", {"near_x": m_at["x"], "near_y": m_at["y"], "near_z": m_at["z"], "radius_m": 5})
         check(m_stat.get("machines"), m_stat)
         out_port = next(c for c in m_stat["machines"][0]["connections"] if c["dir"] == "out")
-        # Place smelter 14m along +X or +Y from the miner depending on port offset.
+        # Place smelter on a level 2x2 foundation pad 18m in front of the miner output so the belt is level.
         dx = out_port["cx"] - m_at["x"]
         dy = out_port["cy"] - m_at["y"]
-        if abs(dx) >= abs(dy):
-            sx, sy = m_at["x"] + (16.0 if dx >= 0 else -16.0), m_at["y"]
-            syaw = 0 if dx >= 0 else 180
-        else:
-            sx, sy = m_at["x"], m_at["y"] + (16.0 if dy >= 0 else -16.0)
-            syaw = 90 if dy >= 0 else -90
-        sgz = call("get_ground_z", {"x": sx, "y": sy})["groundZ_m"]
-        sm = call("build", {"query": "Smelter", "x": sx, "y": sy, "z": sgz, "yaw": syaw})
+        ux, uy = (1.0 if dx >= 0 else -1.0, 0.0) if abs(dx) >= abs(dy) else (0.0, 1.0 if dy >= 0 else -1.0)
+        syaw = 0 if ux > 0 else (180 if ux < 0 else (90 if uy > 0 else -90))
+        sx, sy = m_at["x"] + ux * 18.0, m_at["y"] + uy * 18.0
+        fz = m_at["z"] - 0.5
+        for ox in (-4.0, 4.0):
+            for oy in (-4.0, 4.0):
+                call("build", {"query": "Recipe_Foundation_8x1_01_C", "x": sx + ox, "y": sy + oy, "z": fz, "flat_z": fz})
+        sm = call("build", {"query": "Smelter", "x": sx, "y": sy, "z": m_at["z"], "yaw": syaw})
         check("built" in sm, sm)
         sm_at = sm["at"]
         rec = call("set_recipe", {**sm_at, "radius_m": 4, "product": "Iron Ingot"})
@@ -208,7 +212,7 @@ def main():
         ry = base_y + 24.0
         state["row_origin"] = {"x": rx, "y": ry, "z": top_z}
 
-        sp = call("build", {"query": "Conveyor Splitter", "x": rx, "y": ry, "z": top_z, "yaw": 0})
+        sp = call("build", {"query": "Recipe_ConveyorAttachmentSplitter_C", "x": rx, "y": ry, "z": top_z, "yaw": 0})
         check("built" in sp, sp)
 
         sm_positions = [
@@ -378,9 +382,9 @@ def main():
 
     def place_repeat_three():
         rich = state["rich"]
-        # Place 3 copies along +X with step 22m at yaw 90 (each copy spans ~20m in X, 16m in Y).
-        origin = {"x": base_x + 14.0, "y": base_y + 54.0, "z": top_z}
-        repeat = {"count": 3, "step": {"x": 24.0, "y": 0.0, "z": 0.0}}
+        # Place 3 copies along +X with step 28m at yaw 90 (each copy spans 26m in X, 16m in Y).
+        origin = {"x": base_x + 14.0, "y": base_y + 52.0, "z": top_z}
+        repeat = {"count": 3, "step": {"x": 28.0, "y": 0.0, "z": 0.0}}
         prev = call("blueprint_preview", {
             "name": "test_smelter_row", **origin, "yaw": 90, "repeat": repeat,
             "charge_from": "storage", "storage_x": rich["x"], "storage_y": rich["y"], "storage_z": rich["z"],
@@ -407,7 +411,7 @@ def main():
 
         # Verify each of the 3 copies has 3 smelters with recipes, clocks, and connected belts.
         for i in range(3):
-            cx = origin["x"] + i * 24.0
+            cx = origin["x"] + i * 28.0
             cy = origin["y"] + 12.0
             mach = call("get_machine_status", {"near_x": cx, "near_y": cy, "near_z": top_z, "radius_m": 12, "limit": 10})
             smelters = [m for m in mach.get("machines", []) if "Smelter" in m["class"]]
