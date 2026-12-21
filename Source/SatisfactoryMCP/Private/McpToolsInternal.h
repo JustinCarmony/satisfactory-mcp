@@ -117,6 +117,11 @@ FMcpToolResult ToolTeleportPlayerToWorker(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolOpenWorkerMenu(const TSharedPtr<FJsonObject>& Args);
 
 FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args);
+
+// Logistics tools (McpToolsLogistics.cpp)
+FMcpToolResult ToolGetBeltStatus(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolConfigureSmartSplitter(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolConfigureDronePort(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGatherArea(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolRefuelGenerators(const TSharedPtr<FJsonObject>& Args, AMcpWorker* ReachingWorker = nullptr);
 FMcpToolResult ToolFactoryOverview(const TSharedPtr<FJsonObject>& Args);

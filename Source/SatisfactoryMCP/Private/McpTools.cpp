@@ -48,6 +48,7 @@
 #include "Buildables/FGBuildableFactory.h"
 #include "Buildables/FGBuildableManufacturer.h"
 #include "FGFactoryConnectionComponent.h"
+#include "Buildables/FGBuildableConveyorBase.h"
 #include "Hologram/FGConveyorAttachmentHologram.h"
 #include "Hologram/FGPipelineAttachmentHologram.h"
 
@@ -78,6 +79,7 @@
 #include "Engine/SceneCapture2D.h"
 #include "FGTimeSubsystem.h"
 #include "McpCaptureBrightness.h"
+#include "McpLogisticsMath.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "TextureResource.h"
@@ -550,7 +552,8 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, X, Y, Z, Radius, &Product, &Recipe, &Result]()
+		bool bReadbackFailed = false;
+		RunOnGameThread([&World, X, Y, Z, Radius, &Product, &Recipe, &Result, &bReadbackFailed]()
 		{
 			const FVector C(X * 100.0, Y * 100.0, Z * 100.0);
 			AFGBuildableFactory* Mach = Radius >= 0 ? FindFactoryNear(World, C, Radius * 100.0) : nullptr;
@@ -629,23 +632,90 @@ namespace
 				}
 				Manu->SetRecipe(Chosen);
 			}
+			// Read the machine back: only report success when the native active recipe matches.
+			const TSubclassOf<UFGRecipe> Active = CurrentRecipeOf(Manu);
+			bReadbackFailed = Active != Chosen;
 			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
-			Reply->SetBoolField(TEXT("recipeSet"), true);
+			Reply->SetBoolField(TEXT("recipeSet"), !bReadbackFailed);
+			if (bReadbackFailed) Reply->SetStringField(TEXT("error"), TEXT("machine readback does not show the requested recipe"));
 			Reply->SetStringField(TEXT("machine"), Mach->GetClass()->GetName());
 			Reply->SetStringField(TEXT("product"), ChosenName);
 			Reply->SetStringField(TEXT("recipe"), Chosen->GetName());
 			Reply->SetStringField(TEXT("recipeName"), UFGRecipe::GetRecipeName(Chosen).ToString());
+			Reply->SetStringField(TEXT("activeRecipe"), Active ? Active->GetName() : TEXT("none"));
+			Reply->SetNumberField(TEXT("clockPercent"), 100.f * McpInternal::ReflectFloatField(Mach, TEXT("mCurrentPotential"), 1.f));
+			Reply->SetNumberField(TEXT("pendingClockPercent"), 100.f * McpInternal::ReflectFloatField(Mach, TEXT("mPendingPotential"), 1.f));
 			Result = FinishJson(Reply);
+		});
+		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{bReadbackFailed, Result};
+	}
+
+	// Downward trace for one point; returns false when nothing was hit.
+	bool TraceGroundZ(UWorld* World, double X, double Y, double& OutZ)
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(McpGroundZ), false);
+		if (!World->LineTraceSingleByChannel(Hit, FVector(X * 100.0, Y * 100.0, 50000.0), FVector(X * 100.0, Y * 100.0, -50000.0), ECC_WorldStatic, Q))
+			return false;
+		OutZ = Hit.ImpactPoint.Z / 100.0;
+		return true;
+	}
+
+	// Batch form: points [{x,y}] or grid {x0,y0,x1,y1,step_m}, at most McpLogisticsMath::MaxGroundPoints.
+	// Replies with compact [x,y,z|null] rows.
+	FMcpToolResult ToolGroundZBatch(const TSharedPtr<FJsonObject>& Args)
+	{
+		TArray<FVector2D> Points;
+		const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+		const TSharedPtr<FJsonObject>* Grid = nullptr;
+		if (Args->TryGetArrayField(TEXT("points"), List))
+		{
+			if (List->Num() < 1 || List->Num() > McpLogisticsMath::MaxGroundPoints)
+				return {true, TEXT("{\"error\":\"points must hold 1 to 100 {x,y} entries\"}")};
+			for (const TSharedPtr<FJsonValue>& Value : *List)
+			{
+				const TSharedPtr<FJsonObject>* Point = nullptr;
+				double PX = 0, PY = 0;
+				if (!Value->TryGetObject(Point) || !(*Point)->TryGetNumberField(TEXT("x"), PX) || !(*Point)->TryGetNumberField(TEXT("y"), PY))
+					return {true, TEXT("{\"error\":\"each point needs x and y (meters)\"}")};
+				Points.Add(FVector2D(PX, PY));
+			}
+		}
+		else if (Args->TryGetObjectField(TEXT("grid"), Grid))
+		{
+			double X0 = 0, Y0 = 0, X1 = 0, Y1 = 0, Step = 0;
+			if (!(*Grid)->TryGetNumberField(TEXT("x0"), X0) || !(*Grid)->TryGetNumberField(TEXT("y0"), Y0)
+				|| !(*Grid)->TryGetNumberField(TEXT("x1"), X1) || !(*Grid)->TryGetNumberField(TEXT("y1"), Y1)
+				|| !(*Grid)->TryGetNumberField(TEXT("step_m"), Step)
+				|| McpLogisticsMath::ForEachGridPoint(X0, Y0, X1, Y1, Step, McpLogisticsMath::MaxGroundPoints,
+					[&Points](double PX, double PY) { Points.Add(FVector2D(PX, PY)); }) < 0)
+				return {true, TEXT("{\"error\":\"grid needs x0,y0,x1,y1,step_m (meters) giving at most 100 points\"}")};
+		}
+		UWorld* World = GetGameWorld();
+		if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+		FString Result;
+		RunOnGameThread([&World, &Points, &Result]()
+		{
+			FString Rows;
+			for (const FVector2D& Point : Points)
+			{
+				double GroundZ = 0;
+				const bool bHit = TraceGroundZ(World, Point.X, Point.Y, GroundZ);
+				Rows += FString::Printf(TEXT("%s[%.2f,%.2f,%s]"), Rows.IsEmpty() ? TEXT("") : TEXT(","), Point.X, Point.Y,
+					bHit ? *FString::Printf(TEXT("%.2f"), GroundZ) : TEXT("null"));
+			}
+			Result = FString::Printf(TEXT("{\"count\":%d,\"columns\":[\"x\",\"y\",\"groundZ_m\"],\"points\":[%s]}"), Points.Num(), *Rows);
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
 
 	FMcpToolResult ToolGroundZ(const TSharedPtr<FJsonObject>& Args)
 	{
+		if (Args->HasField(TEXT("points")) || Args->HasField(TEXT("grid"))) return ToolGroundZBatch(Args);
 		double X = 0, Y = 0;
 		if (!Args->TryGetNumberField(TEXT("x"), X) || !Args->TryGetNumberField(TEXT("y"), Y))
 		{
-			return {true, TEXT("{\"error\":\"x,y (meters) required\"}")};
+			return {true, TEXT("{\"error\":\"x,y (meters), points or grid required\"}")};
 		}
 		UWorld* World = GetGameWorld();
 		if (!World)
@@ -1637,7 +1707,20 @@ namespace
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
 
-	UFGFactoryConnectionComponent* FindConnectorNear(UWorld* World, const FVector& P, double RadiusUU, bool bWantOutput, FString& OutInfo)
+	FString ConnectorJson(const UFGFactoryConnectionComponent* C, double DistanceCm = -1.0)
+	{
+		if (!C) return TEXT("null");
+		const AFGBuildable* Owner = C->GetOuterBuildable();
+		const FVector At = C->GetComponentLocation() / 100.0;
+		return FString::Printf(TEXT("{\"actor\":\"%s\",\"class\":\"%s\",\"port\":\"%s\",\"at\":{\"x\":%.2f,\"y\":%.2f,\"z\":%.2f}%s,\"connected\":%s}"),
+			Owner ? *Owner->GetName() : TEXT("?"), Owner ? *Owner->GetClass()->GetName() : TEXT("?"), *C->GetName(), At.X, At.Y, At.Z,
+			DistanceCm >= 0.0 ? *FString::Printf(TEXT(",\"distance_m\":%.2f"), DistanceCm / 100.0) : TEXT(""),
+			C->IsConnected() ? TEXT("true") : TEXT("false"));
+	}
+
+	// Nearest connector of the wanted direction within RadiusUU. bFreeOnly skips connectors
+	// that already have a partner (a belt hologram cannot snap to those).
+	UFGFactoryConnectionComponent* FindConnectorNear(UWorld* World, const FVector& P, double RadiusUU, bool bWantOutput, FString& OutInfo, bool bFreeOnly = false)
 	{
 		UFGFactoryConnectionComponent* Best = nullptr;
 		float BestDist = 1e30f;
@@ -1652,21 +1735,14 @@ namespace
 			{
 				if (!C) continue;
 				const bool bOut = C->GetDirection() == EFactoryConnectionDirection::FCD_OUTPUT;
-				if (bOut != bWantOutput) continue;
+				if (bOut != bWantOutput || (bFreeOnly && C->IsConnected())) continue;
 				const float D = FVector::Dist(C->GetComponentLocation(), P);
 				if (D > RadiusUU || D >= BestDist) continue;
 				Best = C;
 				BestDist = D;
 			}
 		}
-		if (Best)
-		{
-			AFGBuildable* Owner = Best->GetOuterBuildable();
-			OutInfo = FString::Printf(TEXT("{\"class\":\"%s\",\"distance_m\":%.1f,\"connected\":%s}"),
-				Owner ? *Owner->GetClass()->GetName() : TEXT("?"),
-				BestDist / 100.0,
-				Best->IsConnected() ? TEXT("true") : TEXT("false"));
-		}
+		if (Best) OutInfo = ConnectorJson(Best, BestDist);
 		return Best;
 	}
 
@@ -2120,7 +2196,8 @@ namespace
 	}
 
 
-	FMcpToolResult ToolBuildBelt(const TSharedPtr<FJsonObject>& Args)
+	// bLooseStart lets a caller start on a bare point instead of a connector (unused by tools today).
+	FMcpToolResult ToolBuildBelt(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* PreviewCost = nullptr, bool bLooseStart = false)
 	{
 		double FX = 0, FY = 0, FZ = 0, TX = 0, TY = 0, TZ = 0;
 		if (!Args->TryGetNumberField(TEXT("from_x"), FX) || !Args->TryGetNumberField(TEXT("from_y"), FY) || !Args->TryGetNumberField(TEXT("from_z"), FZ) ||
@@ -2130,6 +2207,11 @@ namespace
 		}
 		double Radius = 6.0;
 		Args->TryGetNumberField(TEXT("radius_m"), Radius);
+		double FromRadius = Radius, ToRadius = Radius;
+		Args->TryGetNumberField(TEXT("from_radius_m"), FromRadius);
+		Args->TryGetNumberField(TEXT("to_radius_m"), ToRadius);
+		bool bAllowLooseEnd = false;
+		Args->TryGetBoolField(TEXT("allow_loose_end"), bAllowLooseEnd);
 		FString BeltQuery = TEXT("Conveyor Belt Mk.1");
 		Args->TryGetStringField(TEXT("query"), BeltQuery);
 		// mode: "straight" (orthogonal, only 90-degree corners) or "curve" (free spline),
@@ -2164,18 +2246,27 @@ namespace
 		McpInternal::FWallet Wallet;
 		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 		FString Result;
-		RunOnGameThread([&World, FX, FY, FZ, TX, TY, TZ, Radius, &BeltQuery, &BeltMode, MaxSteps, bDry, DryRun, &ViaPts, &Wallet, &Result]()
+		RunOnGameThread([&World, FX, FY, FZ, TX, TY, TZ, FromRadius, ToRadius, bAllowLooseEnd, bLooseStart, PreviewCost, &BeltQuery, &BeltMode, MaxSteps, bDry, DryRun, &ViaPts, &Wallet, &Result]()
 		{
 			const FVector A(FX * 100.0, FY * 100.0, FZ * 100.0);
 			const FVector B(TX * 100.0, TY * 100.0, TZ * 100.0);
-			FString AInfo, BInfo;
-			UFGFactoryConnectionComponent* OutConn = FindConnectorNear(World, A, Radius * 100.0, true, AInfo);
-			UFGFactoryConnectionComponent* InConn = FindConnectorNear(World, B, Radius * 100.0, false, BInfo);
-			const bool bFreeEnd = (OutConn != nullptr) && (InConn == nullptr);
-			if (!OutConn || (!InConn && !bFreeEnd))
+			// Resolve both endpoints before anything is spawned or charged. Only free connectors
+			// count: the hologram cannot snap to a port that already has a partner.
+			FString AInfo, BInfo, Nearest;
+			UFGFactoryConnectionComponent* OutConn = FindConnectorNear(World, A, FromRadius * 100.0, true, AInfo, true);
+			UFGFactoryConnectionComponent* InConn = FindConnectorNear(World, B, ToRadius * 100.0, false, BInfo, true);
+			if (!OutConn && !bLooseStart)
 			{
-				Result = FString::Printf(TEXT("{\"error\":\"connector not found\",\"fromOutput\":%s,\"toInput\":%s}"),
-					OutConn ? *AInfo : TEXT("null"), InConn ? *BInfo : TEXT("null"));
+				FindConnectorNear(World, A, FromRadius * 100.0, true, Nearest);
+				Result = FString::Printf(TEXT("{\"error\":\"from_* does not snap to a free output connector within the radius\",\"nearestOutput\":%s}"),
+					Nearest.IsEmpty() ? TEXT("null") : *Nearest);
+				return;
+			}
+			if (!InConn && !bAllowLooseEnd)
+			{
+				FindConnectorNear(World, B, ToRadius * 100.0, false, Nearest);
+				Result = FString::Printf(TEXT("{\"error\":\"to_* does not snap to a free input connector within the radius; set allow_loose_end to leave a free end\",\"fromOutput\":%s,\"nearestInput\":%s}"),
+					OutConn ? *AInfo : TEXT("null"), Nearest.IsEmpty() ? TEXT("null") : *Nearest);
 				return;
 			}
 
@@ -2207,7 +2298,7 @@ namespace
 				}
 			}
 
-			const FVector P0 = OutConn->GetComponentLocation();
+			const FVector P0 = OutConn ? OutConn->GetComponentLocation() : A;
 			AFGHologram* H = AFGHologram::SpawnHologramFromRecipe(Recipe, Char ? (AActor*)Char : (AActor*)World->GetWorldSettings(), P0, Char);
 			if (!H)
 			{
@@ -2219,10 +2310,20 @@ namespace
 				H->DispatchBeginPlay();
 			}
 
-			const FHitResult HitFrom = MakePointHit(P0, OutConn->GetOuterBuildable(), OutConn->GetForwardVector());
+			// Loose ends aim at the real surface below the point, like the build gun does.
+			const auto SurfaceHit = [World](const FVector& P)
+			{
+				FHitResult Hit;
+				FCollisionQueryParams Q(SCENE_QUERY_STAT(McpBeltEnd), false);
+				if (World->LineTraceSingleByChannel(Hit, P + FVector(0.0, 0.0, 300.0), P - FVector(0.0, 0.0, 600.0), ECC_WorldStatic, Q)) return Hit;
+				return MakePointHit(P, nullptr, FVector(0.f, 0.f, 1.f));
+			};
+			const FHitResult HitFrom = OutConn
+				? MakePointHit(P0, OutConn->GetOuterBuildable(), OutConn->GetForwardVector())
+				: SurfaceHit(A);
 			const FHitResult HitTo = InConn
 				? MakePointHit(InConn->GetComponentLocation(), InConn->GetOuterBuildable(), InConn->GetForwardVector())
-				: MakePointHit(B, nullptr, FVector(0.f, 0.f, 1.f));
+				: SurfaceHit(B);
 
 			// Native build modes: read mBuildModeStraight / mBuildModeCurve off the
 			// hologram (blueprint classes, names not hardcoded) and override.
@@ -2311,10 +2412,32 @@ namespace
 				}
 			}
 
-			Result = CompleteHologram(H, World, TEXT("build_belt"), bDry, Wallet);
-			if (Result.StartsWith(TEXT("{\"built\"")))
+			Result = CompleteHologram(H, World, TEXT("build_belt"), bDry, Wallet, false, PreviewCost);
+			const bool bBuilt = Result.StartsWith(TEXT("{\"built\""));
+			if (bBuilt || Result.StartsWith(TEXT("{\"dryRun\"")))
 			{
-				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\",\"from\":%s,\"to\":%s%s}"), *ProductName, *AInfo, BInfo.IsEmpty() ? TEXT("null") : *BInfo, ModeNote.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(",\"mode\":\"%s\""), *ModeNote));
+				FString Extra = FString::Printf(TEXT(",\"product\":\"%s\",\"from\":%s,\"to\":%s"), *ProductName,
+					OutConn ? *AInfo : TEXT("null"), InConn ? *BInfo : TEXT("null"));
+				if (!OutConn) Extra += TEXT(",\"looseStart\":true");
+				if (!InConn) Extra += TEXT(",\"looseEnd\":true");
+				if (!ModeNote.IsEmpty()) Extra += FString::Printf(TEXT(",\"mode\":\"%s\""), *ModeNote);
+				if (bBuilt)
+				{
+					// Readback: did the placed belt really take both requested ports?
+					Extra += FString::Printf(TEXT(",\"snapped\":{\"from\":%s,\"to\":%s}"),
+						OutConn ? (OutConn->IsConnected() ? TEXT("true") : TEXT("false")) : TEXT("null"),
+						InConn ? (InConn->IsConnected() ? TEXT("true") : TEXT("false")) : TEXT("null"));
+					if (!InConn)
+					{
+						// The new free belt end, so a route can continue from it.
+						// Only a free output on a belt counts, never a nearby machine port.
+						FString Outlet;
+						UFGFactoryConnectionComponent* End = FindConnectorNear(World, B, 300.0, true, Outlet, true);
+						if (End && !Cast<AFGBuildableConveyorBase>(End->GetOuterBuildable())) Outlet.Empty();
+						Extra += FString::Printf(TEXT(",\"outlet\":%s"), Outlet.IsEmpty() ? TEXT("null") : *Outlet);
+					}
+				}
+				Result = Result.Left(Result.Len() - 1) + Extra + TEXT("}");
 			}
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
@@ -4169,8 +4292,8 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"find_buildables","description":"Find buildables by class-name substring and/or radius around a point (meters). Args: name (string), near_x/near_y/near_z (numbers), radius_m (default 100), limit (default 50).","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}}}},
 	{"name":"get_player_inventory","description":"Player inventory: item display names and counts, total slots.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"list_storages","description":"Storage containers with contents (item names, counts). Args: limit (default 25), include_empty (bool), near_x/near_y/near_z + radius_m filter.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"},"include_empty":{"type":"boolean"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"}}}},
-	{"name":"set_recipe","description":"Set a recipe available on the nearest manufacturer. Empty its input and output inventories before assigning a new recipe. recipe selects an exact class or display name, including alternates. product retains substring matching by product name. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z"],"anyOf":[{"required":["recipe"]},{"required":["product"]}]}},
-	{"name":"get_ground_z","description":"Terrain/building surface Z (meters) at x,y via down-ward trace. Args: x,y (meters).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},
+	{"name":"set_recipe","description":"Set a recipe available on the nearest manufacturer. Empty its input and output inventories before assigning a new recipe. recipe selects an exact class or display name, including alternates. product retains substring matching by product name. recipeSet is true only when the machine reads the recipe back; the reply includes activeRecipe and clock. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z"],"anyOf":[{"required":["recipe"]},{"required":["product"]}]}},
+	{"name":"get_ground_z","description":"Terrain/building surface Z (meters) via downward trace. Give x,y for one point, points [{x,y}] or grid {x0,y0,x1,y1,step_m} (corners inclusive) for up to 100 points; batch replies are [x,y,z|null] rows.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"points":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},"grid":{"type":"object","properties":{"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"step_m":{"type":"number","exclusiveMinimum":0}},"required":["x0","y0","x1","y1","step_m"]}},"oneOf":[{"required":["x","y"]},{"required":["points"]},{"required":["grid"]}]}},
 	{"name":"get_resource_nodes","description":"Resource nodes: resource name, purity (Impure/Normal/Pure), location in meters. Args: limit (default 60).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"list_recipes","description":"Game crafting/build recipes (products + ingredients with display names; buildable recipes marked with hologram class). Args: item (substring filter on product names, e.g. 'conveyor'), limit (default 40). Non-buildable recipes report seconds per batch, producers and their base power, alternate status, and unlock state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"limit":{"type":"integer"}}}},
 	{"name":"teleport_player","description":"Teleport the player to x,y,z in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},
@@ -4184,7 +4307,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"set_phase","description":"[CHEAT] Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"give_item","description":"[CHEAT] Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
-	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to OUTPUT connector near from_* and INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
@@ -4223,8 +4346,11 @@ FString FMcpTools::GetToolsListJson()
 		BStr.LeftChopInline(1);
 	}
 	static const TCHAR* ToolsJsonFactory = LR"json(
-	,{"name":"transfer_machine_item","description":"Move an item between player inventory and the nearest factory's input, output, potential, fuel, or storage inventory. to_machine defaults to true. Returns the number moved and resulting inventories' counts. Coordinates are in meters. Supply worker to use its inventory instead.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"slot":{"type":"string","enum":["input","output","potential","fuel","storage"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"to_machine":{"type":"boolean"},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","slot","item"]}},
-	{"name":"configure_machine","description":"Set standby, clock speed and/or production multiplier on the nearest factory. The game applies pending clock and multiplier changes at production-cycle boundaries. Installed Power Shards and Somersloops determine the upper limits.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"standby":{"type":"boolean"},"clock_percent":{"type":"number"},"production_multiplier":{"type":"number"}},"required":["x","y","z"]}}
+	,{"name":"transfer_machine_item","description":"Move real items between a wallet inventory (charge_from: player, storage or worker) and the nearest factory's input, output, potential, fuel, or storage inventory. to_machine defaults to true. The potential inventory holds both Power Shards and Somersloops in typed slots; the game's slot filter decides what fits (research required), and the reply adds maxClockPercent and maxProductionMultiplier. Returns the number moved and resulting counts. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"slot":{"type":"string","enum":["input","output","potential","fuel","storage"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"to_machine":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","slot","item"]}},
+	{"name":"configure_machine","description":"Set standby, clock speed and/or production multiplier on the nearest factory. The game applies pending clock and multiplier changes at production-cycle boundaries. Installed Power Shards and Somersloops determine the upper limits. applied is true (and the call succeeds) only when the machine reads the settings back; the reply includes activeRecipe and clock.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"standby":{"type":"boolean"},"clock_percent":{"type":"number"},"production_multiplier":{"type":"number"}},"required":["x","y","z"]}},
+	{"name":"get_belt_status","description":"Read-only belt or lift check at a point (or up to 8 points): connected source and destination actors and ports, length, tier, items in flight by type, and state from two samples sample_s apart (empty, moving, stalled = items not moving, unconnected_outlet).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"points":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"radius_m":{"type":"number","default":3},"sample_s":{"type":"number","minimum":0.1,"maximum":2,"default":0.5}},"oneOf":[{"required":["x","y","z"]},{"required":["points"]}]}},
+	{"name":"configure_smart_splitter","description":"Set the sort rules of the nearest Smart or Programmable Splitter. outputs has three entries, one per output index; each is an item name or list (Programmable only), or any, none, overflow, any_undefined. Free, like in game. The reply reads the rules back and lists each output's port and what it feeds.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","default":3},"outputs":{"type":"array","minItems":3,"maxItems":3,"items":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}},"required":["x","y","z","outputs"]}},
+	{"name":"configure_drone_port","description":"Pair the nearest drone port with the drone port near pair_*, like the in-game destination picker, and read the pairing back. Drone ports have no native item filter.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"pair_x":{"type":"number"},"pair_y":{"type":"number"},"pair_z":{"type":"number"},"radius_m":{"type":"number","default":5}},"required":["x","y","z","pair_x","pair_y","pair_z"]}}
 	)json";
 	static const TCHAR* ToolsJsonPipes = LR"json(
 	,{"name":"get_pipe_status","description":"Read pipe connectors, fluid contents, flow per minute and head lift for nearby buildables. Coordinates and radius are in meters.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
@@ -4235,7 +4361,7 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonCommerce = LR"json(
 	,{"name":"get_sink_status","description":"Read AWESOME Sink point balances, the next coupon threshold, and available coupons.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"claim_sink_coupons","description":"Print coupons at the AWESOME Sink near x,y,z and collect them into the player inventory. Coupons that cannot fit stay in the sink. Supply worker to receive the items there.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"count":{"type":"integer","minimum":1,"maximum":10000},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]}},
-	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the player inventory. Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","schematic"]}},
+	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the player inventory. Item rewards (part bundles) land in the shop's own inventory, listed as shopInventory; move them with transfer_items from slot shop. Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","schematic"]}},
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts. Supply worker to receive the items there.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["item"]}}
 	)json";
@@ -4245,7 +4371,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"hand_craft","description":"Start, check or cancel a timed job crafting an unlocked recipe at a reachable Crafting Bench or Equipment Workshop. With worker, measure reach from that body and use its inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"recipe":{"type":"string"},"worker":{"type":"string","minLength":1,"maxLength":32}}}},
 	{"name":"gather","description":"Collect a nearby pickup, harvest hand-pickable foliage, or open and collect crash-site loot. survey shows nearby target coordinates. Supply worker to use its inventory by default; it cannot select the player wallet. With worker, measure reach from that body and use its inventory. Timed worker pickups also accept status and cancel.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"kind":{"type":"string","enum":["pickup","foliage","crash_site","survey"],"default":"pickup"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
 	{"name":"initialize_starting_inventory","description":"[CHEAT] Grant the fixed starter kit in a world crate once per save.","inputSchema":{"type":"object","properties":{}},"_meta":{"satisfactory-mcp/cheat":true}},
-	{"name":"transfer_items","description":"Move actual item stacks between worker inventories, storage, a world crate and factory slots.","inputSchema":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","crate","worker","output"]},"radius_m":{"type":"number","default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["slot"],"if":{"properties":{"slot":{"const":"worker"}}},"then":{"required":["worker"]},"else":{"required":["x","y","z"]}},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","worker","input","fuel"]},"radius_m":{"type":"number","default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["slot"],"if":{"properties":{"slot":{"const":"worker"}}},"then":{"required":["worker"]},"else":{"required":["x","y","z"]}},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000,"default":1}},"required":["from","to","item"]}},
+	{"name":"transfer_items","description":"Move actual item stacks between worker inventories, storage, a world crate, the AWESOME Shop's purchased items (from slot shop) and factory slots.","inputSchema":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","crate","worker","output","shop"]},"radius_m":{"type":"number","default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["slot"],"if":{"properties":{"slot":{"const":"worker"}}},"then":{"required":["worker"]},"else":{"required":["x","y","z"]}},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","worker","input","fuel"]},"radius_m":{"type":"number","default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["slot"],"if":{"properties":{"slot":{"const":"worker"}}},"then":{"required":["worker"]},"else":{"required":["x","y","z"]}},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000,"default":1}},"required":["from","to","item"]}},
 	{"name":"spawn_worker","description":"Spawn a named, empty pioneer stand-in in this save. Capacity starts at five and grows by two per unlocked Project Assembly phase. Supply all three coordinates in meters for explicit placement or omit all to spawn nearby. Icon defaults to person. Valid icons: person, mining, build, logistics, gather, power, scout.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":32},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"icon":{"type":"string","enum":["person","mining","build","logistics","gather","power","scout"]}},"required":["name"]}},
 	{"name":"list_workers","description":"List worker positions, tasks, labels, marker icons, colors, visibility and inventories. Reports the current zero-based Project Assembly phase, current worker limit and next phase limit.","inputSchema":{"type":"object","properties":{},"required":[]}},
 	{"name":"despawn_worker","description":"Remove an idle worker after moving its entire inventory to a storage container.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":32},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3}},"required":["name","storage_x","storage_y","storage_z"]}},
@@ -4398,6 +4524,9 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolBuildBelt(Args);
 	}
+	if (ToolName == TEXT("get_belt_status")) return ToolGetBeltStatus(Args);
+	if (ToolName == TEXT("configure_smart_splitter")) return ToolConfigureSmartSplitter(Args);
+	if (ToolName == TEXT("configure_drone_port")) return ToolConfigureDronePort(Args);
 	if (ToolName == TEXT("power_check"))
 		return ToolPowerCheck(Args);
 	if (ToolName == TEXT("reset_power_fuse"))

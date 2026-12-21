@@ -2,6 +2,7 @@
 #include "McpWorker.h"
 
 #include "Buildables/FGBuildableFactory.h"
+#include "Buildables/FGBuildableResourceSinkShop.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "FGCrate.h"
@@ -73,8 +74,11 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 {
 	McpFactory::FTarget Target;
 	if (!Target.Read(Args)) return {true, TEXT("{\"error\":\"valid x,y,z and radius_m required\"}")};
-	FString Slot, Query, WorkerName;
-	if (!McpInternal::ReadWorkerName(Args, WorkerName)) return {true, TEXT("{\"error\":\"invalid worker name\"}")};
+	FString Slot, Query;
+	// The item comes from (or returns to) a real wallet inventory: player, storage or worker.
+	McpInternal::FWallet Wallet;
+	if (!Wallet.Read(Args) || Wallet.Mode == TEXT("depot"))
+		return {true, TEXT("{\"error\":\"charge_from must be player, storage (with storage_x,y,z) or worker\"}")};
 	Args->TryGetStringField(TEXT("slot"), Slot);
 	const TCHAR* Field = McpFactory::InventoryField(Slot);
 	if (!Field || !Args->TryGetStringField(TEXT("item"), Query) || Query.IsEmpty())
@@ -93,18 +97,10 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 		if (!World) return;
 		AFGBuildableFactory* Factory = McpInternal::FindFactoryNear(World, Target.At, Target.RadiusCm);
 		UFGInventoryComponent* Machine = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Factory, Field));
-		UFGInventoryComponent* Player = nullptr;
-		if (WorkerName.IsEmpty())
-		{
-			Player = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(McpInternal::LocalCharacter(World), TEXT("mInventory")));
-		}
-		else if (AMcpWorker* Worker = McpInternal::FindWorker(World, WorkerName))
-		{
-			Player = Worker->GetItems();
-		}
+		UFGInventoryComponent* Player = Wallet.Resolve(World) ? Wallet.Inventory : nullptr;
 		if (!Machine || !Player)
 		{
-			Result = {true, TEXT("{\"error\":\"machine or player inventory unavailable\"}")};
+			Result = {true, TEXT("{\"error\":\"machine or wallet inventory unavailable\"}")};
 			return;
 		}
 		TArray<FString> Near;
@@ -115,6 +111,13 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 
+		// The potential inventory holds both Power Shards and Somersloops in typed slots;
+		// the native filter decides (and requires the matching research).
+		if (bToMachine && Slot == TEXT("potential") && !Machine->IsItemAllowed(Item))
+		{
+			Result = {true, TEXT("{\"error\":\"this machine's shard slots do not accept that item now; the unlocking research may be missing\"}")};
+			return;
+		}
 		UFGInventoryComponent* Source = bToMachine ? Player : Machine;
 		UFGInventoryComponent* Destination = bToMachine ? Machine : Player;
 		const int32 Moved = McpFactory::MoveActualStacks(Source, Destination, Item, Count);
@@ -124,8 +127,13 @@ FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args)
 		Reply->SetStringField(TEXT("item"), McpInternal::ItemName(Item));
 		Reply->SetNumberField(TEXT("requested"), Count);
 		Reply->SetNumberField(TEXT("moved"), Moved);
-		Reply->SetNumberField(WorkerName.IsEmpty() ? TEXT("playerCount") : TEXT("workerCount"), Player->GetNumItems(Item));
+		Reply->SetNumberField(Wallet.Mode == TEXT("worker") ? TEXT("workerCount") : Wallet.Mode == TEXT("storage") ? TEXT("storageCount") : TEXT("playerCount"), Player->GetNumItems(Item));
 		Reply->SetNumberField(TEXT("machineCount"), Machine->GetNumItems(Item));
+		if (Slot == TEXT("potential"))
+		{
+			Reply->SetNumberField(TEXT("maxClockPercent"), 100.f * Factory->GetCurrentMaxPotential());
+			Reply->SetNumberField(TEXT("maxProductionMultiplier"), Factory->GetCurrentMaxProductionBoost());
+		}
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
@@ -172,14 +180,26 @@ FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args)
 		if (bBoost) Factory->SetPendingProductionBoost(static_cast<float>(Boost));
 		if (bPause) Factory->SetIsProductionPaused(bStandby);
 
+		// Read the machine back and only report success when it holds what was requested.
+		const bool bStandbyNow = McpInternal::ReflectBoolField(Factory, TEXT("mIsProductionPaused"));
+		const float PendingPotential = McpInternal::ReflectFloatField(Factory, TEXT("mPendingPotential"), 1.f);
+		const float PendingBoost = McpInternal::ReflectFloatField(Factory, TEXT("mPendingProductionBoost"), 1.f);
+		const bool bApplied = (!bClock || FMath::IsNearlyEqual(PendingPotential, Potential, 1e-3f))
+			&& (!bBoost || FMath::IsNearlyEqual(PendingBoost, static_cast<float>(Boost), 1e-3f))
+			&& (!bPause || bStandbyNow == bStandby);
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetBoolField(TEXT("applied"), bApplied);
+		if (!bApplied) Reply->SetStringField(TEXT("error"), TEXT("machine readback does not match the requested settings"));
 		Reply->SetStringField(TEXT("machine"), Factory->GetClass()->GetName());
-		Reply->SetBoolField(TEXT("standby"), McpInternal::ReflectBoolField(Factory, TEXT("mIsProductionPaused")));
-		Reply->SetNumberField(TEXT("pendingClockPercent"), 100.f * McpInternal::ReflectFloatField(Factory, TEXT("mPendingPotential"), 1.f));
-		Reply->SetNumberField(TEXT("pendingProductionMultiplier"), McpInternal::ReflectFloatField(Factory, TEXT("mPendingProductionBoost"), 1.f));
+		const UClass* Recipe = Cast<UClass>(McpInternal::ReflectObjectField(Factory, TEXT("mCurrentRecipe")));
+		Reply->SetStringField(TEXT("activeRecipe"), Recipe ? Recipe->GetName() : TEXT("none"));
+		Reply->SetBoolField(TEXT("standby"), bStandbyNow);
+		Reply->SetNumberField(TEXT("clockPercent"), 100.f * McpInternal::ReflectFloatField(Factory, TEXT("mCurrentPotential"), 1.f));
+		Reply->SetNumberField(TEXT("pendingClockPercent"), 100.f * PendingPotential);
+		Reply->SetNumberField(TEXT("pendingProductionMultiplier"), PendingBoost);
 		Reply->SetNumberField(TEXT("maxClockPercent"), 100.f * MaxPotential);
 		Reply->SetNumberField(TEXT("maxProductionMultiplier"), MaxBoost);
-		Result = {false, McpInternal::FinishJson(Reply)};
+		Result = {!bApplied, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
 }
@@ -207,12 +227,12 @@ FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args, AMcpWorker
 
 	const bool bFromWorker = FromSlot == TEXT("worker");
 	const bool bToWorker = ToSlot == TEXT("worker");
-	const bool bFromStorage = FromSlot == TEXT("storage") || FromSlot == TEXT("crate");
+	const bool bFromStorage = FromSlot == TEXT("storage") || FromSlot == TEXT("crate") || FromSlot == TEXT("shop");
 	const bool bToStorage = ToSlot == TEXT("storage");
 	if (!(bFromStorage || bFromWorker || FromSlot == TEXT("output"))
 		|| !(bToStorage || bToWorker || ToSlot == TEXT("input") || ToSlot == TEXT("fuel"))
-		|| (FromSlot == TEXT("output") && !bToStorage && !bToWorker))
-		return {true, TEXT("{\"error\":\"transfer from storage, crate or worker to storage, worker, input or fuel; output goes to storage or worker\"}")};
+		|| ((FromSlot == TEXT("output") || FromSlot == TEXT("shop")) && !bToStorage && !bToWorker))
+		return {true, TEXT("{\"error\":\"transfer from storage, crate or worker to storage, worker, input or fuel; output and shop go to storage or worker\"}")};
 
 	FMcpToolResult Result{true, TEXT("{\"error\":\"two distinct inventories within radius required\"}")};
 	McpInternal::RunOnGameThread([&]()
@@ -233,6 +253,20 @@ FMcpToolResult ToolTransferItems(const TSharedPtr<FJsonObject>& Args, AMcpWorker
 				Wallet.StorageAt = Target.At;
 				Wallet.RadiusCm = Target.RadiusCm;
 				return Wallet.Resolve(World) ? Wallet.Inventory : nullptr;
+			}
+			if (Slot == TEXT("shop"))
+			{
+				// AWESOME Shop part bundles wait in the shop's own inventory after purchase.
+				AFGBuildableResourceSinkShop* Shop = nullptr;
+				double Best = FMath::Square(Target.RadiusCm);
+				for (TActorIterator<AFGBuildableResourceSinkShop> It(World); It; ++It)
+				{
+					const double Distance = FVector::DistSquared(It->GetActorLocation(), Target.At);
+					if (Distance > Best) continue;
+					Best = Distance;
+					Shop = *It;
+				}
+				return Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Shop, TEXT("mShopInventory")));
 			}
 			if (Slot == TEXT("crate"))
 			{

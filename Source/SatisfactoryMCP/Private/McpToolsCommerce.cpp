@@ -184,6 +184,13 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		Reply->SetNumberField(TEXT("cost"), Cost);
 		Reply->SetNumberField(TEXT("spent"), Before - Wallet.Count(Coupon));
 		Reply->SetNumberField(Wallet.Mode == TEXT("worker") ? TEXT("workerCoupons") : TEXT("playerCoupons"), Wallet.Count(Coupon));
+		// Item rewards (part bundles) land in the shop's own inventory, not the wallet.
+		if (UFGInventoryComponent* ShopItems = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Shop, TEXT("mShopInventory"))))
+		{
+			TArray<FInventoryStack> Stacks;
+			ShopItems->GetInventoryStacks(Stacks);
+			Reply->SetArrayField(TEXT("shopInventory"), McpInternal::StacksToJson(Stacks));
+		}
 		Result = {false, McpInternal::FinishJson(Reply)};
 	});
 	return Result;
