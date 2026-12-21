@@ -14,7 +14,7 @@ class ToolDiscoveryTests(unittest.TestCase):
         source = TOOLS_CPP.read_text()
         catalog, dispatch = source.split("FMcpToolResult FMcpTools::Call", 1)
         chunks = dict(re.findall(r'(ToolsJson\w+) = LR"json\((.*?)\)json"', catalog, re.S))
-        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual", "Foreman"]
+        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual", "Foreman", "Blueprints"]
         text = (
             chunks["ToolsJsonA"] + chunks["ToolsJsonA2"] + chunks["ToolsJsonB"].rstrip()[:-1]
             + "".join(chunks[f"ToolsJson{name}"] for name in names) + "]"
@@ -79,6 +79,7 @@ class ToolDiscoveryTests(unittest.TestCase):
             ("wire", "charge_from"), ("submit_milestone", "charge_from"),
             ("submit_space_elevator", "charge_from"), ("start_mam_research", "charge_from"),
             ("buy_sink_schematic", "charge_from"), ("gather", "charge_from"), ("dismantle", "refund_to"),
+            ("blueprint_preview", "charge_from"), ("blueprint_place", "charge_from"),
         ):
             with self.subTest(name=name):
                 properties = self.tools[name]["inputSchema"]["properties"]
@@ -143,6 +144,24 @@ class ToolDiscoveryTests(unittest.TestCase):
         self.assertIn("shop", source)
         destination = self.tools["transfer_items"]["inputSchema"]["properties"]["to"]["properties"]["slot"]["enum"]
         self.assertNotIn("shop", destination)
+
+    def test_blueprint_tools_discoverable_and_paid(self):
+        for name in ("blueprint_capture", "blueprint_list", "blueprint_get", "blueprint_preview", "blueprint_place"):
+            with self.subTest(name=name):
+                self.assertIn(name, self.tools)
+                self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        for name in ("blueprint_preview", "blueprint_place"):
+            with self.subTest(name=name):
+                schema = self.tools[name]["inputSchema"]
+                props = schema["properties"]
+                self.assertEqual(props["charge_from"]["enum"], ["player", "storage", "depot", "worker"])
+                self.assertNotIn("none", props["charge_from"]["enum"])
+                self.assertEqual(props["charge_from"]["default"], "player")
+                self.assertEqual(props["repeat"]["properties"]["count"]["maximum"], 16)
+                self.assertEqual({tuple(c["required"]) for c in schema["oneOf"]}, {("name",), ("blueprint",)})
+        cap = self.tools["blueprint_capture"]["inputSchema"]
+        self.assertEqual(cap["required"], ["name"])
+        self.assertEqual(cap["properties"]["radius_m"]["maximum"], 200)
 
 
 if __name__ == "__main__":

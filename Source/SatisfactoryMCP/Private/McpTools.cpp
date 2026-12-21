@@ -408,6 +408,7 @@ namespace
 				if (Items.Num() < Limit)
 				{
 					TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+					J->SetStringField(TEXT("id"), (*It)->GetName());
 					J->SetStringField(TEXT("class"), Cls);
 					J->SetNumberField(TEXT("x"), Loc.X / 100.0);
 					J->SetNumberField(TEXT("y"), Loc.Y / 100.0);
@@ -1245,6 +1246,65 @@ namespace
 		return false;
 	}
 
+	bool FindBuildRecipeForClass(UClass* BuildableClass, TSubclassOf<UFGRecipe>& OutRecipe, FString& OutProduct)
+	{
+		if (!BuildableClass) return false;
+		UClass* RecipeBase = UFGRecipe::StaticClass();
+		for (TObjectIterator<UClass> It; It; ++It)
+		{
+			UClass* RClass = *It;
+			if (!RClass || !IsValid(RClass) || RClass->IsValidLowLevelFast(true) == false) continue;
+			if (RClass == RecipeBase || !RClass->IsChildOf(RecipeBase)) continue;
+			if (RClass->HasAnyClassFlags(EClassFlags::CLASS_Abstract | EClassFlags::CLASS_Deprecated)) continue;
+			const UFGRecipe* CDO = RClass->GetDefaultObject<UFGRecipe>();
+			if (!CDO) continue;
+			for (const FItemAmount& P : CDO->GetProducts())
+			{
+				UClass* PCls = P.ItemClass;
+				if (!PCls || !PCls->IsChildOf(UFGBuildDescriptor::StaticClass())) continue;
+				const TSubclassOf<UFGBuildDescriptor> BuildDesc(PCls);
+				if (!UFGBuildDescriptor::GetHologramClass(BuildDesc)) continue;
+				if (UFGBuildDescriptor::GetBuildClass(BuildDesc) == BuildableClass)
+				{
+					OutRecipe = RClass;
+					OutProduct = UFGItemDescriptor::GetItemName(PCls).ToString();
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	void ApplyHologramYaw(AFGHologram* H, double TargetYaw, const FHitResult& Hit, bool bUpdatePlacement)
+	{
+		if (!H) return;
+		const float CurYaw = H->GetActorRotation().Yaw;
+		const float DeltaDeg = FMath::UnwindDegrees(static_cast<float>(TargetYaw) - CurYaw);
+		if (!FMath::IsNearlyZero(DeltaDeg, 0.5f))
+		{
+			const int32 Step = H->GetRotationStep();
+			if (Step > 0)
+			{
+				const int32 Clicks = FMath::RoundToInt(DeltaDeg / static_cast<float>(Step));
+				if (Clicks != 0) H->ScrollRotate(Clicks, 1);
+			}
+			else
+			{
+				H->ScrollRotate(FMath::RoundToInt(DeltaDeg), 1);
+			}
+			if (bUpdatePlacement)
+			{
+				H->UpdateHologramPlacement(Hit);
+			}
+			const float AfterDeg = FMath::UnwindDegrees(static_cast<float>(TargetYaw) - H->GetActorRotation().Yaw);
+			if (bUpdatePlacement && !FMath::IsNearlyZero(AfterDeg, 1.0f))
+			{
+				H->SetScrollRotateValue(H->GetScrollRotateValue() + FMath::RoundToInt(AfterDeg));
+				H->UpdateHologramPlacement(Hit);
+			}
+		}
+	}
+
 	FString HoloDisqualifierText(AFGHologram* H)
 	{
 		TArray<TSubclassOf<UFGConstructDisqualifier>> Disqs;
@@ -1264,18 +1324,24 @@ namespace
 	// Validate + construct + reconcile build cost against the player inventory.
 	// Destroys the hologram on every path. Returns a JSON result string.
 	FString CompleteHologram(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun,
-		const McpInternal::FWallet& Wallet, bool bAllowSnappedNodePlacement = false, TArray<FItemAmount>* PreviewCost = nullptr)
+		const McpInternal::FWallet& Wallet, bool bAllowSnappedNodePlacement = false,
+		TArray<FItemAmount>* PreviewCost = nullptr, McpInternal::FBuildOutcome* Outcome = nullptr)
 	{
 		if (!H) return FString::Printf(TEXT("{\"error\":\"%s: hologram spawn failed\"}"), *Label);
 
+		const bool bIgnoreUnaffordableDryRun = bDryRun && Outcome && Outcome->bIgnoreUnaffordableDryRun;
+		const bool bIgnoreFloorDryRun = bDryRun && Outcome && Outcome->bIgnoreFloorDryRun;
+		const TArray<FItemAmount> PreCost = McpInternal::MergeAmounts(H->GetCost(true));
+
 		UFGInventoryComponent* Inv = Wallet.Inventory;
-		if (Wallet.Depot)
+		if (bIgnoreUnaffordableDryRun || Wallet.Depot)
 		{
 			Inv = NewObject<UFGInventoryComponent>(World->GetWorldSettings());
-			Inv->Resize(16);
-			for (const FItemAmount& Line : McpInternal::MergeAmounts(H->GetCost(true)))
+			Inv->Resize(FMath::Max(16, PreCost.Num() + 4));
+			for (const FItemAmount& Line : PreCost)
 			{
-				Inv->AddStack(FInventoryStack(FMath::Min(Line.Amount, Wallet.Count(Line.ItemClass)), Line.ItemClass), true);
+				const int32 Amt = bIgnoreUnaffordableDryRun ? Line.Amount : FMath::Min(Line.Amount, Wallet.Count(Line.ItemClass));
+				if (Amt > 0) Inv->AddStack(FInventoryStack(Amt, Line.ItemClass), true);
 			}
 		}
 
@@ -1307,11 +1373,15 @@ namespace
 		}
 
 		H->ValidatePlacementAndCost(Inv);
-		const auto CanIgnoreDisqualifier = [bAllowSnappedNodePlacement](TSubclassOf<UFGConstructDisqualifier> D)
+		const auto CanIgnoreDisqualifier = [bAllowSnappedNodePlacement, bIgnoreUnaffordableDryRun, bIgnoreFloorDryRun](TSubclassOf<UFGConstructDisqualifier> D)
 		{
-			return D && (LowerUnicode(D->GetName()).Contains(TEXT("initializing"))
-				|| UFGConstructDisqualifier::GetIsSoftDisqualifier(D)
-				|| (bAllowSnappedNodePlacement && D->GetFName() == FName(TEXT("FGCDInvalidPlacement"))));
+			if (!D) return false;
+			const FString Name = LowerUnicode(D->GetName());
+			if (Name.Contains(TEXT("initializing")) || UFGConstructDisqualifier::GetIsSoftDisqualifier(D)) return true;
+			if (bAllowSnappedNodePlacement && D->GetFName() == FName(TEXT("FGCDInvalidPlacement"))) return true;
+			if (bIgnoreUnaffordableDryRun && Name.Contains(TEXT("unaffordable"))) return true;
+			if (bIgnoreFloorDryRun && Name.Contains(TEXT("invalidfloor"))) return true;
+			return false;
 		};
 		const TArray<FItemAmount> Cost = McpInternal::MergeAmounts(H->GetCost(true));
 		const bool bCanPay = Wallet.CanPay(Cost);
@@ -1322,10 +1392,20 @@ namespace
 			const FString Dq = HoloDisqualifierText(H);
 			// Mirror the real path: init/soft disqualifiers do not block construction.
 			bool bValid = H->CanConstruct();
+			bool bOverlap = false;
+			TArray<TSubclassOf<UFGConstructDisqualifier>> DqDry;
+			H->GetConstructDisqualifiers(DqDry);
+			for (TSubclassOf<UFGConstructDisqualifier> D : DqDry)
+			{
+				if (!D || UFGConstructDisqualifier::GetIsSoftDisqualifier(D)) continue;
+				const FString DN = LowerUnicode(D->GetName());
+				if (DN.Contains(TEXT("encroaching")) || DN.Contains(TEXT("overlap")) || DN.Contains(TEXT("occupied")))
+				{
+					bOverlap = true;
+				}
+			}
 			if (!bValid)
 			{
-				TArray<TSubclassOf<UFGConstructDisqualifier>> DqDry;
-				H->GetConstructDisqualifiers(DqDry);
 				bValid = DqDry.Num() > 0;
 				for (TSubclassOf<UFGConstructDisqualifier> D : DqDry)
 				{
@@ -1337,6 +1417,19 @@ namespace
 				}
 			}
 			const FVector HL = H->GetActorLocation();
+			const FRotator HR = H->GetActorRotation();
+			const FBox HB = H->GetComponentsBoundingBox(false);
+			if (Outcome)
+			{
+				Outcome->bValid = bValid;
+				Outcome->bCanPay = bCanPay;
+				Outcome->bOverlap = bOverlap;
+				Outcome->Location = HL;
+				Outcome->Rotation = HR;
+				Outcome->Bounds = HB;
+				Outcome->Disqualifiers = Dq;
+				Outcome->Cost = Cost;
+			}
 			H->Destroy();
 			return FString::Printf(TEXT("{\"dryRun\":true,\"valid\":%s,\"reasons\":\"%s\",\"at\":{\"x\":%.2f,\"y\":%.2f,\"z\":%.2f}}"),
 				bValid && bCanPay ? TEXT("true") : TEXT("false"), *McpInternal::McpJsonEscape(Dq), HL.X / 100.0, HL.Y / 100.0, HL.Z / 100.0);
@@ -1366,6 +1459,13 @@ namespace
 			else
 			{
 				const FString Dq = HoloDisqualifierText(H);
+				if (Outcome)
+				{
+					Outcome->bValid = false;
+					Outcome->bCanPay = bCanPay;
+					Outcome->Disqualifiers = Dq;
+					Outcome->Cost = Cost;
+				}
 				H->Destroy();
 				return FString::Printf(TEXT("{\"error\":\"placement rejected by game rules\",\"holoClass\":\"%s\",\"reasons\":\"%s\"}"),
 					*H->GetClass()->GetName(), *Dq);
@@ -1374,6 +1474,11 @@ namespace
 
 		if (!bCanPay || !Wallet.Debit(Cost))
 		{
+			if (Outcome)
+			{
+				Outcome->bCanPay = false;
+				Outcome->Cost = Cost;
+			}
 			H->Destroy();
 			return TEXT("{\"error\":\"selected wallet cannot cover full hologram cost\"}");
 		}
@@ -1382,6 +1487,7 @@ namespace
 		AActor* Built = nullptr;
 		UWorld* BuildWorld = H->GetWorld();
 		const FVector HoloPos = H->GetActorLocation();
+		const FRotator HoloRot = H->GetActorRotation();
 		auto DoConstructOnce = [&](void) -> AActor*
 		{
 			// A default FNetConstructionID{-1,0,0} never gets its construction ACK,
@@ -1437,13 +1543,25 @@ namespace
 
 		const bool bHasBuilt = Built && IsValid(Built);
 		const FVector Loc = bHasBuilt ? Built->GetActorLocation() : HoloPos;
+		const FRotator Rot = bHasBuilt ? Built->GetActorRotation() : HoloRot;
+		if (Outcome)
+		{
+			Outcome->bValid = true;
+			Outcome->bBuilt = true;
+			Outcome->bCanPay = true;
+			Outcome->Location = Loc;
+			Outcome->Rotation = Rot;
+			Outcome->Cost = Cost;
+			Outcome->BuiltActor = bHasBuilt ? Built : nullptr;
+		}
 		const FString Cls = bHasBuilt ? Built->GetClass()->GetName() : TEXT("lightweight-instance");
 		return FString::Printf(TEXT("{\"built\":\"%s\",\"at\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f},\"yaw\":%.0f,\"children\":%d,\"extraCostDeducted\":%d}"),
 			*Cls, Loc.X / 100.0, Loc.Y / 100.0, Loc.Z / 100.0,
-			bHasBuilt ? Built->GetActorRotation().Yaw : 0.f, Children.Num(), Deducted);
+			Rot.Yaw, Children.Num(), Deducted);
 	}
 
-	FMcpToolResult ToolBuild(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* PreviewCost = nullptr)
+	FMcpToolResult ToolBuild(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* PreviewCost = nullptr,
+		McpInternal::FBuildOutcome* Outcome = nullptr, double MaxNodeSnapCm = 12000.0)
 	{
 		FString Query;
 		if (!Args->TryGetStringField(TEXT("query"), Query) || Query.IsEmpty())
@@ -1481,7 +1599,7 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Wallet, PreviewCost, &Result]()
+		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Wallet, PreviewCost, Outcome, MaxNodeSnapCm, &Result]()
 		{
 			TSubclassOf<UFGRecipe> Recipe = nullptr;
 			FString ProductName;
@@ -1534,9 +1652,8 @@ namespace
 				FHitResult WaterHit = MakePointHit(Surface, Water, FVector::UpVector);
 				WaterHit.Component = Water->GetBrushComponent();
 				H->UpdateHologramPlacement(WaterHit);
-				const float Delta = FMath::UnwindDegrees(Yaw - H->GetActorRotation().Yaw);
-				if (!FMath::IsNearlyZero(Delta)) H->ScrollRotate(FMath::RoundToInt(Delta), 1);
-				Result = CompleteHologram(H, World, TEXT("build water extractor"), bDry, Wallet, false, PreviewCost);
+				ApplyHologramYaw(H, Yaw, WaterHit, true);
+				Result = CompleteHologram(H, World, TEXT("build water extractor"), bDry, Wallet, false, PreviewCost, Outcome);
 				return;
 			}
 
@@ -1545,33 +1662,33 @@ namespace
 			if (H->IsA(AFGResourceExtractorHologram::StaticClass()))
 			{
 				AFGResourceNodeBase* BestNode = nullptr;
-				double BestD = 1e9;
+				double BestD = MaxNodeSnapCm * MaxNodeSnapCm;
 				for (TObjectIterator<AFGResourceNodeBase> It; It; ++It)
 				{
 					AFGResourceNodeBase* N = *It;
 					if (!N || !IsValid(N) || N->IsValidLowLevelFast(true) == false) continue;
-				if (N->GetWorld() != World || N->IsA<AFGResourceDeposit>()) continue;
+					if (N->GetWorld() != World || N->IsA<AFGResourceDeposit>()) continue;
 					const double D = FVector::DistSquared(N->GetActorLocation(), Target);
 					if (D < BestD) { BestD = D; BestNode = N; }
 				}
-				if (BestNode && BestD < 12000.0 * 12000.0) // within 120 m
+				if (BestNode)
 				{
 					FVector NodeLoc = BestNode->GetActorLocation();
 					FHitResult NodeHit;
 					bool bRealNodeHit = false;
-				// Trace the selected node's components directly. Deposits and foliage
-				// can occlude the node in a world trace even when it can host a miner.
+					// Trace the selected node's components directly. Deposits and foliage
+					// can occlude the node in a world trace even when it can host a miner.
 					const FVector NUp = NodeLoc + FVector(0, 0, 2000.0);
 					const FVector NDn = NodeLoc - FVector(0, 0, 3000.0);
 					FCollisionQueryParams NP(FName(TEXT("McpNodeTrace")));
-				TArray<UPrimitiveComponent*> Components;
-				BestNode->GetComponents<UPrimitiveComponent>(Components);
-				for (UPrimitiveComponent* Component : Components)
-				{
-					FHitResult Candidate;
-					if (Component && Component->LineTraceComponent(Candidate, NUp, NDn, NP) && H->IsValidHitResult(Candidate))
+					TArray<UPrimitiveComponent*> Components;
+					BestNode->GetComponents<UPrimitiveComponent>(Components);
+					for (UPrimitiveComponent* Component : Components)
+					{
+						FHitResult Candidate;
+						if (Component && Component->LineTraceComponent(Candidate, NUp, NDn, NP) && H->IsValidHitResult(Candidate))
 						{
-						NodeHit = Candidate;
+							NodeHit = Candidate;
 							bRealNodeHit = true;
 							break;
 						}
@@ -1580,28 +1697,28 @@ namespace
 					{
 						NodeLoc.Z += 150.0;
 						NodeHit = MakePointHit(NodeLoc, BestNode, FVector::UpVector);
-					NodeHit.TraceStart = NUp;
-					NodeHit.TraceEnd = NDn;
-					for (UPrimitiveComponent* Component : Components)
+						NodeHit.TraceStart = NUp;
+						NodeHit.TraceEnd = NDn;
+						for (UPrimitiveComponent* Component : Components)
 						{
-						if (!Component) continue;
-						NodeHit.Component = Component;
-						if (H->IsValidHitResult(NodeHit)) break;
+							if (!Component) continue;
+							NodeHit.Component = Component;
+							if (H->IsValidHitResult(NodeHit)) break;
 						}
 					}
 					H->PreHologramPlacement(NodeHit, false);
 					const bool bSnap = H->TrySnapToActor(NodeHit);
 					H->SetHologramLocationAndRotation(NodeHit);
 					H->UpdateHologramPlacement(NodeHit);
-					H->UpdateHologramPlacement(NodeHit);
+					ApplyHologramYaw(H, Yaw, NodeHit, true);
 					const FVector HL = H->GetActorLocation();
-				const bool bUseSyntheticSnap = bAllowSyntheticNodePlacement && bSnap && !bRealNodeHit;
-				Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, bUseSyntheticSnap, PreviewCost);
-				if (Result.StartsWith(TEXT("{\"built\"")) || Result.StartsWith(TEXT("{\"dryRun\"")))
+					const bool bUseSyntheticSnap = bAllowSyntheticNodePlacement && bSnap && !bRealNodeHit;
+					Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, bUseSyntheticSnap, PreviewCost, Outcome);
+					if (Result.StartsWith(TEXT("{\"built\"")) || Result.StartsWith(TEXT("{\"dryRun\"")))
 					{
-					Result = Result.Left(Result.Len() - 1) + FString::Printf(
-						TEXT(",\"product\":\"%s\",\"nodeSnap\":%s,\"syntheticNodeHit\":%s}"),
-						*ProductName, bSnap ? TEXT("true") : TEXT("false"), bRealNodeHit ? TEXT("false") : TEXT("true"));
+						Result = Result.Left(Result.Len() - 1) + FString::Printf(
+							TEXT(",\"product\":\"%s\",\"nodeSnap\":%s,\"syntheticNodeHit\":%s}"),
+							*ProductName, bSnap ? TEXT("true") : TEXT("false"), bRealNodeHit ? TEXT("false") : TEXT("true"));
 					}
 					else if (Result.StartsWith(TEXT("{\"error\"")))
 					{
@@ -1632,22 +1749,11 @@ namespace
 			}
 
 			// One placement pass: game code does snapping, grid alignment and ground adjust.
-			if (bRealHit)
-			{
-				H->UpdateHologramPlacement(PlaceHit);
-			}
-			else
-			{
-				H->UpdateHologramPlacement(MakePointHit(Target, nullptr, FVector::UpVector));
-			}
+			const FHitResult InitialHit = bRealHit ? PlaceHit : MakePointHit(Target, nullptr, FVector::UpVector);
+			H->UpdateHologramPlacement(InitialHit);
 
 			// Apply the requested yaw through the build gun's own rotation input.
-			const float CurYaw = H->GetActorRotation().Yaw;
-			const int32 YawDiff = FMath::RoundToInt(FMath::UnwindDegrees(Yaw - CurYaw));
-			if (YawDiff != 0)
-			{
-				H->ScrollRotate(YawDiff, 1);
-			}
+			ApplyHologramYaw(H, Yaw, InitialHit, !bFlat);
 
 			// flat_z: force the hologram onto one absolute plane (level floors regardless of terrain).
 			if (bFlat)
@@ -1677,7 +1783,7 @@ namespace
 					const double D = FVector::DistSquared(Sum / N, Target);
 					if (D < BestD) { BestD = D; BestLine = B; }
 				}
-				if (BestLine && BestD < 3600.0) // within 36 m of a line
+				if (BestLine && BestD < 3600.0) // within 0.6 m of a line
 				{
 					// Hit straight at the middle of the line, carrying one of its real
 					// primitive components: IsValidHitResult only accepts conveyor hits.
@@ -1698,7 +1804,7 @@ namespace
 				}
 			}
 
-			Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost);
+			Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost, Outcome);
 			if (Result.StartsWith(TEXT("{\"built\"")))
 			{
 				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\"}"), *ProductName);
@@ -1744,6 +1850,102 @@ namespace
 		}
 		if (Best) OutInfo = ConnectorJson(Best, BestDist);
 		return Best;
+	}
+
+	bool DismantleActorCore(UWorld* World, AActor* Target, const McpInternal::FWallet& Wallet, bool bForce,
+		TArray<FInventoryStack>& OutRefunded, TArray<FInventoryStack>& OutOverflow, FString& OutError)
+	{
+		if (!World || !IsValid(Target))
+		{
+			OutError = TEXT("target is no longer valid");
+			return false;
+		}
+		UFunction* CanFn = Target->FindFunction(TEXT("CanDismantle"));
+		UFunction* RefundFn = Target->FindFunction(TEXT("GetDismantleRefund"));
+		UFunction* DismantleFn = Target->FindFunction(TEXT("Dismantle"));
+		bool bCanDismantle = false;
+		if (CanFn) Target->ProcessEvent(CanFn, &bCanDismantle);
+		if (!bCanDismantle || !RefundFn || !DismantleFn)
+		{
+			OutError = TEXT("target cannot be dismantled or refund destination unavailable");
+			return false;
+		}
+		if (Wallet.Inventory && Wallet.Inventory->GetOwner() == Target)
+		{
+			OutError = TEXT("choose a refund destination other than the target being dismantled");
+			return false;
+		}
+
+		FStructOnScope RefundParams(RefundFn);
+		const FArrayProperty* RefundProperty = FindFProperty<FArrayProperty>(RefundFn, TEXT("out_refund"));
+		if (!RefundProperty)
+		{
+			OutError = TEXT("native refund unavailable");
+			return false;
+		}
+		// Free wires were spawned without a build recipe. Suppress any default
+		// wire construction refund so a free line cannot mint Cable.
+		if (Target->IsA<AFGBuildableWire>() && !McpInternal::ReflectObjectField(Target, TEXT("mBuiltWithRecipe")))
+		{
+			if (const FBoolProperty* NoCost = FindFProperty<FBoolProperty>(RefundFn, TEXT("noBuildCostEnabled")))
+				NoCost->SetPropertyValue_InContainer(RefundParams.GetStructMemory(), true);
+		}
+		Target->ProcessEvent(RefundFn, RefundParams.GetStructMemory());
+		const auto& Stacks = *RefundProperty->ContainerPtrToValuePtr<TArray<FInventoryStack>>(RefundParams.GetStructMemory());
+		if (Wallet.Inventory && !Wallet.Inventory->HasEnoughSpaceForStacks(Stacks))
+		{
+			OutError = TEXT("refund inventory cannot hold all items");
+			return false;
+		}
+		if (Wallet.Depot)
+		{
+			TArray<FItemAmount> Amounts;
+			for (const FInventoryStack& Stack : Stacks) Amounts.Emplace(Stack.Item.GetItemClass(), Stack.NumItems);
+			for (const FItemAmount& Line : McpInternal::MergeAmounts(Amounts))
+			{
+				if (Line.Amount + Wallet.Count(Line.ItemClass) <= Wallet.Depot->GetCentralStorageItemLimit(Line.ItemClass)) continue;
+				OutError = TEXT("Depot cannot hold all refund items");
+				return false;
+			}
+		}
+
+		const FVector TargetLocation = Target->GetActorLocation();
+		Target->ProcessEvent(DismantleFn, nullptr);
+		bool bDead = !IsValid(Target) || Target->IsPendingKillPending();
+		if (!bDead && Target->IsA<AFGBuildable>())
+		{
+			// Native factory dismantling can wait for its visual effect before
+			// destroying the actor. Finish the already validated removal
+			// here so its refund and the actor removal share one transaction.
+			bDead = Target->Destroy();
+		}
+		if (!bDead && bForce) bDead = Target->Destroy();
+		if (bDead)
+		{
+			for (const FInventoryStack& Stack : Stacks)
+			{
+				FInventoryStack Remainder = Stack;
+				const int32 Count = Wallet.Credit(Stack);
+				if (Count > 0)
+				{
+					FInventoryStack Added = Stack;
+					Added.NumItems = Count;
+					OutRefunded.Add(Added);
+				}
+				Remainder.NumItems -= Count;
+				if (Remainder.NumItems > 0) OutOverflow.Add(Remainder);
+			}
+			if (!OutOverflow.IsEmpty())
+			{
+				AFGCrate* Crate = nullptr;
+				AFGItemPickup_Spawnable::SpawnInventoryCrate(World, OutOverflow, TargetLocation, {}, Crate);
+			}
+		}
+		else
+		{
+			OutError = TEXT("dismantle did not destroy target actor");
+		}
+		return bDead;
 	}
 
 	FMcpToolResult ToolDismantle(const TSharedPtr<FJsonObject>& Args)
@@ -1809,90 +2011,19 @@ namespace
 					return;
 				}
 			}
-
-			UFunction* CanFn = Target->FindFunction(TEXT("CanDismantle"));
-			UFunction* RefundFn = Target->FindFunction(TEXT("GetDismantleRefund"));
-			UFunction* DismantleFn = Target->FindFunction(TEXT("Dismantle"));
-			bool bCanDismantle = false;
-			if (CanFn) Target->ProcessEvent(CanFn, &bCanDismantle);
-			if (!bCanDismantle || !RefundFn || !DismantleFn || !Wallet.Resolve(World))
+			if (!Wallet.Resolve(World))
 			{
 				Result = TEXT("{\"error\":\"target cannot be dismantled or refund destination unavailable\"}");
 				return;
 			}
-
-			if (Wallet.Inventory && Wallet.Inventory->GetOwner() == Target)
-			{
-				Result = TEXT("{\"error\":\"choose a refund destination other than the target being dismantled\"}");
-				return;
-			}
-
-			FStructOnScope RefundParams(RefundFn);
-			const FArrayProperty* RefundProperty = FindFProperty<FArrayProperty>(RefundFn, TEXT("out_refund"));
-			if (!RefundProperty)
-			{
-				Result = TEXT("{\"error\":\"native refund unavailable\"}");
-				return;
-			}
-			// Free wires were spawned without a build recipe. Suppress any default
-			// wire construction refund so a free line cannot mint Cable.
-			if (Target->IsA<AFGBuildableWire>() && !McpInternal::ReflectObjectField(Target, TEXT("mBuiltWithRecipe")))
-			{
-				if (const FBoolProperty* NoCost = FindFProperty<FBoolProperty>(RefundFn, TEXT("noBuildCostEnabled")))
-					NoCost->SetPropertyValue_InContainer(RefundParams.GetStructMemory(), true);
-			}
-			Target->ProcessEvent(RefundFn, RefundParams.GetStructMemory());
-			const auto& Stacks = *RefundProperty->ContainerPtrToValuePtr<TArray<FInventoryStack>>(RefundParams.GetStructMemory());
-			if (Wallet.Inventory && !Wallet.Inventory->HasEnoughSpaceForStacks(Stacks))
-			{
-				Result = TEXT("{\"error\":\"refund inventory cannot hold all items\"}");
-				return;
-			}
-			if (Wallet.Depot)
-			{
-				TArray<FItemAmount> Amounts;
-				for (const FInventoryStack& Stack : Stacks) Amounts.Emplace(Stack.Item.GetItemClass(), Stack.NumItems);
-				for (const FItemAmount& Line : McpInternal::MergeAmounts(Amounts))
-				{
-					if (Line.Amount + Wallet.Count(Line.ItemClass) <= Wallet.Depot->GetCentralStorageItemLimit(Line.ItemClass)) continue;
-					Result = TEXT("{\"error\":\"Depot cannot hold all refund items\"}");
-					return;
-				}
-			}
-
-			const FVector TargetLocation = Target->GetActorLocation();
-			Target->ProcessEvent(DismantleFn, nullptr);
-			bool bDead = !IsValid(Target) || Target->IsPendingKillPending();
-			if (!bDead && Target->IsA<AFGBuildable>())
-			{
-				// Native factory dismantling can wait for its visual effect before
-				// destroying the actor. Finish the already validated removal
-				// here so its refund and the actor removal share one transaction.
-				bDead = Target->Destroy();
-			}
-			if (!bDead && bForce) bDead = Target->Destroy();
-			TArray<FInventoryStack> Overflow;
 			TArray<FInventoryStack> Refunded;
-			if (bDead)
+			TArray<FInventoryStack> Overflow;
+			FString Error;
+			const bool bDead = DismantleActorCore(World, Target, Wallet, bForce, Refunded, Overflow, Error);
+			if (!bDead && !Error.IsEmpty() && Refunded.IsEmpty())
 			{
-				for (const FInventoryStack& Stack : Stacks)
-				{
-					FInventoryStack Remainder = Stack;
-					const int32 Count = Wallet.Credit(Stack);
-					if (Count > 0)
-					{
-						FInventoryStack Added = Stack;
-						Added.NumItems = Count;
-						Refunded.Add(Added);
-					}
-					Remainder.NumItems -= Count;
-					if (Remainder.NumItems > 0) Overflow.Add(Remainder);
-				}
-				if (!Overflow.IsEmpty())
-				{
-					AFGCrate* Crate = nullptr;
-					AFGItemPickup_Spawnable::SpawnInventoryCrate(World, Overflow, TargetLocation, {}, Crate);
-				}
+				Result = FString::Printf(TEXT("{\"error\":\"%s\"}"), *McpJsonEscape(Error));
+				return;
 			}
 			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 			Reply->SetStringField(TEXT("dismantled"), Cls);
@@ -1900,7 +2031,6 @@ namespace
 			Reply->SetArrayField(TEXT("refunded"), StacksToJson(Refunded));
 			Reply->SetArrayField(TEXT("overflow"), StacksToJson(Overflow));
 			Result = FinishJson(Reply);
-
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{Result.StartsWith(TEXT("{\"error\"")), Result};
 	}
@@ -2473,7 +2603,7 @@ namespace
 		return Best;
 	}
 
-	FMcpToolResult ToolWire(const TSharedPtr<FJsonObject>& Args)
+	FMcpToolResult ToolWire(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost = nullptr)
 	{
 		double AX = 0, AY = 0, AZ = 0, BX = 0, BY = 0, BZ = 0, RA = 12.0, RB = 12.0;
 		if (!Args->TryGetNumberField(TEXT("x1"), AX) || !Args->TryGetNumberField(TEXT("y1"), AY) || !Args->TryGetNumberField(TEXT("z1"), AZ) ||
@@ -2645,6 +2775,7 @@ namespace
 					bConn ? TEXT("true") : TEXT("false"), bSame ? TEXT("true") : TEXT("false"), *AInfo, *BInfo);
 				return;
 			}
+			if (OutCost) *OutCost = Cost;
 			TSharedRef<FJsonObject> Payment = MakeShared<FJsonObject>();
 			Payment->SetStringField(TEXT("chargedFrom"), ChargeFrom);
 			Payment->SetArrayField(TEXT("charged"), McpInternal::AmountsToJson(Cost));
@@ -4387,8 +4518,15 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"build_row","description":"Pay for an evenly spaced row, then set an optional recipe and link adjacent conveyor ports or a local power-pole row. An aggregate check reserves link materials first; only successfully built parts are charged.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":32},"spacing_m":{"type":"number"},"direction_deg":{"type":"number"},"yaw":{"type":"number"},"recipe":{"type":"string"},"belt":{"type":"string"},"power":{"type":"boolean"},"power_offset_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["query","x","y","z","count","spacing_m"]}},
 	{"name":"factory_overview","description":"Read grouped production, power circuits, generator fuel, storage totals and progression in one call. Optional near and radius_m filter factory data; progression stays global.","inputSchema":{"type":"object","properties":{"near":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"radius_m":{"type":"number"}},"required":[]}}
 )json";
+	static const TCHAR* ToolsJsonBlueprints = LR"json(,
+	{"name":"blueprint_capture","description":"Read-only capture of existing buildables (machines, splitters, mergers, poles, storages, belts, lifts, pipes, wires, and optional foundations) into a named blueprint saved under Saved/SatisfactoryMCP/Blueprints. Specify anchor+radius_m or ids[]. Records class, recipe, clock, shards, somersloops, smart-splitter rules, relative transform, and piece-to-piece connections; marks uncapturable or external links.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","minimum":1,"maximum":200,"default":30},"ids":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},"include_foundations":{"type":"boolean","default":false},"overwrite":{"type":"boolean","default":true}},"required":["name"]}},
+	{"name":"blueprint_list","description":"List saved blueprints from Saved/SatisfactoryMCP/Blueprints with piece, belt, pipe, and wire counts.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}}},
+	{"name":"blueprint_get","description":"Read a saved blueprint JSON by name from Saved/SatisfactoryMCP/Blueprints.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"]}},
+	{"name":"blueprint_preview","description":"Dry-run a saved blueprint (by name) or inline blueprint JSON at anchor x,y,z, yaw (multiple of 90 deg), and optional repeat {count, step}. Reports per-piece ground height, floor type, overlap, connection snap feasibility, unlock requirements (including FICSIT Blueprints), and total cost vs chosen wallet. Changes nothing.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":16,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}},
+	{"name":"blueprint_place","description":"Run blueprint_preview first and, only if all pieces and unlocks (including FICSIT Blueprints) pass, place all copies through normal paid build paths (foundations, machines, splitters, poles, recipes, shards/somersloops, clocks, belts, pipes, wires) and verify counts and connections. On mid-way failure, dismantles what this call placed with normal refunds and reports any leftover.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":16,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}}
+)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue)
@@ -4403,7 +4541,8 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 			TEXT("build_belt"), TEXT("build_pipe"), TEXT("wire"), TEXT("dismantle"), TEXT("submit_milestone"),
 			TEXT("submit_space_elevator"), TEXT("start_mam_research"), TEXT("buy_sink_schematic"),
 			TEXT("transfer_machine_item"), TEXT("claim_sink_coupons"), TEXT("withdraw_depot"),
-			TEXT("worker_queue"), TEXT("gather_area"), TEXT("refuel_generators"), TEXT("build_row")
+			TEXT("worker_queue"), TEXT("gather_area"), TEXT("refuel_generators"), TEXT("build_row"),
+			TEXT("blueprint_preview"), TEXT("blueprint_place")
 		};
 		if (!Algo::AnyOf(WorkerTools, [&](const TCHAR* Tool) { return ToolName == Tool; }))
 			return {true, TEXT("{\"error\":\"this tool does not accept a worker argument\"}")};
@@ -4427,6 +4566,11 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 		}
 	}
 
+	if (ToolName == TEXT("blueprint_capture")) return ToolBlueprintCapture(Args);
+	if (ToolName == TEXT("blueprint_list")) return ToolBlueprintList(Args);
+	if (ToolName == TEXT("blueprint_get")) return ToolBlueprintGet(Args);
+	if (ToolName == TEXT("blueprint_preview")) return ToolBlueprintPreview(Args);
+	if (ToolName == TEXT("blueprint_place")) return ToolBlueprintPlace(Args);
 	if (ToolName == TEXT("worker_queue")) return ToolWorkerQueue(Args);
 	if (ToolName == TEXT("gather_area")) return ToolGatherArea(Args);
 	if (ToolName == TEXT("refuel_generators")) return ToolRefuelGenerators(Args);
@@ -4706,13 +4850,38 @@ namespace McpInternal
 	{
 		return ::ResolveBuildRecipe(Query, Recipe, Product, Near);
 	}
+	bool FindBuildRecipeForClass(UClass* BuildableClass, TSubclassOf<UFGRecipe>& OutRecipe, FString& OutProduct)
+	{
+		return ::FindBuildRecipeForClass(BuildableClass, OutRecipe, OutProduct);
+	}
 	FHitResult MakePointHit(const FVector& Position, AActor* Actor, const FVector& Normal)
 	{
 		return ::MakePointHit(Position, Actor, Normal);
 	}
-	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet)
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet, TArray<FItemAmount>* OutCost)
 	{
-		return ::CompleteHologram(Hologram, World, Label, bDryRun, Wallet);
+		return ::CompleteHologram(Hologram, World, Label, bDryRun, Wallet, false, OutCost, nullptr);
+	}
+	FMcpToolResult BuildPieceInternal(const TSharedPtr<FJsonObject>& Args, FBuildOutcome* OutOutcome, double MaxNodeSnapCm)
+	{
+		return ::ToolBuild(Args, nullptr, OutOutcome, MaxNodeSnapCm);
+	}
+	FMcpToolResult BuildBeltInternal(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost)
+	{
+		return ::ToolBuildBelt(Args, OutCost, false);
+	}
+	FMcpToolResult WireInternal(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost)
+	{
+		return ::ToolWire(Args, OutCost);
+	}
+	FMcpToolResult SetRecipeInternal(const TSharedPtr<FJsonObject>& Args)
+	{
+		return ::ToolSetRecipe(Args);
+	}
+	bool DismantleActorWithRefund(UWorld* World, AActor* Target, const FWallet& Wallet,
+		TArray<FInventoryStack>& OutRefunded, TArray<FInventoryStack>& OutOverflow, FString& OutError)
+	{
+		return ::DismantleActorCore(World, Target, Wallet, false, OutRefunded, OutOverflow, OutError);
 	}
 	FString HoloDisqualifierText(AFGHologram* Hologram) { return ::HoloDisqualifierText(Hologram); }
 

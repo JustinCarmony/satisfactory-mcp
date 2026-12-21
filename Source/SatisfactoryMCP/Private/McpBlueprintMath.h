@@ -1,0 +1,160 @@
+#pragma once
+
+#include <cmath>
+#include <cstddef>
+
+// Engine-free helpers for the blueprint tools, unit-tested in harness/test_blueprint_math.cpp.
+namespace McpBlueprintMath
+{
+	inline constexpr int MaxBlueprintPieces = 128;
+	inline constexpr int MaxBlueprintLinks = 256;
+	inline constexpr int MaxRepeatCount = 16;
+	inline constexpr int MaxTotalPreviewPieces = 512;
+	inline constexpr double MaxCaptureRadiusM = 200.0;
+	inline constexpr int MaxPreviewReasons = 32;
+	inline constexpr int MaxNameLength = 64;
+
+	// Safe filename-friendly blueprint name: starts with [A-Za-z0-9], then [A-Za-z0-9_-], 1..64 chars.
+	inline bool IsValidBlueprintName(const char* Name)
+	{
+		if (!Name || !Name[0]) return false;
+		auto IsAlnum = [](char C)
+		{
+			return (C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z') || (C >= '0' && C <= '9');
+		};
+		if (!IsAlnum(Name[0])) return false;
+		int Len = 0;
+		for (const char* P = Name; *P; ++P)
+		{
+			if (++Len > MaxNameLength) return false;
+			const char C = *P;
+			if (!IsAlnum(C) && C != '_' && C != '-') return false;
+		}
+		return Len >= 1;
+	}
+
+	// Normalize angle in degrees to (-180, 180].
+	inline double NormalizeYawDeg(double YawDeg)
+	{
+		if (!std::isfinite(YawDeg)) return 0.0;
+		double A = std::fmod(YawDeg, 360.0);
+		if (A <= -180.0) A += 360.0;
+		if (A > 180.0) A -= 360.0;
+		if (std::fabs(A) < 1e-6) return 0.0;
+		if (std::fabs(A + 180.0) < 1e-6) return 180.0;
+		return A;
+	}
+
+	// Validate yaw is a multiple of 90 degrees (within 1e-3 deg). OutQuarterTurns is in {0, 1, 2, 3}.
+	inline bool ParseQuarterTurnYaw(double YawDeg, int& OutQuarterTurns)
+	{
+		if (!std::isfinite(YawDeg)) return false;
+		const double Turns = YawDeg / 90.0;
+		const double Rounded = std::round(Turns);
+		if (std::fabs(Turns - Rounded) > 1e-5) return false;
+		int Q = static_cast<int>(static_cast<long long>(Rounded) % 4);
+		if (Q < 0) Q += 4;
+		OutQuarterTurns = Q;
+		return true;
+	}
+
+	// Rotate a relative offset around +Z by QuarterTurns * 90 deg (UE left-handed Z-up: +X -> +Y at +90 deg).
+	inline void RotateOffset(double Dx, double Dy, double Dz, int QuarterTurns, double& OutX, double& OutY, double& OutZ)
+	{
+		const int Q = ((QuarterTurns % 4) + 4) % 4;
+		switch (Q)
+		{
+		case 0: OutX = Dx; OutY = Dy; break;
+		case 1: OutX = -Dy; OutY = Dx; break;
+		case 2: OutX = -Dx; OutY = -Dy; break;
+		case 3: OutX = Dy; OutY = -Dx; break;
+		}
+		OutZ = Dz;
+	}
+
+	inline double RotateYawDeg(double PieceYawDeg, int QuarterTurns)
+	{
+		return NormalizeYawDeg(PieceYawDeg + static_cast<double>(((QuarterTurns % 4) + 4) % 4) * 90.0);
+	}
+
+	// Safe placement ordering rank: foundations first, then machines/storages, splitters/mergers, poles, other.
+	enum class EPieceKind
+	{
+		Foundation = 0,
+		Machine = 1,
+		Storage = 2,
+		Splitter = 3,
+		Pole = 4,
+		Other = 5,
+	};
+
+	constexpr int PlacementOrderRank(EPieceKind Kind)
+	{
+		switch (Kind)
+		{
+		case EPieceKind::Foundation: return 0;
+		case EPieceKind::Machine: return 1;
+		case EPieceKind::Storage: return 1;
+		case EPieceKind::Splitter: return 2;
+		case EPieceKind::Pole: return 3;
+		case EPieceKind::Other: return 4;
+		}
+		return 4;
+	}
+
+	constexpr const char* PieceKindName(EPieceKind Kind)
+	{
+		switch (Kind)
+		{
+		case EPieceKind::Foundation: return "foundation";
+		case EPieceKind::Machine: return "machine";
+		case EPieceKind::Storage: return "storage";
+		case EPieceKind::Splitter: return "splitter";
+		case EPieceKind::Pole: return "pole";
+		case EPieceKind::Other: return "other";
+		}
+		return "other";
+	}
+
+	// Validate repeat request: count in [1, MaxRepeatCount], finite step, total pieces <= MaxTotalPreviewPieces.
+	// When count > 1, step must be non-zero so copies do not stack on top of each other.
+	inline bool ValidateRepeat(int PieceCount, int RepeatCount, double StepX, double StepY, double StepZ)
+	{
+		if (PieceCount <= 0 || PieceCount > MaxBlueprintPieces) return false;
+		if (RepeatCount < 1 || RepeatCount > MaxRepeatCount) return false;
+		if (PieceCount * RepeatCount > MaxTotalPreviewPieces) return false;
+		if (!std::isfinite(StepX) || !std::isfinite(StepY) || !std::isfinite(StepZ)) return false;
+		if (RepeatCount > 1 && (StepX * StepX + StepY * StepY + StepZ * StepZ) < 1e-6) return false;
+		return true;
+	}
+
+	inline void CopyOrigin(double AnchorX, double AnchorY, double AnchorZ, int CopyIndex,
+		double StepX, double StepY, double StepZ, double& OutX, double& OutY, double& OutZ)
+	{
+		OutX = AnchorX + StepX * CopyIndex;
+		OutY = AnchorY + StepY * CopyIndex;
+		OutZ = AnchorZ + StepZ * CopyIndex;
+	}
+
+	// Native Satisfactory segment cost multiplier: ceil(length / lengthPerCost), minimum 1.
+	inline int CostMultiplierForLength(double LengthCm, double LengthPerCostCm)
+	{
+		if (!(LengthCm > 0.0) || !(LengthPerCostCm > 0.0)) return 1;
+		const int Mult = static_cast<int>(std::ceil((LengthCm - 1e-4) / LengthPerCostCm));
+		return Mult > 1 ? Mult : 1;
+	}
+
+	// Axis-aligned bounding box overlap check with optional inset (positive inset shrinks boxes to allow touching).
+	struct FBox3
+	{
+		double MinX, MinY, MinZ;
+		double MaxX, MaxY, MaxZ;
+	};
+
+	inline bool BoxesOverlap(const FBox3& A, const FBox3& B, double Inset = 0.0)
+	{
+		return (A.MinX + Inset < B.MaxX - Inset) && (A.MaxX - Inset > B.MinX + Inset)
+			&& (A.MinY + Inset < B.MaxY - Inset) && (A.MaxY - Inset > B.MinY + Inset)
+			&& (A.MinZ + Inset < B.MaxZ - Inset) && (A.MaxZ - Inset > B.MinZ + Inset);
+	}
+}

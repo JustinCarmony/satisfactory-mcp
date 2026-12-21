@@ -220,7 +220,7 @@ FMcpToolResult ToolGetPipeStatus(const TSharedPtr<FJsonObject>& Args)
 	return Result;
 }
 
-FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
+FMcpToolResult McpInternal::BuildPipeInternal(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost)
 {
 	FVector From, To;
 	if (!McpPipes::ReadPoint(Args, TEXT("from_"), From) || !McpPipes::ReadPoint(Args, TEXT("to_"), To))
@@ -318,7 +318,7 @@ FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
 			Result = {true, McpInternal::FinishJson(Error)};
 			return;
 		}
-		const FString Reply = McpInternal::FinishHoloBuild(Pipe, World, TEXT("build_pipe"), bDryRun, Wallet);
+		const FString Reply = McpInternal::FinishHoloBuild(Pipe, World, TEXT("build_pipe"), bDryRun, Wallet, OutCost);
 		const UFGPipeConnectionComponent* First = Start->GetPipeConnection();
 		const UFGPipeConnectionComponent* Last = End->GetPipeConnection();
 		if (Reply.StartsWith(TEXT("{\"built\"")) && !(First && Last && First->GetOwner() == Last->GetOwner()))
@@ -329,4 +329,9 @@ FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
 		Result = {Reply.StartsWith(TEXT("{\"error\"")), Reply};
 	});
 	return Result;
+}
+
+FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
+{
+	return McpInternal::BuildPipeInternal(Args, nullptr);
 }

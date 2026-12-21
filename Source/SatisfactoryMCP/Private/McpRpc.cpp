@@ -27,7 +27,9 @@ namespace
 			TEXT("schematics"), TEXT("recipes"), TEXT("results"), TEXT("ports"), TEXT("jobs"), TEXT("trains"),
 			TEXT("production"), TEXT("circuits"), TEXT("generators"), TEXT("storageTotals"), TEXT("products"),
 			TEXT("inputInventory"), TEXT("outputInventory"), TEXT("fuel"), TEXT("belts"), TEXT("wires"),
-			TEXT("paidOffCost"), TEXT("remainingCost"), TEXT("task"), TEXT("entries")
+			TEXT("paidOffCost"), TEXT("remainingCost"), TEXT("task"), TEXT("entries"),
+			TEXT("blueprints"), TEXT("pieces"), TEXT("pipes"), TEXT("uncaptured"), TEXT("copies"),
+			TEXT("totalCost"), TEXT("missingUnlocks"), TEXT("reasons"), TEXT("charged"), TEXT("leftover")
 		};
 		return Collections.Contains(Key);
 	}
