@@ -611,7 +611,24 @@ namespace
 				Result = FString::Printf(TEXT("{\"error\":\"product not in machine recipes\",\"available\":[\"%s\"]}"), *Candidates);
 				return;
 			}
-			Manu->SetRecipe(Chosen);
+			if (CurrentRecipeOf(Manu) != Chosen)
+			{
+				// The native setter requires both buffers to be empty, even for a first recipe.
+				for (const TCHAR* Field : {TEXT("mInputInventory"), TEXT("mOutputInventory")})
+				{
+					if (UFGInventoryComponent* Inventory = Cast<UFGInventoryComponent>(ReflectObjectField(Manu, Field)))
+					{
+						TArray<FInventoryStack> Stacks;
+						Inventory->GetInventoryStacks(Stacks, false);
+						if (!Stacks.IsEmpty())
+						{
+							Result = TEXT("{\"error\":\"empty machine input and output inventories before changing the recipe\"}");
+							return;
+						}
+					}
+				}
+				Manu->SetRecipe(Chosen);
+			}
 			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 			Reply->SetBoolField(TEXT("recipeSet"), true);
 			Reply->SetStringField(TEXT("machine"), Mach->GetClass()->GetName());
@@ -4152,7 +4169,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"find_buildables","description":"Find buildables by class-name substring and/or radius around a point (meters). Args: name (string), near_x/near_y/near_z (numbers), radius_m (default 100), limit (default 50).","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}}}},
 	{"name":"get_player_inventory","description":"Player inventory: item display names and counts, total slots.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"list_storages","description":"Storage containers with contents (item names, counts). Args: limit (default 25), include_empty (bool), near_x/near_y/near_z + radius_m filter.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"},"include_empty":{"type":"boolean"},"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"}}}},
-	{"name":"set_recipe","description":"Set a recipe available on the nearest manufacturer. recipe selects an exact class or display name, including alternates. product retains substring matching by product name. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z"],"anyOf":[{"required":["recipe"]},{"required":["product"]}]}},
+	{"name":"set_recipe","description":"Set a recipe available on the nearest manufacturer. Empty its input and output inventories before assigning a new recipe. recipe selects an exact class or display name, including alternates. product retains substring matching by product name. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"product":{"type":"string"},"radius_m":{"type":"number"}},"required":["x","y","z"],"anyOf":[{"required":["recipe"]},{"required":["product"]}]}},
 	{"name":"get_ground_z","description":"Terrain/building surface Z (meters) at x,y via down-ward trace. Args: x,y (meters).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},
 	{"name":"get_resource_nodes","description":"Resource nodes: resource name, purity (Impure/Normal/Pure), location in meters. Args: limit (default 60).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"list_recipes","description":"Game crafting/build recipes (products + ingredients with display names; buildable recipes marked with hologram class). Args: item (substring filter on product names, e.g. 'conveyor'), limit (default 40). Non-buildable recipes report seconds per batch, producers and their base power, alternate status, and unlock state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"limit":{"type":"integer"}}}},
