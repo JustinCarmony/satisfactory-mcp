@@ -203,6 +203,7 @@ namespace
 		const AActor* TargetActor,
 		bool bIsHub,
 		double HubBaseZ,
+		const FBox& HubBounds,
 		FVector& OutLocation,
 		int32& OutPass)
 	{
@@ -225,13 +226,6 @@ namespace
 			if (*It != TargetActor) OtherWorkerLocations.Add(It->GetActorLocation());
 		}
 
-		TArray<AActor*> HubRelatedActors;
-		if (bIsHub && TargetActor)
-		{
-			HubRelatedActors.Add(const_cast<AActor*>(TargetActor));
-			TargetActor->GetAttachedActors(HubRelatedActors, false, true);
-		}
-
 		const auto Offsets = McpTeleportMath::GenerateRingOffsets(RadiiCm, PreferredYawDeg, 16);
 
 		FCollisionQueryParams GroundQuery(SCENE_QUERY_STAT(McpTeleportGround), false, Pioneer);
@@ -241,7 +235,8 @@ namespace
 
 		FCollisionQueryParams LosQuery(SCENE_QUERY_STAT(McpTeleportLos), false, Pioneer);
 		for (const AActor* W : AllWorkers) LosQuery.AddIgnoredActor(W);
-		for (const AActor* HubPart : HubRelatedActors) LosQuery.AddIgnoredActor(HubPart);
+
+		const FBox ExpandedHubBox = HubBounds.ExpandBy(150.0);
 
 		auto IsOnFactoryOrHub = [&](const AActor* HitActor) -> bool
 		{
@@ -256,10 +251,9 @@ namespace
 
 		for (int32 Pass = 1; Pass <= 3; ++Pass)
 		{
-			const double ProbeUp = (Pass == 1) ? 220.0 : 450.0;
+			const double ProbeUp = (Pass == 1) ? 240.0 : 450.0;
 			const double ProbeDown = (Pass == 1) ? 350.0 : 650.0;
 			const bool bRejectMachineFloor = (Pass <= 2);
-			const bool bRequireLos = (Pass == 1);
 			const double ReferenceZ = bIsHub ? HubBaseZ : TargetCenter.Z;
 
 			for (const auto& Off : Offsets)
@@ -278,7 +272,11 @@ namespace
 					TargetCenter.Y + Off.Dy,
 					GroundHit.ImpactPoint.Z + HalfHeight + 4.0);
 
-				if (bIsHub && Pass <= 2 && Candidate.Z > HubBaseZ + 350.0) continue;
+				if (bIsHub)
+				{
+					if (Pass == 1 && FMath::Abs(Candidate.Z - (HubBaseZ + HalfHeight)) > 220.0) continue;
+					if (Pass == 2 && Candidate.Z > HubBaseZ + 350.0) continue;
+				}
 
 				const McpTeleportMath::FVec3 CandV{Candidate.X, Candidate.Y, Candidate.Z};
 				const McpTeleportMath::FVec3 TargV{TargetCenter.X, TargetCenter.Y, TargetCenter.Z};
@@ -299,12 +297,45 @@ namespace
 				if (World->OverlapBlockingTestByProfile(Candidate, FQuat::Identity, TEXT("Pawn"), TestCapsule, OverlapQuery))
 					continue;
 
-				if (bRequireLos)
+				// For the HUB, avoid landing underneath the HUB's deck/overhang in Pass 1 & 2.
+				if (bIsHub && Pass <= 2)
+				{
+					FHitResult OverheadHit;
+					if (World->LineTraceSingleByChannel(OverheadHit, Candidate, Candidate + FVector(0.0, 0.0, 500.0),
+						ECC_Visibility, GroundQuery))
+					{
+						continue;
+					}
+				}
+
+				const FVector Eyes = Candidate + FVector(0.0, 0.0, EyeOffsetZ);
+				if (Pass == 1)
 				{
 					FHitResult LosHit;
-					const FVector Eyes = Candidate + FVector(0.0, 0.0, EyeOffsetZ);
 					if (World->LineTraceSingleByChannel(LosHit, Eyes, TargetLookPoint, ECC_Visibility, LosQuery))
+					{
+						if (bIsHub)
+						{
+							// Seeing any part of the HUB itself counts as clear line of sight.
+							if (!ExpandedHubBox.IsInsideOrOn(LosHit.ImpactPoint)) continue;
+						}
+						else
+						{
+							// Allow a tiny tolerance only if the ray gets right next to the worker.
+							if (FVector::Dist(LosHit.ImpactPoint, TargetLookPoint) > 90.0) continue;
+						}
+					}
+				}
+				else if (Pass == 2)
+				{
+					// Even when direct sightline is partially blocked, never drop the player staring into a wall < 2 m away.
+					FHitResult ForwardHit;
+					const FVector Dir = (TargetLookPoint - Eyes).GetSafeNormal();
+					if (!Dir.IsNearlyZero()
+						&& World->LineTraceSingleByChannel(ForwardHit, Eyes, Eyes + Dir * 200.0, ECC_Visibility, LosQuery))
+					{
 						continue;
+					}
 				}
 
 				OutLocation = Candidate;
@@ -1061,6 +1092,7 @@ namespace McpWorkerMenu
 		double MinDistanceCm = McpTeleportMath::SafeMinWorkerDistanceCm;
 		const AActor* TargetActor = nullptr;
 		double HubBaseZ = 0.0;
+		FBox HubBounds(ForceInit);
 
 		if (bIsHub)
 		{
@@ -1072,6 +1104,7 @@ namespace McpWorkerMenu
 			}
 			FVector HubOrigin, HubExtent;
 			Hub->GetActorBounds(true, HubOrigin, HubExtent);
+			HubBounds = FBox::BuildAABB(HubOrigin, HubExtent);
 			HubBaseZ = Hub->GetActorLocation().Z;
 			TargetCenter = FVector(HubOrigin.X, HubOrigin.Y, HubBaseZ);
 			TargetLookPoint = FVector(HubOrigin.X, HubOrigin.Y, HubBaseZ + 200.0);
@@ -1105,7 +1138,7 @@ namespace McpWorkerMenu
 		FVector SafeSpot = FVector::ZeroVector;
 		int32 PassUsed = 0;
 		if (!FindSafeTeleportSpot(World, Pioneer, TargetCenter, TargetLookPoint, PreferredYawDeg,
-			RadiiCm, MinDistanceCm, TargetActor, bIsHub, HubBaseZ, SafeSpot, PassUsed))
+			RadiiCm, MinDistanceCm, TargetActor, bIsHub, HubBaseZ, HubBounds, SafeSpot, PassUsed))
 		{
 			Out.Error = FString::Printf(TEXT("no clear ground found near %s"), *Out.TargetName);
 			return Out;
