@@ -58,6 +58,7 @@
 #include "Hologram/FGWireHologram.h"
 #include "Hologram/FGResourceExtractorHologram.h"
 #include "FGConstructDisqualifier.h"
+#include "FGClearanceData.h"
 
 #include <atomic>
 #include "Buildables/FGBuildableGenerator.h"
@@ -1337,7 +1338,7 @@ namespace
 		if (bIgnoreUnaffordableDryRun || Wallet.Depot)
 		{
 			Inv = NewObject<UFGInventoryComponent>(World->GetWorldSettings());
-			Inv->Resize(FMath::Max(16, PreCost.Num() + 4));
+			Inv->Resize(FMath::Max(32, PreCost.Num() * 4));
 			for (const FItemAmount& Line : PreCost)
 			{
 				const int32 Amt = bIgnoreUnaffordableDryRun ? Line.Amount : FMath::Min(Line.Amount, Wallet.Count(Line.ItemClass));
@@ -1418,7 +1419,14 @@ namespace
 			}
 			const FVector HL = H->GetActorLocation();
 			const FRotator HR = H->GetActorRotation();
-			const FBox HB = H->GetComponentsBoundingBox(false);
+			FBox HB(ForceInit);
+			TArray<const FFGClearanceData*> Clearances;
+			H->GetClearanceData(Clearances);
+			for (const FFGClearanceData* CD : Clearances)
+			{
+				if (!CD || !CD->IsValid() || CD->Type == EClearanceType::CT_Soft) continue;
+				HB += CD->ClearanceBox.TransformBy(CD->RelativeTransform * H->GetActorTransform());
+			}
 			if (Outcome)
 			{
 				Outcome->bValid = bValid;
