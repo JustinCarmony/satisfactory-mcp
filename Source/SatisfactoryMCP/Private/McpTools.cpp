@@ -2196,7 +2196,7 @@ namespace
 	}
 
 
-	// bLooseStart lets build_belt_route start an intermediate span on a waypoint instead of a connector.
+	// bLooseStart lets a caller start on a bare point instead of a connector (unused by tools today).
 	FMcpToolResult ToolBuildBelt(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* PreviewCost = nullptr, bool bLooseStart = false)
 	{
 		double FX = 0, FY = 0, FZ = 0, TX = 0, TY = 0, TZ = 0;
@@ -2441,117 +2441,6 @@ namespace
 			}
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
-	}
-
-	// Multi-span belt: preview every span, check the whole cost against the wallet, then place
-	// span by span through build_belt. Intermediate waypoints are free belt ends.
-	FMcpToolResult ToolBuildBeltRoute(const TSharedPtr<FJsonObject>& Args)
-	{
-		TArray<FVector> Points;
-		const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
-		if (Args->TryGetArrayField(TEXT("points"), List))
-		{
-			for (const TSharedPtr<FJsonValue>& Value : *List)
-			{
-				const TSharedPtr<FJsonObject>* Point = nullptr;
-				FVector P;
-				if (!Value->TryGetObject(Point) || !(*Point)->TryGetNumberField(TEXT("x"), P.X)
-					|| !(*Point)->TryGetNumberField(TEXT("y"), P.Y) || !(*Point)->TryGetNumberField(TEXT("z"), P.Z))
-					return {true, TEXT("{\"error\":\"each point needs x,y,z (meters)\"}")};
-				Points.Add(P);
-			}
-		}
-		if (Points.Num() < 2 || Points.Num() > McpLogisticsMath::MaxRoutePoints)
-			return {true, TEXT("{\"error\":\"points must hold 2 to 10 {x,y,z}: source output port, waypoints, destination input port\"}")};
-		bool bDryRun = false, bAllowLooseFinal = false;
-		Args->TryGetBoolField(TEXT("dry_run"), bDryRun);
-		Args->TryGetBoolField(TEXT("allow_loose_end"), bAllowLooseFinal);
-		double Radius = 6.0;
-		Args->TryGetNumberField(TEXT("radius_m"), Radius);
-		McpInternal::FWallet Wallet;
-		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
-		const int32 Spans = Points.Num() - 1;
-
-		const auto SpanArgs = [&](int32 Index, bool bPreview, const FVector& Start)
-		{
-			const McpLogisticsMath::FSpanEnds Ends = McpLogisticsMath::RouteSpanEnds(Index, Spans, bAllowLooseFinal);
-			auto Span = MakeShared<FJsonObject>();
-			Span->Values = Args->Values;
-			Span->RemoveField(TEXT("points"));
-			Span->SetNumberField(TEXT("from_x"), Start.X); Span->SetNumberField(TEXT("to_x"), Points[Index + 1].X);
-			Span->SetNumberField(TEXT("from_y"), Start.Y); Span->SetNumberField(TEXT("to_y"), Points[Index + 1].Y);
-			Span->SetNumberField(TEXT("from_z"), Start.Z); Span->SetNumberField(TEXT("to_z"), Points[Index + 1].Z);
-			// Previews start intermediate spans on the bare waypoint; real spans continue from
-			// the previous span's reported free end. Intermediate ends never snap.
-			Span->SetNumberField(TEXT("from_radius_m"), Ends.bLooseStart ? (bPreview ? 0.0 : 0.5) : Radius);
-			Span->SetNumberField(TEXT("to_radius_m"), Index < Spans - 1 ? 0.0 : Radius);
-			Span->SetBoolField(TEXT("allow_loose_end"), Ends.bLooseEnd);
-			Span->SetBoolField(TEXT("dry_run"), bPreview);
-			return Span;
-		};
-
-		TArray<TSharedPtr<FJsonValue>> Previews;
-		TArray<FItemAmount> Total;
-		bool bAllValid = true;
-		for (int32 Index = 0; Index < Spans; ++Index)
-		{
-			TArray<FItemAmount> Cost;
-			const FMcpToolResult Preview = ToolBuildBelt(SpanArgs(Index, true, Points[Index]), &Cost, Index > 0);
-			const TSharedPtr<FJsonObject> Row = ParseArgs(Preview.Text);
-			bool bValid = false;
-			Row->TryGetBoolField(TEXT("valid"), bValid);
-			bAllValid &= !Preview.bIsError && bValid;
-			Row->SetNumberField(TEXT("span"), Index);
-			Previews.Add(MakeShared<FJsonValueObject>(Row));
-			Total.Append(Cost);
-		}
-		Total = McpInternal::MergeAmounts(Total);
-		bool bAffordable = false;
-		RunOnGameThread([&]()
-		{
-			McpInternal::FWallet Check = Wallet;
-			UWorld* World = GetGameWorld();
-			bAffordable = World && Check.Resolve(World) && Check.CanPay(Total);
-		});
-		auto Reply = MakeShared<FJsonObject>();
-		Reply->SetNumberField(TEXT("spans"), Spans);
-		Reply->SetArrayField(TEXT("totalCost"), McpInternal::AmountsToJson(Total));
-		Reply->SetBoolField(TEXT("affordable"), bAffordable);
-		Reply->SetBoolField(TEXT("valid"), bAllValid && bAffordable);
-		if (bDryRun || !bAllValid || !bAffordable)
-		{
-			Reply->SetBoolField(TEXT("dryRun"), true);
-			Reply->SetArrayField(TEXT("previews"), Previews);
-			if (!bDryRun) Reply->SetStringField(TEXT("error"), TEXT("route preview failed; nothing was placed or charged"));
-			return {!bDryRun, FinishJson(Reply)};
-		}
-
-		TArray<TSharedPtr<FJsonValue>> Placed;
-		FVector Start = Points[0];
-		for (int32 Index = 0; Index < Spans; ++Index)
-		{
-			const FMcpToolResult Built = ToolBuildBelt(SpanArgs(Index, false, Start));
-			const TSharedPtr<FJsonObject> Row = ParseArgs(Built.Text);
-			Row->SetNumberField(TEXT("span"), Index);
-			Placed.Add(MakeShared<FJsonValueObject>(Row));
-			const TSharedPtr<FJsonObject>* Outlet = nullptr;
-			const TSharedPtr<FJsonObject>* At = nullptr;
-			const bool bOk = !Built.bIsError && Row->HasField(TEXT("built"));
-			const bool bNext = Index == Spans - 1 || (Row->TryGetObjectField(TEXT("outlet"), Outlet) && (*Outlet)->TryGetObjectField(TEXT("at"), At)
-				&& (*At)->TryGetNumberField(TEXT("x"), Start.X) && (*At)->TryGetNumberField(TEXT("y"), Start.Y) && (*At)->TryGetNumberField(TEXT("z"), Start.Z));
-			if (!bOk || !bNext)
-			{
-				Reply->SetStringField(TEXT("error"), bOk
-					? TEXT("placed span has no free belt end near its waypoint; later spans were not placed")
-					: TEXT("span failed after preview; earlier spans stay placed and paid"));
-				Reply->SetNumberField(TEXT("placedSpans"), bOk ? Index + 1 : Index);
-				Reply->SetArrayField(TEXT("results"), Placed);
-				return {true, FinishJson(Reply)};
-			}
-		}
-		Reply->SetNumberField(TEXT("placedSpans"), Spans);
-		Reply->SetArrayField(TEXT("results"), Placed);
-		return {false, FinishJson(Reply)};
 	}
 
 	UFGPowerConnectionComponent* FindPowerConnectorNear(UWorld* World, const FVector& P, double RadiusUU, FString& OutInfo)
@@ -4418,7 +4307,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"set_phase","description":"[CHEAT] Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"give_item","description":"[CHEAT] Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
-	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped and, for a loose end, its outlet. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
@@ -4460,7 +4349,6 @@ FString FMcpTools::GetToolsListJson()
 	,{"name":"transfer_machine_item","description":"Move real items between a wallet inventory (charge_from: player, storage or worker) and the nearest factory's input, output, potential, fuel, or storage inventory. to_machine defaults to true. The potential inventory holds both Power Shards and Somersloops in typed slots; the game's slot filter decides what fits (research required), and the reply adds maxClockPercent and maxProductionMultiplier. Returns the number moved and resulting counts. Coordinates are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"slot":{"type":"string","enum":["input","output","potential","fuel","storage"]},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"to_machine":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","slot","item"]}},
 	{"name":"configure_machine","description":"Set standby, clock speed and/or production multiplier on the nearest factory. The game applies pending clock and multiplier changes at production-cycle boundaries. Installed Power Shards and Somersloops determine the upper limits. applied is true (and the call succeeds) only when the machine reads the settings back; the reply includes activeRecipe and clock.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"standby":{"type":"boolean"},"clock_percent":{"type":"number"},"production_multiplier":{"type":"number"}},"required":["x","y","z"]}},
 	{"name":"get_belt_status","description":"Read-only belt or lift check at a point (or up to 8 points): connected source and destination actors and ports, length, tier, items in flight by type, and state from two samples sample_s apart (empty, moving, stalled = items not moving, unconnected_outlet).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"points":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"radius_m":{"type":"number","default":3},"sample_s":{"type":"number","minimum":0.1,"maximum":2,"default":0.5}},"oneOf":[{"required":["x","y","z"]},{"required":["points"]}]}},
-	{"name":"build_belt_route","description":"Belt through 2 to 10 points: a free output port, waypoints, then a free input port. Previews every span and checks the total cost against the wallet; only if all pass does it place and pay span by span via build_belt. Intermediate waypoints become free belt ends with native support poles. A span that fails after preview stops the route and reports what was placed. Same belt, mode and wallet arguments as build_belt.","inputSchema":{"type":"object","properties":{"points":{"type":"array","minItems":2,"maxItems":10,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"radius_m":{"type":"number","default":6},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["points"]}},
 	{"name":"configure_smart_splitter","description":"Set the sort rules of the nearest Smart or Programmable Splitter. outputs has three entries, one per output index; each is an item name or list (Programmable only), or any, none, overflow, any_undefined. Free, like in game. The reply reads the rules back and lists each output's port and what it feeds.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","default":3},"outputs":{"type":"array","minItems":3,"maxItems":3,"items":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}},"required":["x","y","z","outputs"]}},
 	{"name":"configure_drone_port","description":"Pair the nearest drone port with the drone port near pair_*, like the in-game destination picker, and read the pairing back. Drone ports have no native item filter.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"pair_x":{"type":"number"},"pair_y":{"type":"number"},"pair_z":{"type":"number"},"radius_m":{"type":"number","default":5}},"required":["x","y","z","pair_x","pair_y","pair_z"]}}
 	)json";
@@ -4515,7 +4403,7 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 			TEXT("build_belt"), TEXT("build_pipe"), TEXT("wire"), TEXT("dismantle"), TEXT("submit_milestone"),
 			TEXT("submit_space_elevator"), TEXT("start_mam_research"), TEXT("buy_sink_schematic"),
 			TEXT("transfer_machine_item"), TEXT("claim_sink_coupons"), TEXT("withdraw_depot"),
-			TEXT("worker_queue"), TEXT("gather_area"), TEXT("refuel_generators"), TEXT("build_row"), TEXT("build_belt_route")
+			TEXT("worker_queue"), TEXT("gather_area"), TEXT("refuel_generators"), TEXT("build_row")
 		};
 		if (!Algo::AnyOf(WorkerTools, [&](const TCHAR* Tool) { return ToolName == Tool; }))
 			return {true, TEXT("{\"error\":\"this tool does not accept a worker argument\"}")};
@@ -4636,7 +4524,6 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolBuildBelt(Args);
 	}
-	if (ToolName == TEXT("build_belt_route")) return ToolBuildBeltRoute(Args);
 	if (ToolName == TEXT("get_belt_status")) return ToolGetBeltStatus(Args);
 	if (ToolName == TEXT("configure_smart_splitter")) return ToolConfigureSmartSplitter(Args);
 	if (ToolName == TEXT("configure_drone_port")) return ToolConfigureDronePort(Args);

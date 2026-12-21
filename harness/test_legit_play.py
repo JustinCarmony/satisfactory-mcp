@@ -122,14 +122,12 @@ class ToolDiscoveryTests(unittest.TestCase):
 
 
     def test_logistics_tools_discoverable(self):
-        for name in ("get_belt_status", "build_belt_route", "configure_smart_splitter", "configure_drone_port"):
+        for name in ("get_belt_status", "configure_smart_splitter", "configure_drone_port"):
             with self.subTest(name=name):
                 self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
         status = self.tools["get_belt_status"]["inputSchema"]
         self.assertEqual(status["properties"]["points"]["maxItems"], 8)
-        route = self.tools["build_belt_route"]["inputSchema"]["properties"]
-        self.assertEqual((route["points"]["minItems"], route["points"]["maxItems"]), (2, 10))
-        self.assertIn("worker", route["charge_from"]["enum"])
+        self.assertNotIn("build_belt_route", self.tools)
         self.assertIs(self.tools["build_belt"]["inputSchema"]["properties"]["allow_loose_end"]["default"], False)
         ground = self.tools["get_ground_z"]["inputSchema"]
         self.assertEqual(ground["properties"]["points"]["maxItems"], 100)

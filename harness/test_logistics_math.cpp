@@ -55,23 +55,4 @@ int main()
 	assert(TierFromClassName("Build_ConveyorLiftMk6_C") == 6);
 	assert(TierFromClassName("Build_ConveyorPole_C") == 0);
 	assert(TierFromClassName("") == 0);
-
-	struct FSpanCase
-	{
-		int Span, Count;
-		bool AllowLoose, Start, End;
-	};
-	const FSpanCase Spans[] = {
-		{0, 1, false, false, false},
-		{0, 1, true, false, true},
-		{0, 3, false, false, true},
-		{1, 3, false, true, true},
-		{2, 3, false, true, false},
-		{2, 3, true, true, true},
-	};
-	for (const auto& Case : Spans)
-	{
-		const FSpanEnds Ends = RouteSpanEnds(Case.Span, Case.Count, Case.AllowLoose);
-		assert(Ends.bLooseStart == Case.Start && Ends.bLooseEnd == Case.End);
-	}
 }

@@ -20,7 +20,7 @@ def main():
 
     def call(tool, params=None, **kwargs):
         reply = scenario.call(tool, params or {}, **kwargs)
-        print(f"  {tool} -> {json.dumps(reply)[:600]}")
+        print(f"  {tool} -> {json.dumps(reply)[:1500]}")
         return reply
 
     player = call("get_player_state")
@@ -88,17 +88,6 @@ def main():
                                 lambda row: row.get("items", 0) > 0, timeout=30, interval=2)
         check(moving["state"] == "moving" and moving["itemCounts"][0]["item"] == "Iron Plate", moving)
 
-    def route():
-        c = spawn("Build_StorageContainerMk1_C", at(0, 30))
-        d = spawn("Build_StorageContainerMk1_C", at(30, 45))
-        points = [{**c, "z": c["z"] + 1}, at(10, 36), at(22, 36), {**d, "z": d["z"] + 1}]
-        preview = call("build_belt_route", {"points": points, "dry_run": True})
-        check(preview["valid"] and len(preview["previews"]) == 3 and preview["totalCost"], preview)
-        built = call("build_belt_route", {"points": points})
-        check(built["placedSpans"] == 3, built)
-        last = built["results"][-1]
-        check(last["snapped"]["to"] is True, last)
-
     def recipes():
         m = spawn("Build_ConstructorMk1_C", at(-20, 0))
         state["m"] = m
@@ -149,8 +138,7 @@ def main():
                                         "to": {**box, "slot": "storage", "radius_m": 3}, "item": item, "count": 1})
         check(moved["moved"] == 1, moved)
 
-    for name, func in (("ground_z", ground_z), ("belts", belts), ("belt_status", belt_status), ("route", route),
-                       ("recipes", recipes), ("shards", shards), ("splitter", splitter), ("drones", drones), ("shop", shop)):
+    for name, func in (("ground_z", ground_z), ("belts", belts), ("belt_status", belt_status), ("recipes", recipes), ("shards", shards), ("splitter", splitter), ("drones", drones), ("shop", shop)):
         step(name, func)
     print(json.dumps(results, indent=1))
 

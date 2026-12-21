@@ -5,7 +5,6 @@ namespace McpLogisticsMath
 {
 	inline constexpr int MaxGroundPoints = 100;
 	inline constexpr int MaxBeltPoints = 8;
-	inline constexpr int MaxRoutePoints = 10;
 
 	// Number of points a grid sample produces, or -1 when the request is invalid or exceeds Max.
 	// Both corners are inclusive; Step must be positive.
@@ -70,18 +69,5 @@ namespace McpLogisticsMath
 			if (P[0] == 'M' && P[1] == 'k' && P[2] >= '1' && P[2] <= '9') return P[2] - '0';
 		}
 		return 0;
-	}
-
-	// Which route spans may start or end loose. Only intermediate waypoints are loose;
-	// the first start and the last end must snap unless the caller allows a loose final end.
-	struct FSpanEnds
-	{
-		bool bLooseStart;
-		bool bLooseEnd;
-	};
-
-	constexpr FSpanEnds RouteSpanEnds(int Span, int SpanCount, bool bAllowLooseFinalEnd)
-	{
-		return {Span > 0, Span < SpanCount - 1 || bAllowLooseFinalEnd};
 	}
 }
