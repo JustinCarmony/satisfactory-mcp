@@ -121,5 +121,31 @@ class ToolDiscoveryTests(unittest.TestCase):
         self.assertEqual(menu["inputSchema"]["properties"]["open"]["default"], True)
 
 
+    def test_logistics_tools_discoverable(self):
+        for name in ("get_belt_status", "build_belt_route", "configure_smart_splitter", "configure_drone_port"):
+            with self.subTest(name=name):
+                self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        status = self.tools["get_belt_status"]["inputSchema"]
+        self.assertEqual(status["properties"]["points"]["maxItems"], 8)
+        route = self.tools["build_belt_route"]["inputSchema"]["properties"]
+        self.assertEqual((route["points"]["minItems"], route["points"]["maxItems"]), (2, 10))
+        self.assertIn("worker", route["charge_from"]["enum"])
+        self.assertIs(self.tools["build_belt"]["inputSchema"]["properties"]["allow_loose_end"]["default"], False)
+        ground = self.tools["get_ground_z"]["inputSchema"]
+        self.assertEqual(ground["properties"]["points"]["maxItems"], 100)
+        self.assertEqual({tuple(case["required"]) for case in ground["oneOf"]}, {("x", "y"), ("points",), ("grid",)})
+        splitter = self.tools["configure_smart_splitter"]["inputSchema"]["properties"]["outputs"]
+        self.assertEqual((splitter["minItems"], splitter["maxItems"]), (3, 3))
+
+    def test_machine_wallets_and_shop_bundles(self):
+        machine = self.tools["transfer_machine_item"]["inputSchema"]["properties"]
+        self.assertEqual(machine["charge_from"]["enum"], ["player", "storage", "worker"])
+        self.assertIn("potential", machine["slot"]["enum"])
+        source = self.tools["transfer_items"]["inputSchema"]["properties"]["from"]["properties"]["slot"]["enum"]
+        self.assertIn("shop", source)
+        destination = self.tools["transfer_items"]["inputSchema"]["properties"]["to"]["properties"]["slot"]["enum"]
+        self.assertNotIn("shop", destination)
+
+
 if __name__ == "__main__":
     unittest.main()
