@@ -186,7 +186,7 @@ namespace McpBlueprints
 		return Utf8.Length() == Name.Len() && IsValidBlueprintName(Utf8.Get());
 	}
 
-	FMcpToolResult MakeError(const FString& Message)
+	FMcpToolResult BpError(const FString& Message)
 	{
 		TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
 		Obj->SetStringField(TEXT("error"), Message);
@@ -1650,7 +1650,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 	FString Name;
 	if (!Args->TryGetStringField(TEXT("name"), Name) || !IsValidName(Name))
 	{
-		return MakeError(TEXT("valid blueprint name required (1..64 chars of [A-Za-z0-9_-], starting with alphanumeric)"));
+		return BpError(TEXT("valid blueprint name required (1..64 chars of [A-Za-z0-9_-], starting with alphanumeric)"));
 	}
 
 	const TArray<TSharedPtr<FJsonValue>>* IdsArr = nullptr;
@@ -1659,13 +1659,13 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 	const bool bHasAnchor = ReadAnchorM(Args, AnchorM);
 	if (!bByIds && !bHasAnchor)
 	{
-		return MakeError(TEXT("supply anchor {x,y,z} (or x,y,z) with radius_m, or ids[]"));
+		return BpError(TEXT("supply anchor {x,y,z} (or x,y,z) with radius_m, or ids[]"));
 	}
 	double RadiusM = 30.0;
 	Args->TryGetNumberField(TEXT("radius_m"), RadiusM);
 	if (!FMath::IsFinite(RadiusM) || RadiusM < 1.0 || RadiusM > MaxCaptureRadiusM)
 	{
-		return MakeError(FString::Printf(TEXT("radius_m must be between 1 and %.0f"), MaxCaptureRadiusM));
+		return BpError(FString::Printf(TEXT("radius_m must be between 1 and %.0f"), MaxCaptureRadiusM));
 	}
 	bool bIncludeFoundations = false;
 	Args->TryGetBoolField(TEXT("include_foundations"), bIncludeFoundations);
@@ -1675,7 +1675,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 	const FString SavePath = BlueprintFilePath(Name);
 	if (!bOverwrite && IFileManager::Get().FileExists(*SavePath))
 	{
-		return MakeError(FString::Printf(TEXT("blueprint '%s' already exists and overwrite=false"), *Name));
+		return BpError(FString::Printf(TEXT("blueprint '%s' already exists and overwrite=false"), *Name));
 	}
 
 	TSet<FString> RequestedIds;
@@ -1686,10 +1686,10 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 			FString IdStr;
 			if (V->TryGetString(IdStr) && !IdStr.IsEmpty()) RequestedIds.Add(IdStr);
 		}
-		if (RequestedIds.IsEmpty()) return MakeError(TEXT("ids[] must contain non-empty actor id strings"));
+		if (RequestedIds.IsEmpty()) return BpError(TEXT("ids[] must contain non-empty actor id strings"));
 	}
 
-	FMcpToolResult Result = MakeError(TEXT("no active game world"));
+	FMcpToolResult Result = BpError(TEXT("no active game world"));
 	McpInternal::RunOnGameThread([&]()
 	{
 		UWorld* World = McpInternal::GetGameWorld();
@@ -1837,7 +1837,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 
 		if (StructuralActors.IsEmpty() && LwFoundations.IsEmpty())
 		{
-			Result = MakeError(TEXT("no capturable buildables found in selection"));
+			Result = BpError(TEXT("no capturable buildables found in selection"));
 			return;
 		}
 
@@ -2197,7 +2197,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 		FJsonSerializer::Serialize(DocJson, Writer);
 		if (!FFileHelper::SaveStringToFile(PrettyJson, *SavePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 		{
-			Result = MakeError(FString::Printf(TEXT("failed to save blueprint file: %s"), *SavePath));
+			Result = BpError(FString::Printf(TEXT("failed to save blueprint file: %s"), *SavePath));
 			return;
 		}
 
@@ -2274,18 +2274,18 @@ FMcpToolResult ToolBlueprintGet(const TSharedPtr<FJsonObject>& Args)
 	FString Name;
 	if (!Args->TryGetStringField(TEXT("name"), Name) || !IsValidName(Name))
 	{
-		return MakeError(TEXT("valid blueprint name required"));
+		return BpError(TEXT("valid blueprint name required"));
 	}
 	const FString Path = BlueprintFilePath(Name);
 	FString Text;
 	if (!FFileHelper::LoadFileToString(Text, *Path))
 	{
-		return MakeError(FString::Printf(TEXT("blueprint '%s' not found"), *Name));
+		return BpError(FString::Printf(TEXT("blueprint '%s' not found"), *Name));
 	}
 	TSharedPtr<FJsonObject> Parsed;
 	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Parsed) || !Parsed.IsValid())
 	{
-		return MakeError(FString::Printf(TEXT("blueprint '%s' contains invalid JSON"), *Name));
+		return BpError(FString::Printf(TEXT("blueprint '%s' contains invalid JSON"), *Name));
 	}
 	TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 	Reply->SetStringField(TEXT("name"), Name);
@@ -2299,37 +2299,37 @@ FMcpToolResult ToolBlueprintPreview(const TSharedPtr<FJsonObject>& Args)
 	using namespace McpBlueprints;
 	FBlueprintDoc Doc;
 	FString Err;
-	if (!LoadBlueprintFromArgs(Args, Doc, Err)) return MakeError(Err);
+	if (!LoadBlueprintFromArgs(Args, Doc, Err)) return BpError(Err);
 
 	FVector AnchorM = FVector::ZeroVector;
-	if (!ReadAnchorM(Args, AnchorM)) return MakeError(TEXT("anchor {x,y,z} or x,y,z (meters) required"));
+	if (!ReadAnchorM(Args, AnchorM)) return BpError(TEXT("anchor {x,y,z} or x,y,z (meters) required"));
 
 	double YawDeg = 0.0;
 	Args->TryGetNumberField(TEXT("yaw"), YawDeg);
 	int32 QuarterTurns = 0;
 	if (!ParseQuarterTurnYaw(YawDeg, QuarterTurns))
 	{
-		return MakeError(TEXT("yaw must be a multiple of 90 degrees (0, 90, 180, 270)"));
+		return BpError(TEXT("yaw must be a multiple of 90 degrees (0, 90, 180, 270)"));
 	}
 
 	int32 RepeatCount = 1;
 	FVector StepM = FVector::ZeroVector;
-	if (!ReadRepeat(Args, Doc.Pieces.Num(), RepeatCount, StepM, Err)) return MakeError(Err);
+	if (!ReadRepeat(Args, Doc.Pieces.Num(), RepeatCount, StepM, Err)) return BpError(Err);
 
 	bool bForceFlatZ = false;
 	Args->TryGetBoolField(TEXT("flat_z"), bForceFlatZ);
 
 	McpInternal::FWallet Wallet;
-	if (!Wallet.Read(Args)) return MakeError(TEXT("invalid charge_from or storage coordinates"));
+	if (!Wallet.Read(Args)) return BpError(TEXT("invalid charge_from or storage coordinates"));
 
-	FMcpToolResult Result = MakeError(TEXT("no active game world"));
+	FMcpToolResult Result = BpError(TEXT("no active game world"));
 	McpInternal::RunOnGameThread([&]()
 	{
 		UWorld* World = McpInternal::GetGameWorld();
 		if (!World) return;
 		if (!Wallet.Resolve(World))
 		{
-			Result = MakeError(TEXT("selected payment wallet unavailable"));
+			Result = BpError(TEXT("selected payment wallet unavailable"));
 			return;
 		}
 		FPreviewState State;
@@ -2344,37 +2344,37 @@ FMcpToolResult ToolBlueprintPlace(const TSharedPtr<FJsonObject>& Args)
 	using namespace McpBlueprints;
 	FBlueprintDoc Doc;
 	FString Err;
-	if (!LoadBlueprintFromArgs(Args, Doc, Err)) return MakeError(Err);
+	if (!LoadBlueprintFromArgs(Args, Doc, Err)) return BpError(Err);
 
 	FVector AnchorM = FVector::ZeroVector;
-	if (!ReadAnchorM(Args, AnchorM)) return MakeError(TEXT("anchor {x,y,z} or x,y,z (meters) required"));
+	if (!ReadAnchorM(Args, AnchorM)) return BpError(TEXT("anchor {x,y,z} or x,y,z (meters) required"));
 
 	double YawDeg = 0.0;
 	Args->TryGetNumberField(TEXT("yaw"), YawDeg);
 	int32 QuarterTurns = 0;
 	if (!ParseQuarterTurnYaw(YawDeg, QuarterTurns))
 	{
-		return MakeError(TEXT("yaw must be a multiple of 90 degrees (0, 90, 180, 270)"));
+		return BpError(TEXT("yaw must be a multiple of 90 degrees (0, 90, 180, 270)"));
 	}
 
 	int32 RepeatCount = 1;
 	FVector StepM = FVector::ZeroVector;
-	if (!ReadRepeat(Args, Doc.Pieces.Num(), RepeatCount, StepM, Err)) return MakeError(Err);
+	if (!ReadRepeat(Args, Doc.Pieces.Num(), RepeatCount, StepM, Err)) return BpError(Err);
 
 	bool bForceFlatZ = false;
 	Args->TryGetBoolField(TEXT("flat_z"), bForceFlatZ);
 
 	McpInternal::FWallet Wallet;
-	if (!Wallet.Read(Args)) return MakeError(TEXT("invalid charge_from or storage coordinates"));
+	if (!Wallet.Read(Args)) return BpError(TEXT("invalid charge_from or storage coordinates"));
 
-	FMcpToolResult Result = MakeError(TEXT("no active game world"));
+	FMcpToolResult Result = BpError(TEXT("no active game world"));
 	McpInternal::RunOnGameThread([&]()
 	{
 		UWorld* World = McpInternal::GetGameWorld();
 		if (!World) return;
 		if (!Wallet.Resolve(World))
 		{
-			Result = MakeError(TEXT("selected payment wallet unavailable"));
+			Result = BpError(TEXT("selected payment wallet unavailable"));
 			return;
 		}
 

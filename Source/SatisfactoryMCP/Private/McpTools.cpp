@@ -2030,7 +2030,7 @@ namespace
 			const bool bDead = DismantleActorCore(World, Target, Wallet, bForce, Refunded, Overflow, Error);
 			if (!bDead && !Error.IsEmpty() && Refunded.IsEmpty())
 			{
-				Result = FString::Printf(TEXT("{\"error\":\"%s\"}"), *McpJsonEscape(Error));
+				Result = FString::Printf(TEXT("{\"error\":\"%s\"}"), *McpInternal::McpJsonEscape(Error));
 				return;
 			}
 			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
