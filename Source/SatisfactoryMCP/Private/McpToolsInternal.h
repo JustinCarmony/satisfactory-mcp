@@ -41,6 +41,22 @@ namespace McpInternal
 		int32 Count(TSubclassOf<UFGItemDescriptor> Item) const;
 	};
 
+	struct FBuildOutcome
+	{
+		bool bValid = false;
+		bool bBuilt = false;
+		bool bCanPay = false;
+		bool bOverlap = false;
+		FVector Location = FVector::ZeroVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+		FBox Bounds = FBox(ForceInit);
+		FString Disqualifiers;
+		TArray<FItemAmount> Cost;
+		AActor* BuiltActor = nullptr;
+		bool bIgnoreUnaffordableDryRun = false;
+		bool bIgnoreFloorDryRun = false;
+	};
+
 	AFGCharacterPlayer* LocalCharacter(UWorld* World);
 	bool WithWalletInventory(UWorld* World, const FWallet& Wallet, const TArray<FItemAmount>& Cost,
 		TFunctionRef<void(UFGInventoryComponent*)> Action, AActor* RequiredOwner);
@@ -51,10 +67,19 @@ namespace McpInternal
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec = 15.f);
 	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm);
 	bool ResolveBuildRecipe(const FString& Query, TSubclassOf<UFGRecipe>& Recipe, FString& Product, TArray<FString>& Near);
+	bool FindBuildRecipeForClass(UClass* BuildableClass, TSubclassOf<UFGRecipe>& OutRecipe, FString& OutProduct);
 	FHitResult MakePointHit(const FVector& Position, AActor* Actor, const FVector& Normal);
-	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet);
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet,
+		TArray<FItemAmount>* OutCost = nullptr);
 	FString HoloDisqualifierText(AFGHologram* Hologram);
 	AFGWaterVolume* FindWaterVolume(UWorld* World, const FVector& At);
+	FMcpToolResult BuildPieceInternal(const TSharedPtr<FJsonObject>& Args, FBuildOutcome* OutOutcome, double MaxNodeSnapCm = 12000.0);
+	FMcpToolResult BuildBeltInternal(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost = nullptr);
+	FMcpToolResult BuildPipeInternal(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost = nullptr);
+	FMcpToolResult WireInternal(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* OutCost = nullptr);
+	FMcpToolResult SetRecipeInternal(const TSharedPtr<FJsonObject>& Args);
+	bool DismantleActorWithRefund(UWorld* World, AActor* Target, const FWallet& Wallet,
+		TArray<FInventoryStack>& OutRefunded, TArray<FInventoryStack>& OutOverflow, FString& OutError);
 
 	UObject* ReflectObjectField(UObject* Obj, const TCHAR* Field);
 	bool ReflectBoolField(UObject* Obj, const TCHAR* Field, bool DefaultVal = false);
@@ -125,6 +150,13 @@ FMcpToolResult ToolConfigureDronePort(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGatherArea(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolRefuelGenerators(const TSharedPtr<FJsonObject>& Args, AMcpWorker* ReachingWorker = nullptr);
 FMcpToolResult ToolFactoryOverview(const TSharedPtr<FJsonObject>& Args);
+
+// Blueprint tools (McpToolsBlueprints.cpp)
+FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBlueprintList(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBlueprintGet(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBlueprintPreview(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolBlueprintPlace(const TSharedPtr<FJsonObject>& Args);
 
 namespace McpFactory
 {

@@ -10,6 +10,7 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 | Building | `build`, `build_many`, `build_belt`, `build_pipe`, `wire`, `dismantle`, `spawn_buildable`, `construct_test`, `move_buildable`, `lightweight_list`, `lightweight_convert`, `lightweight_remove` |
 | Worker bodies | `spawn_worker`, `list_workers`, `worker_move`, `set_worker_status`, `despawn_worker`, `worker_queue`, `teleport_player_to_worker`, `open_worker_menu` |
 | Foreman | `factory_overview`, `gather_area`, `refuel_generators`, `build_row` |
+| Blueprints | `blueprint_capture`, `blueprint_list`, `blueprint_get`, `blueprint_preview`, `blueprint_place` |
 | Manual work | `hand_mine`, `hand_craft`, `gather`, `initialize_starting_inventory`, `teleport_player` |
 | Factory operation | `set_recipe`, `configure_machine`, `reset_power_fuse`, `transfer_items`, `transfer_machine_item`, `get_player_inventory`, `give_item` |
 | Progression | `get_progression`, `list_schematics`, `select_milestone`, `submit_milestone`, `get_space_elevator`, `submit_space_elevator`, `get_mam_status`, `start_mam_research`, `claim_mam_research`, `unlock_schematic`, `unlock_mam_tree`, `set_phase` |
