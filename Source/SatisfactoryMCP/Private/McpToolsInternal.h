@@ -113,6 +113,8 @@ FMcpToolResult ToolListWorkers();
 FMcpToolResult ToolDespawnWorker(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolWorkerMove(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolSetWorkerStatus(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolTeleportPlayerToWorker(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolOpenWorkerMenu(const TSharedPtr<FJsonObject>& Args);
 
 FMcpToolResult ToolWorkerQueue(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolGatherArea(const TSharedPtr<FJsonObject>& Args);

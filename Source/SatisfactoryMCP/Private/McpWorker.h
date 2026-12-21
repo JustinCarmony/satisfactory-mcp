@@ -29,6 +29,11 @@ public:
 	bool SetMarkerIcon(const FString& Icon);
 	UFGInventoryComponent* GetItems();
 	const FString& GetWorkerName() const { return WorkerName; }
+	const FString& GetMarkerIcon() const { return MarkerIcon; }
+	FColor GetMarkerColor() const;
+	UTexture2D* GetMarkerTexture();
+	FString GetDisplayStatus() const;
+	void EnsureMarkerSlot() { AssignMarkerSlots(); }
 	FVector GetEyes() const;
 	float GetUseDistance() const { return UseDistance; }
 	bool IsAreaReady() const;
@@ -74,7 +79,6 @@ private:
 	void RefreshAppearance(AFGCharacterPlayer* Pioneer);
 	void AssignMarkerSlots();
 	UTexture2D* ResolveMarkerTexture(const FString& Icon) const;
-	FColor GetMarkerColor() const;
 	void RefreshLabel();
 	void AdvanceMove(float DeltaSeconds);
 	void TickQueue();

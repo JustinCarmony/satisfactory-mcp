@@ -384,6 +384,21 @@ UTexture2D* AMcpWorker::ResolveMarkerTexture(const FString& Icon) const
 	return Choice ? LoadObject<UTexture2D>(nullptr, Choice->Texture) : nullptr;
 }
 
+UTexture2D* AMcpWorker::GetMarkerTexture()
+{
+	AssignMarkerSlots();
+	if (!MarkerTexture) MarkerTexture = ResolveMarkerTexture(MarkerIcon);
+	return MarkerTexture;
+}
+
+FString AMcpWorker::GetDisplayStatus() const
+{
+	if (!Task.IsEmpty()) return Task;
+	if (!QueueError.IsEmpty()) return TEXT("Paused: ") + QueueError;
+	if (!Status.IsEmpty()) return Status;
+	return TEXT("Idle");
+}
+
 bool AMcpWorker::SetMarkerIcon(const FString& Icon)
 {
 	UTexture2D* Texture = ResolveMarkerTexture(Icon);

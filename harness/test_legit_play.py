@@ -110,6 +110,16 @@ class ToolDiscoveryTests(unittest.TestCase):
         until = self.tools["hand_mine"]["inputSchema"]["properties"]["until"]
         self.assertEqual({tuple(case["required"]) for case in until["oneOf"]}, {("count",), ("inventory",)})
 
+    def test_worker_teleport_menu_tools_discoverable(self):
+        tp = self.tools["teleport_player_to_worker"]
+        self.assertFalse(tp.get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        self.assertEqual(tp["inputSchema"]["required"], ["name"])
+        self.assertEqual(tp["inputSchema"]["properties"]["name"]["type"], "string")
+        menu = self.tools["open_worker_menu"]
+        self.assertFalse(menu.get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        self.assertEqual(menu["inputSchema"]["properties"]["open"]["type"], "boolean")
+        self.assertEqual(menu["inputSchema"]["properties"]["open"]["default"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

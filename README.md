@@ -8,7 +8,7 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 |---|---|
 | Recon | `get_game_info`, `get_player_state`, `get_buildables_summary`, `find_buildables`, `get_machine_status`, `get_ground_z`, `power_check`, `get_resource_nodes`, `list_recipes`, `list_storages`, `get_pipe_status`, `get_water_sites` |
 | Building | `build`, `build_many`, `build_belt`, `build_pipe`, `wire`, `dismantle`, `spawn_buildable`, `construct_test`, `move_buildable`, `lightweight_list`, `lightweight_convert`, `lightweight_remove` |
-| Worker bodies | `spawn_worker`, `list_workers`, `worker_move`, `set_worker_status`, `despawn_worker`, `worker_queue` |
+| Worker bodies | `spawn_worker`, `list_workers`, `worker_move`, `set_worker_status`, `despawn_worker`, `worker_queue`, `teleport_player_to_worker`, `open_worker_menu` |
 | Foreman | `factory_overview`, `gather_area`, `refuel_generators`, `build_row` |
 | Manual work | `hand_mine`, `hand_craft`, `gather`, `initialize_starting_inventory`, `teleport_player` |
 | Factory operation | `set_recipe`, `configure_machine`, `reset_power_fuse`, `transfer_items`, `transfer_machine_item`, `get_player_inventory`, `give_item` |
@@ -41,6 +41,17 @@ idle.
 | `worker_move` | `worker, x?, y?, z?, mode?, action?`. Use `action: "start"` with all three coordinates, then `"status"` or `"cancel"` with just `worker`. Reports `state`, `travelSeconds`, and `runSpeedMps`. The default `walk` follows the ground in a straight line at the pioneer's configured sprint speed. `jump` relocates instantly to the exact capsule-center coordinates. |
 | `set_worker_status` | `worker, text?, icon?`. Supply text, icon, or both. Text is a single line of up to 80 characters. The active job supplies its own label until it ends. |
 | `despawn_worker` | `name, storage_x, storage_y, storage_z, storage_radius_m?`. Removes an idle worker after its entire inventory fits in the selected storage container. |
+| `teleport_player_to_worker` | `name`. Teleports the human pioneer to a safe ground spot at least 3 m from the named live worker (or beside the HUB when `name` is `"HUB"`), facing the target. Uses the same code path as the in-game menu and never moves or alters workers. |
+| `open_worker_menu` | `open?` (default `true`). Opens, refreshes, or closes the in-game `F8` worker teleport menu and returns the live destination list. |
+
+#### In-game worker teleport menu (`F8`)
+
+While playing in a loaded world, press **`F8`** (unbound in vanilla Satisfactory) to open the **Worker Teleport** overlay menu:
+
+- Lists the **HUB** (when built) and every live worker with its name, colored job icon and role tag, active task or status text, and distance from the pioneer.
+- Refreshes automatically on open (and via the **Refresh** button) to reflect workers spawned or removed since the last open.
+- Clicking any destination teleports only the human pioneer to a clear ground spot at least 3 m from the worker (or beside the HUB), facing the target, and closes the menu. Workers continue running uninterrupted.
+- Press **`F8`**, **`Esc`**, click **Close**, or click outside the dialog to close the menu and return mouse and keyboard control to the game. `F8` is ignored while typing in a text input or when the pause menu is open.
 
 Worker capacity is five at Project Assembly phase index 0 (Onboarding), then
 grows by two per unlocked phase. For example, Distribution Platform (index 1)
