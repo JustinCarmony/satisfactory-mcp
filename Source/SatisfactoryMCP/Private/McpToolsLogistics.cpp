@@ -324,6 +324,7 @@ FMcpToolResult ToolConfigureSmartSplitter(const TSharedPtr<FJsonObject>& Args)
 		TArray<UFGFactoryConnectionComponent*> Ports;
 		Splitter->GetComponents<UFGFactoryConnectionComponent>(Ports);
 		Ports.RemoveAll([](const UFGFactoryConnectionComponent* Port) { return !Port || Port->GetDirection() != EFactoryConnectionDirection::FCD_OUTPUT; });
+		Ports.Sort([](const UFGFactoryConnectionComponent& A, const UFGFactoryConnectionComponent& B) { return A.GetName() < B.GetName(); });
 		TArray<TSharedPtr<FJsonValue>> Rows;
 		for (int32 Output = 0; Output < 3; ++Output)
 		{

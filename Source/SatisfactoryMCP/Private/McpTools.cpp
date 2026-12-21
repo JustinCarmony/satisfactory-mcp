@@ -48,6 +48,7 @@
 #include "Buildables/FGBuildableFactory.h"
 #include "Buildables/FGBuildableManufacturer.h"
 #include "FGFactoryConnectionComponent.h"
+#include "Buildables/FGBuildableConveyorBase.h"
 #include "Hologram/FGConveyorAttachmentHologram.h"
 #include "Hologram/FGPipelineAttachmentHologram.h"
 
@@ -2421,8 +2422,10 @@ namespace
 					if (!InConn)
 					{
 						// The new free belt end, so a route can continue from it.
+						// Only a free output on a belt counts, never a nearby machine port.
 						FString Outlet;
-						FindConnectorNear(World, B, 300.0, true, Outlet, true);
+						UFGFactoryConnectionComponent* End = FindConnectorNear(World, B, 300.0, true, Outlet, true);
+						if (End && !Cast<AFGBuildableConveyorBase>(End->GetOuterBuildable())) Outlet.Empty();
 						Extra += FString::Printf(TEXT(",\"outlet\":%s"), Outlet.IsEmpty() ? TEXT("null") : *Outlet);
 					}
 				}
