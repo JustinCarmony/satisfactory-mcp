@@ -1742,17 +1742,40 @@ namespace
 			// Prefer a REAL engine trace hit (like the build gun's aim raycast): some
 			// blueprint-side init logic only completes when it sees a fully populated
 			// FHitResult (component, physics object, sweep data). Fall back to synthetic.
+			// Probe tiny +/-5cm XY offsets if the center ray slips through a lightweight
+			// foundation tile seam onto terrain far below Target.Z.
 			FHitResult PlaceHit;
-			const FVector TraceStart = Target + FVector(0, 0, 3000.0);
-			const FVector TraceEnd = Target - FVector(0, 0, 5000.0);
 			FCollisionQueryParams Params(FName(TEXT("McpBuildTrace")), false, Char);
 			bool bRealHit = false;
-			for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
+			auto TraceFloorAt = [&](const FVector& Pt, FHitResult& OutHit) -> bool
 			{
-				if (World->LineTraceSingleByChannel(PlaceHit, TraceStart, TraceEnd, Ch, Params))
+				const FVector S = Pt + FVector(0, 0, 3000.0);
+				const FVector E = Pt - FVector(0, 0, 5000.0);
+				for (ECollisionChannel Ch : { ECC_Visibility, ECC_WorldStatic, ECC_GameTraceChannel1 })
 				{
-					bRealHit = true;
-					break;
+					if (World->LineTraceSingleByChannel(OutHit, S, E, Ch, Params)) return true;
+				}
+				return false;
+			};
+			bRealHit = TraceFloorAt(Target, PlaceHit);
+			if (!bRealHit || PlaceHit.ImpactPoint.Z < Target.Z - 50.0)
+			{
+				static const FVector2D SeamOffsets[] = { {5.0, 5.0}, {-5.0, -5.0}, {5.0, -5.0}, {-5.0, 5.0} };
+				for (const FVector2D& Off : SeamOffsets)
+				{
+					FHitResult AltHit;
+					if (TraceFloorAt(Target + FVector(Off.X, Off.Y, 0.0), AltHit))
+					{
+						if (!bRealHit || (AltHit.ImpactPoint.Z > PlaceHit.ImpactPoint.Z + 25.0 && AltHit.ImpactPoint.Z <= Target.Z + 150.0))
+						{
+							AltHit.ImpactPoint.X = Target.X;
+							AltHit.ImpactPoint.Y = Target.Y;
+							AltHit.Location.X = Target.X;
+							AltHit.Location.Y = Target.Y;
+							PlaceHit = AltHit;
+							bRealHit = true;
+						}
+					}
 				}
 			}
 

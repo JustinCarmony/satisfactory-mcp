@@ -975,17 +975,33 @@ namespace McpBlueprints
 					}
 				}
 
-				// Downward ground/floor trace at target XY.
+				// Downward ground/floor trace at target XY (with +/-5cm seam guard for lightweight decks).
 				FHitResult FloorHit;
 				bool bHitFloor = false;
 				FCollisionQueryParams TraceParams(FName(TEXT("McpBlueprintFloorTrace")), false);
 				const FVector TargetCm = TargetM * 100.0;
-				for (ECollisionChannel Ch : {ECC_Visibility, ECC_WorldStatic})
+				auto TraceSample = [&](const FVector& Pt, FHitResult& OutH) -> bool
 				{
-					if (World->LineTraceSingleByChannel(FloorHit, TargetCm + FVector(0, 0, 3000.0), TargetCm - FVector(0, 0, 5000.0), Ch, TraceParams))
+					for (ECollisionChannel Ch : {ECC_Visibility, ECC_WorldStatic})
 					{
-						bHitFloor = true;
-						break;
+						if (World->LineTraceSingleByChannel(OutH, Pt + FVector(0, 0, 3000.0), Pt - FVector(0, 0, 5000.0), Ch, TraceParams))
+							return true;
+					}
+					return false;
+				};
+				bHitFloor = TraceSample(TargetCm, FloorHit);
+				if (!bHitFloor || FloorHit.ImpactPoint.Z < TargetCm.Z - 50.0)
+				{
+					static const FVector2D Offs[] = {{5.0, 5.0}, {-5.0, -5.0}, {5.0, -5.0}, {-5.0, 5.0}};
+					for (const FVector2D& Off : Offs)
+					{
+						FHitResult Alt;
+						if (TraceSample(TargetCm + FVector(Off.X, Off.Y, 0.0), Alt)
+							&& (!bHitFloor || (Alt.ImpactPoint.Z > FloorHit.ImpactPoint.Z + 25.0 && Alt.ImpactPoint.Z <= TargetCm.Z + 150.0)))
+						{
+							FloorHit = Alt;
+							bHitFloor = true;
+						}
 					}
 				}
 				const FString FloorType = ClassifyFloorHit(FloorHit, bHitFloor, bOnBlueprintFoundation);
@@ -1105,7 +1121,8 @@ namespace McpBlueprints
 					else if (!Outcome.bValid)
 					{
 						bPieceValid = false;
-						bOverlap = Outcome.bOverlap;
+						bOverlap = Outcome.bOverlap || FloorType == TEXT("buildable")
+							|| Outcome.Disqualifiers.Contains(TEXT("InvalidAimLocation"));
 						if (bOverlap) OverlapWith = NearestBuildableDescription(World, PlacedCm);
 						PieceReason += (PieceReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Outcome.Disqualifiers;
 					}

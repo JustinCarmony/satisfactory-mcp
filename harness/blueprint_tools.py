@@ -82,14 +82,14 @@ def main():
         # Unlock MAM (for overclocking) and Tier 2 first; verify FICSIT Blueprints gate if Tier 4 isn't unlocked yet.
         call("unlock_mam_tree", {"tree": "all", "unlock_all_nodes": True})
         call("unlock_schematic", {"tier": 2})
-        # Give concrete & plates for the 12x10 deck first so starter inventory slots don't fill up.
-        call("give_item", {"item": "Concrete", "count": 700})
+        # Give concrete & plates for the 14x12 deck first so starter inventory slots don't fill up.
+        call("give_item", {"item": "Concrete", "count": 900})
         call("give_item", {"item": "Iron Plate", "count": 400})
 
-        # Build a clean flat 12x10 foundation deck (96m x 80m) in batches.
+        # Build a clean flat 14x12 foundation deck (112m x 96m) in batches.
         tiles = []
-        for ix in range(12):
-            for iy in range(10):
+        for ix in range(14):
+            for iy in range(12):
                 tiles.append({
                     "query": "Recipe_Foundation_8x1_01_C",
                     "x": base_x + ix * 8.0,
@@ -109,12 +109,15 @@ def main():
         call("give_item", {"item": "Concrete", "count": 400})
         call("give_item", {"item": "Portable Miner", "count": 2})
 
-        # Build two storage containers on the edge of the deck: one rich wallet, one poor wallet.
-        rich = {"x": base_x + 4.0, "y": base_y + 4.0, "z": top_z}
-        poor = {"x": base_x + 12.0, "y": base_y + 4.0, "z": top_z}
-        for pt in (rich, poor):
-            r = call("build", {"query": "Storage Container", **pt, "yaw": 0})
-            check("built" in r, r)
+        # Build two storage containers squarely inside the deck (tiles 1,1 and 2,1).
+        rich = {"x": base_x + 8.0, "y": base_y + 8.0, "z": top_z}
+        poor = {"x": base_x + 16.0, "y": base_y + 8.0, "z": top_z}
+        r_rich = call("build", {"query": "Storage Container", **rich, "yaw": 0})
+        check("built" in r_rich, r_rich)
+        rich = r_rich["at"]
+        r_poor = call("build", {"query": "Storage Container", **poor, "yaw": 0})
+        check("built" in r_poor, r_poor)
+        poor = r_poor["at"]
         stock_storage(rich, {
             "Iron Rod": 400, "Iron Plate": 400, "Wire": 600, "Cable": 300, "Concrete": 400,
         })
@@ -142,18 +145,31 @@ def main():
         m_stat = call("get_machine_status", {"near_x": m_at["x"], "near_y": m_at["y"], "near_z": m_at["z"], "radius_m": 5})
         check(m_stat.get("machines"), m_stat)
         out_port = next(c for c in m_stat["machines"][0]["connections"] if c["dir"] == "out")
-        # Place smelter on a level 2x2 foundation pad 18m in front of the miner output so the belt is level.
+        # Find a gentle-slope spot ~18-26m in front of the miner output so the belt stays below max incline.
+        # Smelter yaw 0 has Input0 at dy=-3 (facing +Y); yaw 90 has Input0 at dx=+3 (facing -X), etc.
         dx = out_port["cx"] - m_at["x"]
         dy = out_port["cy"] - m_at["y"]
         ux, uy = (1.0 if dx >= 0 else -1.0, 0.0) if abs(dx) >= abs(dy) else (0.0, 1.0 if dy >= 0 else -1.0)
-        syaw = 0 if ux > 0 else (180 if ux < 0 else (90 if uy > 0 else -90))
-        sx, sy = m_at["x"] + ux * 18.0, m_at["y"] + uy * 18.0
-        fz = m_at["z"] - 0.5
-        for ox in (-4.0, 4.0):
-            for oy in (-4.0, 4.0):
-                call("build", {"query": "Recipe_Foundation_8x1_01_C", "x": sx + ox, "y": sy + oy, "z": fz, "flat_z": fz})
-        sm = call("build", {"query": "Smelter", "x": sx, "y": sy, "z": m_at["z"], "yaw": syaw})
-        check("built" in sm, sm)
+        syaw = 0 if uy > 0 else (180 if uy < 0 else (-90 if ux > 0 else 90))
+        candidates = [
+            (out_port["cx"] + ux * 16.0, out_port["cy"] + uy * 16.0),
+            (out_port["cx"] + ux * 22.0, out_port["cy"] + uy * 22.0),
+            (out_port["cx"] + ux * 14.0 - uy * 12.0, out_port["cy"] + uy * 14.0 + ux * 12.0),
+            (out_port["cx"] + ux * 14.0 + uy * 12.0, out_port["cy"] + uy * 14.0 - ux * 12.0),
+        ]
+        sm = None
+        for sx, sy in candidates:
+            sgz = call("get_ground_z", {"x": sx, "y": sy})["groundZ_m"]
+            if sgz is None:
+                continue
+            horiz = ((sx - out_port["cx"]) ** 2 + (sy - out_port["cy"]) ** 2) ** 0.5
+            if abs(sgz - m_at["z"]) > horiz * 0.25:
+                continue
+            cand = call("build", {"query": "Smelter", "x": sx, "y": sy, "z": sgz, "yaw": syaw})
+            if "built" in cand:
+                sm = cand
+                break
+        check(sm is not None and "built" in sm, f"could not place smelter on level ground near {m_at}")
         sm_at = sm["at"]
         rec = call("set_recipe", {**sm_at, "radius_m": 4, "product": "Iron Ingot"})
         check(rec.get("recipeSet"), rec)
@@ -166,11 +182,11 @@ def main():
         })
         check(belt.get("built") and belt.get("snapped") == {"from": True, "to": True}, belt)
 
-        # Capture Miner + Belt + Smelter.
+        # Capture Miner + Belt + Smelter (radius 40m covers both machines).
         cap = call("blueprint_capture", {
             "name": "test_miner_smelter",
             "anchor": m_at,
-            "radius_m": 25,
+            "radius_m": 40,
         })
         check(cap.get("saved") and cap.get("pieceCount") >= 2 and cap.get("beltCount") == 1, cap)
         listed = call("blueprint_list")
@@ -208,8 +224,8 @@ def main():
         #   Smelter 1 at (rx + 12, ry)      yaw 0, recipe Iron Ingot, clock 75%
         #   Smelter 2 at (rx + 12, ry + 10) yaw 0, recipe Iron Ingot, clock 100%
         #   Pole 0 at (rx + 6, ry - 5), Pole 1 at (rx + 6, ry + 5)
-        rx = base_x + 12.0
-        ry = base_y + 24.0
+        rx = base_x + 16.0
+        ry = base_y + 36.0
         state["row_origin"] = {"x": rx, "y": ry, "z": top_z}
 
         sp = call("build", {"query": "Recipe_ConveyorAttachmentSplitter_C", "x": rx, "y": ry, "z": top_z, "yaw": 0})
@@ -261,11 +277,11 @@ def main():
             })
             check("built" in w and w.get("sameCircuit"), w)
 
-        # Capture the row (excluding foundations).
+        # Capture the row (excluding foundations; radius 18m excludes the storage containers at y+8).
         cap = call("blueprint_capture", {
             "name": "test_smelter_row",
             "anchor": {"x": rx, "y": ry, "z": top_z},
-            "radius_m": 20,
+            "radius_m": 18,
             "include_foundations": False,
         })
         check(cap.get("saved"), cap)
@@ -285,7 +301,7 @@ def main():
         rich = state["rich"]
         poor = state["poor"]
         orig = state["row_origin"]
-        clean = {"x": base_x + 48.0, "y": base_y + 24.0, "z": top_z}
+        clean = {"x": base_x + 56.0, "y": base_y + 32.0, "z": top_z}
         state["clean_one"] = clean
 
         # 1) Clean deck preview at yaw 0 and yaw 90.
@@ -382,9 +398,9 @@ def main():
 
     def place_repeat_three():
         rich = state["rich"]
-        # Place 3 copies along +X with step 28m at yaw 90 (each copy spans 26m in X, 16m in Y).
-        origin = {"x": base_x + 14.0, "y": base_y + 52.0, "z": top_z}
-        repeat = {"count": 3, "step": {"x": 28.0, "y": 0.0, "z": 0.0}}
+        # Place 3 copies along +X with step 32m at yaw 90 (rotated row is ~29m wide in X, 16m in Y).
+        origin = {"x": base_x + 20.0, "y": base_y + 68.0, "z": top_z}
+        repeat = {"count": 3, "step": {"x": 32.0, "y": 0.0, "z": 0.0}}
         prev = call("blueprint_preview", {
             "name": "test_smelter_row", **origin, "yaw": 90, "repeat": repeat,
             "charge_from": "storage", "storage_x": rich["x"], "storage_y": rich["y"], "storage_z": rich["z"],
@@ -411,7 +427,7 @@ def main():
 
         # Verify each of the 3 copies has 3 smelters with recipes, clocks, and connected belts.
         for i in range(3):
-            cx = origin["x"] + i * 28.0
+            cx = origin["x"] + i * 32.0
             cy = origin["y"] + 12.0
             mach = call("get_machine_status", {"near_x": cx, "near_y": cy, "near_z": top_z, "radius_m": 12, "limit": 10})
             smelters = [m for m in mach.get("machines", []) if "Smelter" in m["class"]]
