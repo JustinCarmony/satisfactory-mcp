@@ -1271,13 +1271,29 @@ namespace McpBlueprints
 					AppendReason(ConnReason, FString::Printf(TEXT("span %.1f m exceeds max %.1f m"), DistCm / 100.0, MaxLenCm / 100.0));
 				}
 
-				// Belt cost calculation: prefer captured exact native multiplier when span length matches capture.
+				// Belt cost calculation: prefer captured exact native multiplier when endpoint chord matches capture.
 				if (bRecipeOk)
 				{
-					const double CapturedCm = B.LengthM * 100.0;
-					const int32 Mult = (B.CostMultiplier > 0 && (CapturedCm <= 0.0 || FMath::Abs(DistCm - CapturedCm) < 30.0))
+					double OrigChordCm = B.LengthM * 100.0;
+					const FPieceDef* const* OrigFromP = PieceById.Find(B.FromPiece);
+					const FPieceDef* const* OrigToP = PieceById.Find(B.ToPiece);
+					if (OrigFromP && OrigToP)
+					{
+						FVector OF = (*OrigFromP)->OffsetM;
+						FVector OT = (*OrigToP)->OffsetM;
+						for (const FPortDef& Pt : (*OrigFromP)->Ports)
+						{
+							if (Pt.Kind == TEXT("belt") && Pt.Name == B.FromPort) { OF += Pt.LocalOffsetM; break; }
+						}
+						for (const FPortDef& Pt : (*OrigToP)->Ports)
+						{
+							if (Pt.Kind == TEXT("belt") && Pt.Name == B.ToPort) { OT += Pt.LocalOffsetM; break; }
+						}
+						OrigChordCm = FVector::Dist(OF, OT) * 100.0;
+					}
+					const int32 Mult = (B.CostMultiplier > 0 && FMath::Abs(DistCm - OrigChordCm) < 30.0)
 						? B.CostMultiplier
-						: CostMultiplierForLength(DistCm > 0.0 ? DistCm : CapturedCm, 200.0);
+						: CostMultiplierForLength(DistCm > 0.0 ? DistCm : B.LengthM * 100.0, 200.0);
 					for (FItemAmount Line : UFGRecipe::GetIngredients(World, BeltRecipe))
 					{
 						Line.Amount *= Mult;
@@ -1360,10 +1376,26 @@ namespace McpBlueprints
 				}
 				if (bRecipeOk)
 				{
-					const double CapturedCm = Pipe.LengthM * 100.0;
-					const int32 Mult = (Pipe.CostMultiplier > 0 && (CapturedCm <= 0.0 || FMath::Abs(DistCm - CapturedCm) < 30.0))
+					double OrigChordCm = Pipe.LengthM * 100.0;
+					const FPieceDef* const* OrigFromP = PieceById.Find(Pipe.FromPiece);
+					const FPieceDef* const* OrigToP = PieceById.Find(Pipe.ToPiece);
+					if (OrigFromP && OrigToP)
+					{
+						FVector OF = (*OrigFromP)->OffsetM;
+						FVector OT = (*OrigToP)->OffsetM;
+						for (const FPortDef& Pt : (*OrigFromP)->Ports)
+						{
+							if (Pt.Kind == TEXT("pipe") && Pt.Name == Pipe.FromPort) { OF += Pt.LocalOffsetM; break; }
+						}
+						for (const FPortDef& Pt : (*OrigToP)->Ports)
+						{
+							if (Pt.Kind == TEXT("pipe") && Pt.Name == Pipe.ToPort) { OT += Pt.LocalOffsetM; break; }
+						}
+						OrigChordCm = FVector::Dist(OF, OT) * 100.0;
+					}
+					const int32 Mult = (Pipe.CostMultiplier > 0 && FMath::Abs(DistCm - OrigChordCm) < 30.0)
 						? Pipe.CostMultiplier
-						: CostMultiplierForLength(DistCm > 0.0 ? DistCm : CapturedCm, 200.0);
+						: CostMultiplierForLength(DistCm > 0.0 ? DistCm : Pipe.LengthM * 100.0, 200.0);
 					for (FItemAmount Line : UFGRecipe::GetIngredients(World, PipeRecipe))
 					{
 						Line.Amount *= Mult;
