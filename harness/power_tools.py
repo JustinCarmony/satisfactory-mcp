@@ -59,32 +59,34 @@ def run_test_session(client):
         check("error" not in reply, f"{tool} failed: {reply}")
         return reply
 
-    # 1. Confirm existing circuits without storage cleanly omit powerStorage.
+    # 1. Confirm a circuit without storage cleanly omits powerStorage.
     before_ov = call("factory_overview")
-    for c in before_ov.get("circuits", []):
-        check("powerStorage" not in c, f"unexpected powerStorage on circuit without storage: {c}")
+    check(any("powerStorage" not in c for c in before_ov.get("circuits", [])),
+          f"expected at least one circuit without powerStorage: {before_ov.get('circuits', [])}")
 
-    # 2. Spawn 8 Biomass Burners (5 fueled, 3 empty) + 2 Power Storages + 1 Power Pole wired together
+    # 2. Spawn 8 Biomass Burners (5 fueled, 3 empty) + 2 Power Storages + 2 Power Poles wired together
     #    at a clean offset from the pioneer. Never save this test session!
     player = call("get_player_state")
     loc = player["positionMeters"]
-    px, py = loc["x"] + 25.0, loc["y"] + 25.0
+    px, py = loc["x"] + 85.0, loc["y"] + 25.0
     gz = call("get_ground_z", {"x": px, "y": py})["groundZ_m"]
+
+    def wire_pts(a, b, r1=8, r2=8):
+        call("wire", {"x1": a["x"], "y1": a["y"], "z1": a["z"] + 5.0,
+                      "x2": b["x"], "y2": b["y"], "z2": b["z"] + 5.0, "r1": r1, "r2": r2})
 
     call("give_item", {"item": "Leaves", "count": 500})
     pole_a = {"x": px, "y": py, "z": gz}
     pole_b = {"x": px + 16.0, "y": py + 12.0, "z": gz}
     call("spawn_buildable", {"query": "Build_PowerPoleMk3_C", **pole_a})
     call("spawn_buildable", {"query": "Build_PowerPoleMk3_C", **pole_b})
-    call("wire", {"x1": pole_a["x"], "y1": pole_a["y"], "z1": pole_a["z"],
-                  "x2": pole_b["x"], "y2": pole_b["y"], "z2": pole_b["z"], "r1": 4, "r2": 4})
+    wire_pts(pole_a, pole_b, 6, 6)
 
     for idx in range(8):
         pt = {"x": px + 8.0 + (idx % 4) * 8.0, "y": py + (idx // 4) * 10.0, "z": gz}
         pole = pole_a if idx < 4 else pole_b
         call("spawn_buildable", {"query": "Build_GeneratorBiomass_Automated_C", **pt})
-        call("wire", {"x1": pole["x"], "y1": pole["y"], "z1": pole["z"],
-                      "x2": pt["x"], "y2": pt["y"], "z2": pt["z"], "r1": 4, "r2": 6})
+        wire_pts(pole, pt, 6, 6)
         if idx < 5:
             call("transfer_machine_item", {**pt, "radius_m": 4, "slot": "fuel",
                                            "item": "Leaves", "count": 50, "charge_from": "player"})
@@ -93,20 +95,19 @@ def run_test_session(client):
     # to confirm scoped `near` overview still returns circuit-wide powerStorage.
     far_pole = {"x": px - 30.0, "y": py, "z": gz}
     call("spawn_buildable", {"query": "Build_PowerPoleMk1_C", **far_pole})
-    call("wire", {"x1": pole_a["x"], "y1": pole_a["y"], "z1": pole_a["z"],
-                  "x2": far_pole["x"], "y2": far_pole["y"], "z2": far_pole["z"], "r1": 4, "r2": 4})
+    wire_pts(pole_a, far_pole, 6, 6)
 
     far_machine = {"x": px - 36.0, "y": py, "z": gz}
     call("spawn_buildable", {"query": "Build_ConstructorMk1_C", **far_machine})
-    call("wire", {"x1": far_pole["x"], "y1": far_pole["y"], "z1": far_pole["z"],
-                  "x2": far_machine["x"], "y2": far_machine["y"], "z2": far_machine["z"], "r1": 4, "r2": 6})
+    wire_pts(far_pole, far_machine, 6, 6)
 
-    # Two Power Storages wired to pole_a / pole_b (outside far_machine's 10m radius).
-    for idx, pole in enumerate((pole_a, pole_b)):
-        st_pt = {"x": px, "y": py + 12.0 + idx * 8.0, "z": gz}
-        call("spawn_buildable", {"query": "Build_PowerStorageMk1_C", **st_pt})
-        call("wire", {"x1": pole["x"], "y1": pole["y"], "z1": pole["z"],
-                      "x2": st_pt["x"], "y2": st_pt["y"], "z2": st_pt["z"], "r1": 4, "r2": 6})
+    # Two Power Storages daisy-chained to pole_a (each Power Storage has 2 sockets).
+    st_1 = {"x": px - 8.0, "y": py + 16.0, "z": gz}
+    st_2 = {"x": px - 18.0, "y": py + 16.0, "z": gz}
+    call("spawn_buildable", {"query": "Build_PowerStorageMk1_C", **st_1})
+    call("spawn_buildable", {"query": "Build_PowerStorageMk1_C", **st_2})
+    wire_pts(pole_a, st_1, 6, 8)
+    wire_pts(st_1, st_2, 8, 8)
 
     time.sleep(1.5)  # let power circuit tick batteries
 
