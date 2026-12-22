@@ -1,8 +1,10 @@
 #include "McpToolsInternal.h"
+#include "McpPowerMath.h"
 #include "McpWorker.h"
 
 #include "Buildables/FGBuildableFactory.h"
 #include "Buildables/FGBuildableGeneratorFuel.h"
+#include "Buildables/FGBuildablePowerStorage.h"
 #include "Buildables/FGBuildableStorage.h"
 #include "EngineUtils.h"
 #include "FGInventoryComponent.h"
@@ -39,7 +41,15 @@ namespace McpOverview
 		return nullptr;
 	}
 
-	TSharedRef<FJsonObject> CircuitRow(UFGPowerCircuit* Circuit)
+	struct FDirectStorageAcc
+	{
+		int32 Units = 0;
+		double StoredMWh = 0.0;
+		double CapacityMWh = 0.0;
+		double NetChargeMW = 0.0;
+	};
+
+	TSharedRef<FJsonObject> CircuitRow(UFGPowerCircuit* Circuit, const FDirectStorageAcc* Direct)
 	{
 		auto Row = MakeShared<FJsonObject>();
 		Row->SetNumberField(TEXT("id"), McpInternal::ReflectIntField(Circuit, TEXT("mCircuitID"), -1));
@@ -48,6 +58,26 @@ namespace McpOverview
 		Row->SetNumberField(TEXT("producedMW"), McpInternal::ReflectFloatField(Circuit, TEXT("mPowerProduced")));
 		Row->SetBoolField(TEXT("hasPower"), McpInternal::ReflectBoolField(Circuit, TEXT("mHasPower")));
 		Row->SetBoolField(TEXT("fuseTripped"), McpInternal::ReflectBoolField(Circuit, TEXT("mIsFuseTriggered")));
+		const bool bHasBatteries = McpInternal::ReflectBoolField(Circuit, TEXT("mHasBatteries"));
+		const double CircuitStored = McpInternal::ReflectFloatField(Circuit, TEXT("mBatterySumPowerStore"));
+		const double CircuitCapacity = McpInternal::ReflectFloatField(Circuit, TEXT("mBatterySumPowerStoreCapacity"));
+		const double CircuitNetCharge = McpInternal::ReflectFloatField(Circuit, TEXT("mBatterySumPowerInput"));
+		const McpPowerMath::FPowerStorageSummary Storage = McpPowerMath::ComputePowerStorage(
+			bHasBatteries, CircuitStored, CircuitCapacity, CircuitNetCharge,
+			Direct ? Direct->Units : 0,
+			Direct ? Direct->StoredMWh : 0.0,
+			Direct ? Direct->CapacityMWh : 0.0,
+			Direct ? Direct->NetChargeMW : 0.0);
+		if (Storage.bHasStorage)
+		{
+			auto Ps = MakeShared<FJsonObject>();
+			Ps->SetNumberField(TEXT("units"), Storage.Units);
+			Ps->SetNumberField(TEXT("storedMWh"), Storage.StoredMWh);
+			Ps->SetNumberField(TEXT("capacityMWh"), Storage.CapacityMWh);
+			Ps->SetNumberField(TEXT("netChargeMW"), Storage.NetChargeMW);
+			Ps->SetNumberField(TEXT("percentFull"), Storage.PercentFull);
+			Row->SetObjectField(TEXT("powerStorage"), Ps);
+		}
 		return Row;
 	}
 
@@ -182,7 +212,25 @@ FMcpToolResult ToolFactoryOverview(const TSharedPtr<FJsonObject>& Args)
 			if (auto* Container = Cast<AFGBuildableStorage>(Machine)) McpOverview::CountStorage(Container, Storage);
 			else if (auto* Generator = Cast<AFGBuildableGeneratorFuel>(Machine))
 				Generators.Add(MakeShared<FJsonValueObject>(McpOverview::GeneratorRow(Generator, Circuit)));
+			else if (Cast<AFGBuildablePowerStorage>(Machine)) continue;
 			else McpOverview::RecordMachine(Machine, Circuit, Groups);
+		}
+
+		TMap<UFGPowerCircuit*, McpOverview::FDirectStorageAcc> StorageByCircuit;
+		if (!Circuits.IsEmpty())
+		{
+			for (TActorIterator<AFGBuildablePowerStorage> It(World); It; ++It)
+			{
+				auto* Battery = *It;
+				if (!Battery || !IsValid(Battery) || !Battery->IsValidLowLevelFast(true)) continue;
+				UFGPowerCircuit* Circuit = McpOverview::Circuit(Battery);
+				if (!Circuit || !Circuits.Contains(Circuit)) continue;
+				McpOverview::FDirectStorageAcc& Acc = StorageByCircuit.FindOrAdd(Circuit);
+				++Acc.Units;
+				Acc.StoredMWh += McpInternal::ReflectFloatField(Battery, TEXT("mPowerStore"));
+				Acc.CapacityMWh += McpInternal::ReflectFloatField(Battery, TEXT("mPowerStoreCapacity"));
+				Acc.NetChargeMW += McpInternal::ReflectFloatField(Battery, TEXT("mPowerInput"));
+			}
 		}
 
 		auto Reply = MakeShared<FJsonObject>();
@@ -204,9 +252,15 @@ FMcpToolResult ToolFactoryOverview(const TSharedPtr<FJsonObject>& Args)
 			Group->SetArrayField(TEXT("products"), Products);
 			Production.Add(MakeShared<FJsonValueObject>(Group));
 		}
+		TArray<UFGPowerCircuit*> SortedCircuits = Circuits.Array();
+		SortedCircuits.Sort([](UFGPowerCircuit& A, UFGPowerCircuit& B)
+		{
+			return McpInternal::ReflectIntField(&A, TEXT("mCircuitID"), -1)
+				< McpInternal::ReflectIntField(&B, TEXT("mCircuitID"), -1);
+		});
 		TArray<TSharedPtr<FJsonValue>> CircuitsJson;
-		for (auto* Circuit : Circuits)
-			CircuitsJson.Add(MakeShared<FJsonValueObject>(McpOverview::CircuitRow(Circuit)));
+		for (auto* Circuit : SortedCircuits)
+			CircuitsJson.Add(MakeShared<FJsonValueObject>(McpOverview::CircuitRow(Circuit, StorageByCircuit.Find(Circuit))));
 		auto StorageJson = MakeShared<FJsonObject>();
 		for (const auto& Entry : Storage) StorageJson->SetNumberField(Entry.Key, static_cast<double>(Entry.Value));
 		Reply->SetArrayField(TEXT("production"), Production);
