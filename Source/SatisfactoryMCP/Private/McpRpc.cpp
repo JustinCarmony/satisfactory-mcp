@@ -29,7 +29,8 @@ namespace
 			TEXT("inputInventory"), TEXT("outputInventory"), TEXT("fuel"), TEXT("belts"), TEXT("wires"),
 			TEXT("paidOffCost"), TEXT("remainingCost"), TEXT("task"), TEXT("entries"),
 			TEXT("blueprints"), TEXT("pieces"), TEXT("pipes"), TEXT("uncaptured"), TEXT("copies"),
-			TEXT("totalCost"), TEXT("missingUnlocks"), TEXT("reasons"), TEXT("charged"), TEXT("leftover")
+			TEXT("totalCost"), TEXT("missingUnlocks"), TEXT("reasons"), TEXT("charged"), TEXT("leftover"),
+			TEXT("powerConsumers"), TEXT("byType"), TEXT("sockets")
 		};
 		return Collections.Contains(Key);
 	}

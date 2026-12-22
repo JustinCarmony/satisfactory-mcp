@@ -163,6 +163,24 @@ class ToolDiscoveryTests(unittest.TestCase):
         self.assertEqual(cap["required"], ["name"])
         self.assertEqual(cap["properties"]["radius_m"]["maximum"], 200)
 
+    def test_power_check_and_overview_schemas(self):
+        pw = self.tools["power_check"]
+        self.assertFalse(pw.get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        schema = pw["inputSchema"]
+        self.assertEqual(schema["required"], ["near_x", "near_y"])
+        props = schema["properties"]
+        self.assertEqual(props["limit"]["type"], "integer")
+        self.assertEqual((props["limit"]["minimum"], props["limit"]["maximum"], props["limit"]["default"]),
+                         (1, 200, 50))
+        self.assertEqual(props["offset"]["type"], "integer")
+        self.assertEqual((props["offset"]["minimum"], props["offset"]["default"]), (0, 0))
+        for token in ("totalMatched", "returned", "truncated", "byType"):
+            self.assertIn(token, pw["description"])
+        ov = self.tools["factory_overview"]
+        self.assertFalse(ov.get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        for token in ("powerStorage", "netChargeMW", "percentFull"):
+            self.assertIn(token, ov["description"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -81,6 +81,7 @@
 #include "FGTimeSubsystem.h"
 #include "McpCaptureBrightness.h"
 #include "McpLogisticsMath.h"
+#include "McpPowerMath.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "TextureResource.h"
@@ -2870,42 +2871,71 @@ namespace
 	FMcpToolResult ToolPowerCheck(const TSharedPtr<FJsonObject>& Args)
 	{
 		double NX = 0, NY = 0, Radius = 80.0;
-		if (!Args->TryGetNumberField(TEXT("near_x"), NX) || !Args->TryGetNumberField(TEXT("near_y"), NY))
-			return FMcpToolResult{false, TEXT("{\"error\":\"near_x,near_y required\"}")};
-		Args->TryGetNumberField(TEXT("radius_m"), Radius);
+		if (!Args->TryGetNumberField(TEXT("near_x"), NX) || !Args->TryGetNumberField(TEXT("near_y"), NY)
+			|| !FMath::IsFinite(NX) || !FMath::IsFinite(NY))
+			return FMcpToolResult{true, TEXT("{\"error\":\"near_x,near_y required\"}")};
+		if (Args->HasField(TEXT("radius_m")))
+		{
+			if (!Args->TryGetNumberField(TEXT("radius_m"), Radius) || !FMath::IsFinite(Radius) || Radius <= 0.0)
+				return FMcpToolResult{true, TEXT("{\"error\":\"radius_m must be positive\"}")};
+		}
+		double RawLimit = static_cast<double>(McpPowerMath::DefaultPowerCheckLimit);
+		if (Args->HasField(TEXT("limit"))) Args->TryGetNumberField(TEXT("limit"), RawLimit);
+		const int32 Limit = McpPowerMath::ClampLimit(RawLimit);
+		double RawOffset = 0.0;
+		if (Args->HasField(TEXT("offset"))) Args->TryGetNumberField(TEXT("offset"), RawOffset);
+		const int32 Offset = McpPowerMath::ClampOffset(RawOffset);
 		bool bStartArg = false;
 		Args->TryGetBoolField(TEXT("start"), bStartArg);
 		const double R2 = Radius * 100.0;
 		UWorld* World = GetGameWorld();
-		if (!World) return FMcpToolResult{false, TEXT("{\"error\":\"no active game world\"}")};
+		if (!World) return FMcpToolResult{true, TEXT("{\"error\":\"no active game world\"}")};
 		FString Result;
-		RunOnGameThread([&World, NX, NY, R2, bStartArg, &Result]()
+		RunOnGameThread([&World, NX, NY, R2, Limit, Offset, bStartArg, &Result]()
 		{
-			FString Gens, Comps;
-			int32 GenN = 0, CompN = 0;
-			auto SocketStr = [](AActor* A) -> FString
+			auto SocketsArray = [](AActor* A) -> TArray<TSharedPtr<FJsonValue>>
 			{
-				FString S;
-				if (!A) return S;
+				TArray<TSharedPtr<FJsonValue>> Arr;
+				if (!A) return Arr;
 				TArray<UFGPowerConnectionComponent*> PCs;
 				A->GetComponents<UFGPowerConnectionComponent>(PCs);
 				for (UFGPowerConnectionComponent* PC : PCs)
 				{
 					if (!PC) continue;
 					const FVector PL = PC->GetComponentLocation();
-					if (!S.IsEmpty()) S += TEXT(",");
-					S += FString::Printf(TEXT("{\"px\":%.2f,\"py\":%.2f,\"pz\":%.2f}"), PL.X / 100.0, PL.Y / 100.0, PL.Z / 100.0);
+					auto Obj = MakeShared<FJsonObject>();
+					Obj->SetNumberField(TEXT("px"), PL.X / 100.0);
+					Obj->SetNumberField(TEXT("py"), PL.Y / 100.0);
+					Obj->SetNumberField(TEXT("pz"), PL.Z / 100.0);
+					Arr.Add(MakeShared<FJsonValueObject>(Obj));
 				}
-				return S;
+				return Arr;
 			};
+
+			struct FGenRec
+			{
+				double DistSq = 0.0;
+				FString ClassName;
+				FString ActorName;
+				double X = 0.0;
+				double Y = 0.0;
+				bool bCan = false;
+				float Cap = -1.f;
+				float Active = 0.f;
+				bool bHasFuel = false;
+				float FuelAmt = -1.f;
+				AFGBuildableGenerator* Actor = nullptr;
+			};
+			TArray<FGenRec> GenRecs;
+			TMap<FString, McpPowerMath::FGeneratorTypeSubtotal> Subtotals;
 			for (TActorIterator<AFGBuildableGenerator> It(World); It; ++It)
 			{
 				if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
 				AFGBuildableGenerator* G = *It;
-				if (!G || !IsValid(G) || G->IsValidLowLevelFast(true) == false) continue;
 				const FVector L = G->GetActorLocation();
 				const double DX = L.X - NX * 100.0, DY = L.Y - NY * 100.0;
-				if (DX * DX + DY * DY > R2 * R2) continue;
+				const double DistSq = DX * DX + DY * DY;
+				if (DistSq > R2 * R2) continue;
 				bool bCan = false; float Cap = -1.f; bool bHasFuel = false; float FuelAmt = -1.f;
 				if (UFunction* F = G->FindFunction(FName(TEXT("CanStartPowerProduction")))) G->ProcessEvent(F, &bCan);
 				if (UFunction* F2 = G->FindFunction(FName(TEXT("GetPowerProductionCapacity")))) G->ProcessEvent(F2, &Cap);
@@ -2922,37 +2952,131 @@ namespace
 				{
 					if (UFunction* F5 = G->FindFunction(FName(TEXT("Factory_StartPowerProduction")))) G->ProcessEvent(F5, nullptr);
 				}
-				FString CanStr = bCan ? FString(TEXT("true")) : FString(TEXT("false"));
-				FString FuelStr = bHasFuel ? FString(TEXT("true")) : FString(TEXT("false"));
 				const UFGPowerInfoComponent* Info = G->FindComponentByClass<UFGPowerInfoComponent>();
 				const float Active = Info ? Info->GetBaseProduction()
 					+ Info->GetDynamicProductionCapacity() * Info->GetDynamicProductionDemandFactor() : 0.f;
-				if (!Gens.IsEmpty()) Gens += TEXT(",");
-				Gens += FString::Printf(TEXT("{\"class\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"canStart\":%s,\"capacity\":%.1f,\"activeProduction\":%.2f,\"hasFuel\":%s,\"fuelAmount\":%.1f,\"sockets\":[%s]}"),
-					*G->GetClass()->GetName(), L.X / 100.0, L.Y / 100.0, *CanStr, Cap, Active, *FuelStr, FuelAmt, *SocketStr(G));
-				if (++GenN >= 6) break;
+				const FString ClassName = G->GetClass()->GetName();
+				McpPowerMath::AccumulateGeneratorSubtotal(Subtotals.FindOrAdd(ClassName), bHasFuel, Cap, Active);
+				GenRecs.Add({DistSq, ClassName, G->GetName(), L.X / 100.0, L.Y / 100.0, bCan, Cap, Active, bHasFuel, FuelAmt, G});
 			}
+			GenRecs.Sort([](const FGenRec& A, const FGenRec& B)
+			{
+				if (A.DistSq != B.DistSq) return A.DistSq < B.DistSq;
+				if (A.ClassName != B.ClassName) return A.ClassName < B.ClassName;
+				if (A.X != B.X) return A.X < B.X;
+				if (A.Y != B.Y) return A.Y < B.Y;
+				return A.ActorName < B.ActorName;
+			});
+			const McpPowerMath::FPageSlice GenPage = McpPowerMath::ComputePage(GenRecs.Num(), Offset, Limit);
+			TArray<TSharedPtr<FJsonValue>> GensArr;
+			GensArr.Reserve(GenPage.Count);
+			for (int32 i = GenPage.Start; i < GenPage.Start + GenPage.Count; ++i)
+			{
+				const FGenRec& R = GenRecs[i];
+				auto Obj = MakeShared<FJsonObject>();
+				Obj->SetStringField(TEXT("class"), R.ClassName);
+				Obj->SetNumberField(TEXT("x"), R.X);
+				Obj->SetNumberField(TEXT("y"), R.Y);
+				Obj->SetBoolField(TEXT("canStart"), R.bCan);
+				Obj->SetNumberField(TEXT("capacity"), McpPowerMath::Round1(R.Cap));
+				Obj->SetNumberField(TEXT("activeProduction"), McpPowerMath::Round2(R.Active));
+				Obj->SetBoolField(TEXT("hasFuel"), R.bHasFuel);
+				Obj->SetNumberField(TEXT("fuelAmount"), McpPowerMath::Round1(R.FuelAmt));
+				Obj->SetArrayField(TEXT("sockets"), SocketsArray(R.Actor));
+				GensArr.Add(MakeShared<FJsonValueObject>(Obj));
+			}
+
+			struct FCompRec
+			{
+				double DistSq = 0.0;
+				FString OwnerClass;
+				FString ActorName;
+				double X = 0.0;
+				double Y = 0.0;
+				UFGPowerInfoComponent* Comp = nullptr;
+				AActor* Owner = nullptr;
+			};
+			TArray<FCompRec> CompRecs;
 			for (TObjectIterator<UFGPowerInfoComponent> It; It; ++It)
 			{
 				UFGPowerInfoComponent* C = *It;
 				if (!C || !IsValid(C) || C->IsValidLowLevelFast(true) == false) continue;
-				if (!C || !IsValid(C)) continue;
 				AActor* Ow = C->GetOwner();
 				if (!Ow || !IsValid(Ow) || Ow->GetWorld() != World) continue;
 				const FVector L = Ow->GetActorLocation();
 				const double DX = L.X - NX * 100.0, DY = L.Y - NY * 100.0;
-				if (DX * DX + DY * DY > R2 * R2) continue;
-				float Actual = -1.f, Target = -1.f;
-				if (UFunction* F = C->FindFunction(FName(TEXT("GetActualConsumption")))) C->ProcessEvent(F, &Actual);
-				if (UFunction* F2 = C->FindFunction(FName(TEXT("GetTargetConsumption")))) C->ProcessEvent(F2, &Target);
-				UObject* Circ = nullptr;
-				if (UFunction* F3 = C->FindFunction(FName(TEXT("GetPowerCircuit")))) C->ProcessEvent(F3, &Circ);
-				if (!Comps.IsEmpty()) Comps += TEXT(",");
-				Comps += FString::Printf(TEXT("{\"owner\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"actual\":%.2f,\"target\":%.2f,\"net\":%s,\"sockets\":[%s]}"),
-					*Ow->GetClass()->GetName(), L.X / 100.0, L.Y / 100.0, Actual, Target, Circ ? TEXT("true") : TEXT("false"), *SocketStr(Ow));
-				if (++CompN >= 30) break;
+				const double DistSq = DX * DX + DY * DY;
+				if (DistSq > R2 * R2) continue;
+				CompRecs.Add({DistSq, Ow->GetClass()->GetName(), Ow->GetName(), L.X / 100.0, L.Y / 100.0, C, Ow});
 			}
-			Result = FString::Printf(TEXT("{\"generators\":[%s],\"powerConsumers\":[%s]}"), *Gens, *Comps);
+			CompRecs.Sort([](const FCompRec& A, const FCompRec& B)
+			{
+				if (A.DistSq != B.DistSq) return A.DistSq < B.DistSq;
+				if (A.OwnerClass != B.OwnerClass) return A.OwnerClass < B.OwnerClass;
+				if (A.X != B.X) return A.X < B.X;
+				if (A.Y != B.Y) return A.Y < B.Y;
+				return A.ActorName < B.ActorName;
+			});
+			const McpPowerMath::FPageSlice CompPage = McpPowerMath::ComputePage(CompRecs.Num(), Offset, Limit);
+			TArray<TSharedPtr<FJsonValue>> CompsArr;
+			CompsArr.Reserve(CompPage.Count);
+			for (int32 i = CompPage.Start; i < CompPage.Start + CompPage.Count; ++i)
+			{
+				const FCompRec& R = CompRecs[i];
+				float Actual = -1.f, Target = -1.f;
+				if (UFunction* F = R.Comp->FindFunction(FName(TEXT("GetActualConsumption")))) R.Comp->ProcessEvent(F, &Actual);
+				if (UFunction* F2 = R.Comp->FindFunction(FName(TEXT("GetTargetConsumption")))) R.Comp->ProcessEvent(F2, &Target);
+				UObject* Circ = nullptr;
+				if (UFunction* F3 = R.Comp->FindFunction(FName(TEXT("GetPowerCircuit")))) R.Comp->ProcessEvent(F3, &Circ);
+				auto Obj = MakeShared<FJsonObject>();
+				Obj->SetStringField(TEXT("owner"), R.OwnerClass);
+				Obj->SetNumberField(TEXT("x"), R.X);
+				Obj->SetNumberField(TEXT("y"), R.Y);
+				Obj->SetNumberField(TEXT("actual"), McpPowerMath::Round2(Actual));
+				Obj->SetNumberField(TEXT("target"), McpPowerMath::Round2(Target));
+				Obj->SetBoolField(TEXT("net"), Circ != nullptr);
+				Obj->SetArrayField(TEXT("sockets"), SocketsArray(R.Owner));
+				CompsArr.Add(MakeShared<FJsonValueObject>(Obj));
+			}
+
+			TArray<FString> TypeKeys;
+			Subtotals.GetKeys(TypeKeys);
+			TypeKeys.Sort();
+			TArray<TSharedPtr<FJsonValue>> ByTypeArr;
+			ByTypeArr.Reserve(TypeKeys.Num());
+			for (const FString& Key : TypeKeys)
+			{
+				const McpPowerMath::FGeneratorTypeSubtotal& Sub = Subtotals[Key];
+				auto Row = MakeShared<FJsonObject>();
+				Row->SetStringField(TEXT("class"), Key);
+				Row->SetNumberField(TEXT("count"), Sub.Count);
+				Row->SetNumberField(TEXT("fueled"), Sub.Fueled);
+				Row->SetNumberField(TEXT("running"), Sub.Running);
+				Row->SetNumberField(TEXT("capacityMW"), McpPowerMath::Round1(Sub.CapacityMW));
+				Row->SetNumberField(TEXT("producedMW"), McpPowerMath::Round1(Sub.ProducedMW));
+				ByTypeArr.Add(MakeShared<FJsonValueObject>(Row));
+			}
+
+			const int32 TotalMatched = GenRecs.Num() + CompRecs.Num();
+			const int32 Returned = GensArr.Num() + CompsArr.Num();
+			const bool bTruncated = GenPage.bTruncated || CompPage.bTruncated;
+			auto Reply = MakeShared<FJsonObject>();
+			Reply->SetNumberField(TEXT("limit"), Limit);
+			Reply->SetNumberField(TEXT("offset"), Offset);
+			Reply->SetNumberField(TEXT("totalMatched"), TotalMatched);
+			Reply->SetNumberField(TEXT("returned"), Returned);
+			Reply->SetBoolField(TEXT("truncated"), bTruncated);
+			if (bTruncated) Reply->SetNumberField(TEXT("nextOffset"), Offset + Limit);
+			Reply->SetNumberField(TEXT("generatorsTotal"), GenRecs.Num());
+			Reply->SetNumberField(TEXT("generatorsReturned"), GensArr.Num());
+			Reply->SetBoolField(TEXT("generatorsTruncated"), GenPage.bTruncated);
+			Reply->SetNumberField(TEXT("consumersTotal"), CompRecs.Num());
+			Reply->SetNumberField(TEXT("consumersReturned"), CompsArr.Num());
+			Reply->SetBoolField(TEXT("consumersTruncated"), CompPage.bTruncated);
+			Reply->SetArrayField(TEXT("byType"), ByTypeArr);
+			Reply->SetArrayField(TEXT("generators"), GensArr);
+			Reply->SetArrayField(TEXT("powerConsumers"), CompsArr);
+			Result = FinishJson(Reply);
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
 	}
@@ -4475,7 +4599,7 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonB = LR"json(
 	{"name":"wire","description":"Connect two power sockets. Paid modes use the unlocked Power Line recipe. An existing connection is never charged again. Unpaid wiring is the default. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage","depot","worker"],"default":"none","description":"With a worker name, omission charges the worker. Otherwise omission is free."},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x1","y1","z1","x2","y2","z2"]},"_meta":{"satisfactory-mcp/cheatArguments":{"charge_from":{"equals":"none","default":"none","defaultWhenPresent":{"worker":"worker"}}}}},
 	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
-	{"name":"power_check","description":"Power diagnostics near point: generators (canStart, capacity MW) and consumers actual vs target consumption MW (0 actual = unpowered or idle). Args: near_x,near_y,radius_m.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number"}},"required":["near_x","near_y"]}},
+	{"name":"power_check","description":"Power diagnostics near point (sorted closest first): generators (canStart, capacity MW, activeProduction, hasFuel, fuelAmount) and consumers (actual vs target MW; 0 actual = unpowered or idle). Always returns totalMatched, returned, truncated, per-list counts, and generator byType subtotals (count, fueled, running, capacityMW, producedMW) over ALL matched generators before limit/offset pagination. Args: near_x, near_y, radius_m (default 80), limit (1-200, default 50 per list), offset (default 0).","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number","default":80},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"offset":{"type":"integer","minimum":0,"default":0}},"required":["near_x","near_y"]}},
 	{"name":"dismantle","description":"Dismantle a buildable or reachable starting pod and send its native refund to player, storage or Depot. apply=false previews the target. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"},"refund_to":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"force":{"equals":true,"default":false}}}}
 ])json";
 	static const TCHAR* ToolsJsonRailroad = LR"json(
@@ -4547,7 +4671,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"gather_area","description":"Run a timed sweep of reachable world targets within the requested radius. Default kinds are pickup and foliage. Worker is optional. Poll or cancel with action and the same worker.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site"]}},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":[]}},
 	{"name":"refuel_generators","description":"Top up compatible generator item inventories from a paid wallet near x,y,z. count is the desired units per generator, default 100. radius_m defaults to 3.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5000},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["x","y","z"]}},
 	{"name":"build_row","description":"Pay for an evenly spaced row, then set an optional recipe and link adjacent conveyor ports or a local power-pole row. An aggregate check reserves link materials first; only successfully built parts are charged.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":32},"spacing_m":{"type":"number"},"direction_deg":{"type":"number"},"yaw":{"type":"number"},"recipe":{"type":"string"},"belt":{"type":"string"},"power":{"type":"boolean"},"power_offset_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["query","x","y","z","count","spacing_m"]}},
-	{"name":"factory_overview","description":"Read grouped production, power circuits, generator fuel, storage totals and progression in one call. Optional near and radius_m filter factory data; progression stays global.","inputSchema":{"type":"object","properties":{"near":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"radius_m":{"type":"number"}},"required":[]}}
+	{"name":"factory_overview","description":"Read grouped production, power circuits (with circuit-wide powerStorage: units, storedMWh, capacityMWh, netChargeMW where + is charging and - is discharging, percentFull; omitted when a circuit has no storage), generator fuel, storage totals and progression in one call. Optional near and radius_m filter factory data; progression and per-circuit powerStorage stay circuit-wide/global.","inputSchema":{"type":"object","properties":{"near":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"radius_m":{"type":"number"}},"required":[]}}
 )json";
 	static const TCHAR* ToolsJsonBlueprints = LR"json(,
 	{"name":"blueprint_capture","description":"Read-only capture of existing buildables (machines, splitters, mergers, poles, storages, belts, lifts, pipes, wires, and optional foundations) into a named blueprint saved under Saved/SatisfactoryMCP/Blueprints. Specify anchor+radius_m or ids[]. Records class, recipe, clock, shards, somersloops, smart-splitter rules, relative transform, and piece-to-piece connections; marks uncapturable or external links.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","minimum":1,"maximum":200,"default":30},"ids":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},"include_foundations":{"type":"boolean","default":false},"overwrite":{"type":"boolean","default":true}},"required":["name"]}},
