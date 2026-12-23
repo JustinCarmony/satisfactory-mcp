@@ -1,12 +1,19 @@
 #include "McpToolsInternal.h"
+#include "McpRouteHelpers.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/Variant.h"
 #include "UObject/UnrealType.h"
 
 #include "FGSaveSystem.h"
 #include "FGSaveManagerInterface.h"
+#include "FGGameState.h"
+#include "FGGameUserSettings.h"
+#include "FGCreatureSubsystem.h"
+#include "Settings/FGUserSetting.h"
+#include "Settings/FGUserSettingApplyType.h"
 #include "FGSchematicManager.h"
 #include "FGSchematic.h"
 #include "Unlocks/FGUnlockRecipe.h"
@@ -320,6 +327,320 @@ namespace McpProg
 		return Root;
 	}
 
+	struct FHardDriveEntry
+	{
+		int32 Index = INDEX_NONE;
+		int32 HardDriveId = INDEX_NONE;
+		bool bHasNativeHardDriveId = false;
+		int32 RerollsExecuted = 0;
+		bool bHasReroll = false;
+		bool bCanReroll = false;
+		UFGHardDrive* Object = nullptr;
+		TArray<TSubclassOf<UFGSchematic>> Schematics;
+	};
+
+	TArray<FHardDriveEntry> InspectHardDrives(AFGResearchManager* RM)
+	{
+		TArray<FHardDriveEntry> Entries;
+		if (!RM) return Entries;
+
+		TArray<UFGHardDrive*> Drives;
+		RM->GetUnclaimedHardDrives(Drives);
+
+		struct FRawHardDriveMeta
+		{
+			int32 Id = INDEX_NONE;
+			bool bHasId = false;
+			int32 Rerolls = 0;
+			UObject* Obj = nullptr;
+		};
+		TArray<FRawHardDriveMeta> Meta;
+		if (FArrayProperty* ArrProp = FindFProperty<FArrayProperty>(RM->GetClass(), TEXT("mUnclaimedHardDriveData")))
+		{
+			if (FStructProperty* Inner = CastField<FStructProperty>(ArrProp->Inner))
+			{
+				FIntProperty* IdProp = FindFProperty<FIntProperty>(Inner->Struct, TEXT("HardDriveID"));
+				FIntProperty* RerollProp = FindFProperty<FIntProperty>(Inner->Struct, TEXT("PendingRewardsRerollsExecuted"));
+				FObjectPropertyBase* HdProp = FindFProperty<FObjectPropertyBase>(Inner->Struct, TEXT("HardDrive"));
+				FScriptArrayHelper Helper(ArrProp, ArrProp->ContainerPtrToValuePtr<void>(RM));
+				for (int32 i = 0; i < Helper.Num(); ++i)
+				{
+					const void* Elem = Helper.GetRawPtr(i);
+					FRawHardDriveMeta M;
+					if (IdProp)
+					{
+						M.Id = IdProp->GetPropertyValue_InContainer(Elem);
+						M.bHasId = (M.Id != INDEX_NONE);
+					}
+					if (RerollProp) M.Rerolls = RerollProp->GetPropertyValue_InContainer(Elem);
+					if (HdProp) M.Obj = HdProp->GetObjectPropertyValue_InContainer(Elem);
+					Meta.Add(M);
+				}
+			}
+		}
+
+		for (int32 i = 0; i < Drives.Num(); ++i)
+		{
+			UFGHardDrive* HD = Drives[i];
+			if (!IsValid(HD)) continue;
+			FHardDriveEntry E;
+			E.Index = Entries.Num();
+			E.Object = HD;
+			E.bHasReroll = HD->HasReroll();
+			E.bCanReroll = HD->CanReroll();
+			HD->GetSchematics(E.Schematics);
+
+			const FRawHardDriveMeta* Matched = Meta.FindByPredicate([HD](const FRawHardDriveMeta& M) { return M.Obj == HD; });
+			if (!Matched && Meta.Num() == Drives.Num() && Meta.IsValidIndex(i) && Meta[i].Obj == nullptr)
+			{
+				Matched = &Meta[i];
+			}
+			if (Matched)
+			{
+				E.RerollsExecuted = Matched->Rerolls;
+				if (Matched->bHasId)
+				{
+					E.HardDriveId = Matched->Id;
+					E.bHasNativeHardDriveId = true;
+				}
+			}
+			Entries.Add(MoveTemp(E));
+		}
+		return Entries;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> HardDriveSchematicsToJson(const TArray<TSubclassOf<UFGSchematic>>& Schematics)
+	{
+		TArray<TSharedPtr<FJsonValue>> OptsArr;
+		for (TSubclassOf<UFGSchematic> O : Schematics)
+		{
+			if (!O || !IsValid(O)) continue;
+			TSharedRef<FJsonObject> OJ = MakeShared<FJsonObject>();
+			OJ->SetStringField(TEXT("class"), O->GetName());
+			OJ->SetStringField(TEXT("name"), UFGSchematic::GetSchematicDisplayName(O).ToString());
+			OJ->SetArrayField(TEXT("recipes"), UnlockedRecipesOfSchematic(O));
+			OptsArr.Add(MakeShared<FJsonValueObject>(OJ));
+		}
+		return OptsArr;
+	}
+
+	TSharedRef<FJsonObject> HardDriveEntryToJson(const FHardDriveEntry& E)
+	{
+		TSharedRef<FJsonObject> DJ = MakeShared<FJsonObject>();
+		DJ->SetNumberField(TEXT("index"), E.Index);
+		if (E.bHasNativeHardDriveId)
+		{
+			DJ->SetNumberField(TEXT("hardDriveId"), E.HardDriveId);
+		}
+		DJ->SetBoolField(TEXT("hasReroll"), E.bHasReroll);
+		DJ->SetBoolField(TEXT("canReroll"), E.bCanReroll);
+		DJ->SetNumberField(TEXT("rerollsExecuted"), E.RerollsExecuted);
+		DJ->SetArrayField(TEXT("schematics"), HardDriveSchematicsToJson(E.Schematics));
+		return DJ;
+	}
+
+	// Match a query strictly against the offered schematics of one hard drive (by schematic
+	// class/display name, or by recipe class/display name unlocked by that schematic).
+	// Never resolves outside Offered.
+	TSubclassOf<UFGSchematic> MatchOfferedHardDriveSchematic(const TArray<TSubclassOf<UFGSchematic>>& Offered, const FString& Query)
+	{
+		const FString Q = McpInternal::LowerUnicode(Query.TrimStartAndEnd());
+		if (Q.IsEmpty()) return nullptr;
+
+		// Pass 1: exact match on schematic class or display name, or unlocked recipe class/display name.
+		for (TSubclassOf<UFGSchematic> S : Offered)
+		{
+			if (!S || !IsValid(S)) continue;
+			if (McpInternal::LowerUnicode(S->GetName()) == Q
+				|| McpInternal::LowerUnicode(UFGSchematic::GetSchematicDisplayName(S).ToString()) == Q)
+			{
+				return S;
+			}
+			for (UFGUnlock* U : UFGSchematic::GetUnlocks(S))
+			{
+				if (!IsValid(U) || !U->IsA(UFGUnlockRecipe::StaticClass())) continue;
+				FArrayProperty* ArrProp = FindFProperty<FArrayProperty>(U->GetClass(), TEXT("mRecipes"));
+				FObjectPropertyBase* InnerObj = ArrProp ? CastField<FObjectPropertyBase>(ArrProp->Inner) : nullptr;
+				if (!ArrProp || !InnerObj) continue;
+				FScriptArrayHelper Helper(ArrProp, ArrProp->ContainerPtrToValuePtr<void>(U));
+				for (int32 i = 0; i < Helper.Num(); ++i)
+				{
+					UClass* RCls = Cast<UClass>(InnerObj->GetObjectPropertyValue(Helper.GetRawPtr(i)));
+					if (!RCls || !IsValid(RCls)) continue;
+					const FString RClassLow = McpInternal::LowerUnicode(RCls->GetName());
+					const FString RNameLow = McpInternal::LowerUnicode(UFGRecipe::GetRecipeName(RCls).ToString());
+					if (RClassLow == Q || RNameLow == Q) return S;
+				}
+			}
+		}
+
+		// Pass 2: unique substring match within Offered (e.g., "Solid Steel Ingot" matching "Alternate: Solid Steel Ingot").
+		TSubclassOf<UFGSchematic> Unique = nullptr;
+		int32 MatchCount = 0;
+		for (TSubclassOf<UFGSchematic> S : Offered)
+		{
+			if (!S || !IsValid(S)) continue;
+			bool bMatches = McpInternal::LowerUnicode(S->GetName()).Contains(Q)
+				|| McpInternal::LowerUnicode(UFGSchematic::GetSchematicDisplayName(S).ToString()).Contains(Q);
+			if (!bMatches)
+			{
+				for (UFGUnlock* U : UFGSchematic::GetUnlocks(S))
+				{
+					if (!IsValid(U) || !U->IsA(UFGUnlockRecipe::StaticClass())) continue;
+					FArrayProperty* ArrProp = FindFProperty<FArrayProperty>(U->GetClass(), TEXT("mRecipes"));
+					FObjectPropertyBase* InnerObj = ArrProp ? CastField<FObjectPropertyBase>(ArrProp->Inner) : nullptr;
+					if (!ArrProp || !InnerObj) continue;
+					FScriptArrayHelper Helper(ArrProp, ArrProp->ContainerPtrToValuePtr<void>(U));
+					for (int32 i = 0; i < Helper.Num(); ++i)
+					{
+						UClass* RCls = Cast<UClass>(InnerObj->GetObjectPropertyValue(Helper.GetRawPtr(i)));
+						if (!RCls || !IsValid(RCls)) continue;
+						if (McpInternal::LowerUnicode(RCls->GetName()).Contains(Q)
+							|| McpInternal::LowerUnicode(UFGRecipe::GetRecipeName(RCls).ToString()).Contains(Q))
+						{
+							bMatches = true;
+							break;
+						}
+					}
+					if (bMatches) break;
+				}
+			}
+			if (bMatches)
+			{
+				Unique = S;
+				++MatchCount;
+			}
+		}
+		return MatchCount == 1 ? Unique : nullptr;
+	}
+
+	static constexpr const TCHAR* CreatureHostilityOptionId = TEXT("FG.PlayerRules.CreatureHostilityMode");
+
+	struct FHostilityOptionHandle
+	{
+		IFGOptionInterface* Interface = nullptr;
+		UFGGameUserSettings* UserSettings = nullptr;
+		FString ManagerName;
+		FString OptionId;
+		TMap<FString, int32> ModeToValue; // canonical lowercase mode -> game int value
+		TMap<int32, FString> ValueToMode; // game int value -> canonical lowercase mode
+	};
+
+	// Look ONLY in normal UFGGameUserSettings and match ONLY exact option id
+	// FG.PlayerRules.CreatureHostilityMode. Never touches AdvancedGameSettings or GameModeSettings.
+	bool FindCreatureHostilityHandle(FHostilityOptionHandle& Out)
+	{
+		UFGGameUserSettings* GUS = UFGGameUserSettings::GetFGGameUserSettings();
+		if (!GUS) return false;
+
+		TMap<FString, TObjectPtr<UFGUserSettingApplyType>> Map;
+		GUS->GetAllUserSettingsMap(Map);
+		if (Map.IsEmpty()) return false;
+
+		for (const auto& Pair : Map)
+		{
+			UFGUserSettingApplyType* ApplyType = Pair.Value.Get();
+			if (!IsValid(ApplyType)) continue;
+			UObject* Setting = McpInternal::ReflectObjectField(ApplyType, TEXT("UserSetting"));
+			FString StrId = Pair.Key;
+			if (Setting)
+			{
+				if (const FStrProperty* IdProp = FindFProperty<FStrProperty>(Setting->GetClass(), TEXT("StrId")))
+				{
+					const FString ReflectedId = IdProp->GetPropertyValue_InContainer(Setting);
+					if (!ReflectedId.IsEmpty()) StrId = ReflectedId;
+				}
+			}
+			if (!StrId.Equals(CreatureHostilityOptionId, ESearchCase::IgnoreCase)
+				&& !Pair.Key.Equals(CreatureHostilityOptionId, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+
+			Out = FHostilityOptionHandle{};
+			Out.Interface = GUS;
+			Out.UserSettings = GUS;
+			Out.ManagerName = TEXT("GameUserSettings");
+			Out.OptionId = StrId;
+
+			// Extract enum integer mapping from UFGUserSetting_IntSelector if present.
+			if (UObject* Selector = Setting ? McpInternal::ReflectObjectField(Setting, TEXT("ValueSelector")) : nullptr)
+			{
+				if (FArrayProperty* SelArr = FindFProperty<FArrayProperty>(Selector->GetClass(), TEXT("IntegerSelectionValues")))
+				{
+					if (FStructProperty* Inner = CastField<FStructProperty>(SelArr->Inner))
+					{
+						FTextProperty* NameProp = FindFProperty<FTextProperty>(Inner->Struct, TEXT("Name"));
+						FIntProperty* ValProp = FindFProperty<FIntProperty>(Inner->Struct, TEXT("Value"));
+						FScriptArrayHelper Helper(SelArr, SelArr->ContainerPtrToValuePtr<void>(Selector));
+						for (int32 i = 0; i < Helper.Num(); ++i)
+						{
+							const void* Elem = Helper.GetRawPtr(i);
+							const FString Label = NameProp ? McpInternal::LowerUnicode(NameProp->GetPropertyValue_InContainer(Elem).ToString().TrimStartAndEnd()) : FString();
+							const int32 Val = ValProp ? ValProp->GetPropertyValue_InContainer(Elem) : i;
+							int ParsedEnum = 0;
+							const char* Canonical = nullptr;
+							const FTCHARToUTF8 LabelUtf8(*Label);
+							if (McpRouteHelpers::ParseCreatureHostilityMode(LabelUtf8.Get(), ParsedEnum, Canonical))
+							{
+								const FString CanonStr = ANSI_TO_TCHAR(Canonical);
+								Out.ModeToValue.Add(CanonStr, Val);
+								Out.ValueToMode.Add(Val, CanonStr);
+							}
+						}
+					}
+				}
+			}
+
+			// Fallback to EPlayerHostilityMode enum values if selector labels were localized or absent.
+			if (!Out.ModeToValue.Contains(TEXT("default")))
+			{
+				Out.ModeToValue.Add(TEXT("default"), McpRouteHelpers::HostilityDefault);
+				Out.ValueToMode.FindOrAdd(McpRouteHelpers::HostilityDefault, TEXT("default"));
+			}
+			if (!Out.ModeToValue.Contains(TEXT("passive")))
+			{
+				Out.ModeToValue.Add(TEXT("passive"), McpRouteHelpers::HostilityPassive);
+				Out.ValueToMode.FindOrAdd(McpRouteHelpers::HostilityPassive, TEXT("passive"));
+			}
+			if (!Out.ModeToValue.Contains(TEXT("retaliate")))
+			{
+				Out.ModeToValue.Add(TEXT("retaliate"), McpRouteHelpers::HostilityRetaliate);
+				Out.ValueToMode.FindOrAdd(McpRouteHelpers::HostilityRetaliate, TEXT("retaliate"));
+			}
+			return true;
+		}
+		return false;
+	}
+
+	bool ReadVariantAsInt(const FVariant& V, int32& OutInt)
+	{
+		switch (V.GetType())
+		{
+		case EVariantTypes::Int32: OutInt = V.GetValue<int32>(); return true;
+		case EVariantTypes::UInt8: OutInt = static_cast<int32>(V.GetValue<uint8>()); return true;
+		case EVariantTypes::Int8: OutInt = static_cast<int32>(V.GetValue<int8>()); return true;
+		case EVariantTypes::Int16: OutInt = static_cast<int32>(V.GetValue<int16>()); return true;
+		case EVariantTypes::UInt16: OutInt = static_cast<int32>(V.GetValue<uint16>()); return true;
+		case EVariantTypes::UInt32: OutInt = static_cast<int32>(V.GetValue<uint32>()); return true;
+		case EVariantTypes::Int64: OutInt = static_cast<int32>(V.GetValue<int64>()); return true;
+		case EVariantTypes::Float: OutInt = FMath::RoundToInt(V.GetValue<float>()); return true;
+		case EVariantTypes::Double: OutInt = FMath::RoundToInt(V.GetValue<double>()); return true;
+		default: return false;
+		}
+	}
+
+	FVariant MakeVariantMatchingType(const FVariant& Existing, int32 Value)
+	{
+		switch (Existing.GetType())
+		{
+		case EVariantTypes::UInt8: return FVariant(static_cast<uint8>(Value));
+		case EVariantTypes::Int64: return FVariant(static_cast<int64>(Value));
+		case EVariantTypes::Float: return FVariant(static_cast<float>(Value));
+		default: return FVariant(Value);
+		}
+	}
+
 	bool InvokeResearchTimerComplete(AFGResearchManager* RM, TSubclassOf<UFGSchematic> S)
 	{
 		if (!RM || !S) return false;
@@ -357,13 +678,52 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 	Args->TryGetBoolField(TEXT("skip_onboarding"), bSkipOnboarding);
 	FString MapAsset = TEXT("/Game/FactoryGame/Map/GameLevel01/Persistent_Level.Persistent_Level");
 	Args->TryGetStringField(TEXT("map_asset"), MapAsset);
+	FString CreatureHostility;
+	const bool bHasHostility = Args->TryGetStringField(TEXT("creature_hostility"), CreatureHostility) && !CreatureHostility.IsEmpty();
+	if (bHasHostility)
+	{
+		int EnumVal = 0;
+		const char* Canonical = nullptr;
+		const FTCHARToUTF8 HostUtf8(*CreatureHostility.TrimStartAndEnd());
+		if (!McpRouteHelpers::ParseCreatureHostilityMode(HostUtf8.Get(), EnumVal, Canonical))
+		{
+			return {true, TEXT("{\"error\":\"creature_hostility must be default, passive, or retaliate\"}")};
+		}
+		CreatureHostility = ANSI_TO_TCHAR(Canonical);
+	}
+	bool bWait = false;
+	Args->TryGetBoolField(TEXT("wait"), bWait);
+	double WaitTimeoutSec = 120.0;
+	if (Args->TryGetNumberField(TEXT("wait_timeout_s"), WaitTimeoutSec))
+	{
+		WaitTimeoutSec = FMath::Clamp(WaitTimeoutSec, 5.0, 300.0);
+	}
 
-	UWorld* World = McpInternal::GetGameWorld();
-	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
+	FString DrainErr;
+	int32 InFlight = 0;
+	if (!McpInternal::AcquireWorldTransitionSlot(0.5, DrainErr, InFlight))
+	{
+		TSharedRef<FJsonObject> ErrObj = MakeShared<FJsonObject>();
+		ErrObj->SetStringField(TEXT("error"), DrainErr);
+		if (InFlight > 0)
+		{
+			ErrObj->SetNumberField(TEXT("inFlightWorldCalls"), InFlight);
+			ErrObj->SetStringField(TEXT("message"), FString::Printf(TEXT("%d world-touching tool call(s) still in flight; retry after they complete"), InFlight));
+		}
+		return {true, McpInternal::FinishJson(ErrObj)};
+	}
 
 	FString Result;
+	bool bStarted = false;
+	FString AppliedMgr, AppliedOptId;
 	McpInternal::RunOnGameThread([&]()
 	{
+		UWorld* World = McpInternal::GetGameWorld();
+		if (!World)
+		{
+			Result = TEXT("{\"error\":\"no active game world\"}");
+			return;
+		}
 		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
 		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 		if (!Sys || !PC)
@@ -375,17 +735,67 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 		FCreateNewGameParameters Params;
 		Params.StartingLocation = StartLoc;
 		Params.bSkipOnboarding = bSkipOnboarding;
+		if (bHasHostility)
+		{
+			FString HostErr;
+			if (!McpInternal::ApplyCreatureHostilityForNewGame(CreatureHostility, HostErr, AppliedMgr, AppliedOptId))
+			{
+				Result = FString::Printf(TEXT("{\"error\":\"%s\"}"), *McpInternal::McpJsonEscape(HostErr));
+				return;
+			}
+		}
+
+		McpInternal::BeginWorldTransition(World, TEXT("new_game"));
 		USessionMigrationSequence* Seq = Sys->CreateNewGame(SessionName, FSoftObjectPath(MapAsset), Params, PC);
+		if (!Seq)
+		{
+			McpInternal::CancelWorldTransition();
+		}
+		bStarted = (Seq != nullptr);
 
 		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-		Root->SetBoolField(TEXT("ok"), Seq != nullptr);
+		Root->SetBoolField(TEXT("ok"), bStarted);
 		Root->SetStringField(TEXT("sessionName"), SessionName);
 		Root->SetStringField(TEXT("startingLocation"), StartLoc);
 		Root->SetBoolField(TEXT("skipOnboarding"), bSkipOnboarding);
 		Root->SetStringField(TEXT("mapAsset"), MapAsset);
-		Root->SetStringField(TEXT("note"), TEXT("world is loading; poll get_game_info until inMainMenu=false and hasPawn=true"));
+		if (bHasHostility)
+		{
+			Root->SetStringField(TEXT("creatureHostility"), CreatureHostility);
+			if (!AppliedMgr.IsEmpty()) Root->SetStringField(TEXT("creatureHostilityManager"), AppliedMgr);
+			if (!AppliedOptId.IsEmpty()) Root->SetStringField(TEXT("creatureHostilityOptionId"), AppliedOptId);
+		}
+		if (!bWait)
+		{
+			Root->SetStringField(TEXT("note"), TEXT("world is loading; poll get_game_info until worldTransitionInProgress=false and hasPawn=true"));
+		}
 		Result = McpInternal::FinishJson(Root);
 	});
+	McpInternal::ReleaseWorldTransitionDrain();
+	if (!bStarted)
+	{
+		return {true, Result.IsEmpty() ? TEXT("{\"error\":\"new_game failed to start\"}") : Result};
+	}
+	if (bWait)
+	{
+		TSharedRef<FJsonObject> WaitInfo = MakeShared<FJsonObject>();
+		FString WaitErr;
+		if (!McpInternal::WaitForWorldTransition(WaitTimeoutSec, WaitInfo, WaitErr))
+		{
+			TSharedRef<FJsonObject> ErrObj = MakeShared<FJsonObject>();
+			ErrObj->SetStringField(TEXT("error"), TEXT("world_transition_timeout"));
+			ErrObj->SetStringField(TEXT("message"), WaitErr);
+			ErrObj->SetStringField(TEXT("sessionName"), SessionName);
+			return {true, McpInternal::FinishJson(ErrObj)};
+		}
+		WaitInfo->SetBoolField(TEXT("ok"), true);
+		WaitInfo->SetBoolField(TEXT("waited"), true);
+		WaitInfo->SetStringField(TEXT("sessionName"), SessionName);
+		WaitInfo->SetStringField(TEXT("startingLocation"), StartLoc);
+		WaitInfo->SetBoolField(TEXT("skipOnboarding"), bSkipOnboarding);
+		if (bHasHostility) WaitInfo->SetStringField(TEXT("creatureHostility"), CreatureHostility);
+		return {false, McpInternal::FinishJson(WaitInfo)};
+	}
 	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
 }
 
@@ -1024,29 +1434,11 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args)
 		}
 		Root->SetArrayField(TEXT("completedResearch"), CompArr);
 
-		TArray<UFGHardDrive*> Drives;
-		RM->GetUnclaimedHardDrives(Drives);
+		const TArray<McpProg::FHardDriveEntry> Drives = McpProg::InspectHardDrives(RM);
 		TArray<TSharedPtr<FJsonValue>> DrivesArr;
-		for (UFGHardDrive* HD : Drives)
+		for (const McpProg::FHardDriveEntry& E : Drives)
 		{
-			if (!IsValid(HD)) continue;
-			TSharedRef<FJsonObject> DJ = MakeShared<FJsonObject>();
-			DJ->SetNumberField(TEXT("hardDriveId"), McpInternal::ReflectIntField(HD, TEXT("mHardDriveID"), INDEX_NONE));
-			DJ->SetBoolField(TEXT("hasReroll"), HD->HasReroll());
-			DJ->SetBoolField(TEXT("canReroll"), HD->CanReroll());
-			TArray<TSubclassOf<UFGSchematic>> Opts;
-			HD->GetSchematics(Opts);
-			TArray<TSharedPtr<FJsonValue>> OptsArr;
-			for (TSubclassOf<UFGSchematic> O : Opts)
-			{
-				if (!O) continue;
-				TSharedRef<FJsonObject> OJ = MakeShared<FJsonObject>();
-				OJ->SetStringField(TEXT("class"), O->GetName());
-				OJ->SetStringField(TEXT("name"), UFGSchematic::GetSchematicDisplayName(O).ToString());
-				OptsArr.Add(MakeShared<FJsonValueObject>(OJ));
-			}
-			DJ->SetArrayField(TEXT("schematics"), OptsArr);
-			DrivesArr.Add(MakeShared<FJsonValueObject>(DJ));
+			DrivesArr.Add(MakeShared<FJsonValueObject>(McpProg::HardDriveEntryToJson(E)));
 		}
 		Root->SetArrayField(TEXT("unclaimedHardDrives"), DrivesArr);
 		Result = McpInternal::FinishJson(Root);
@@ -1349,4 +1741,371 @@ FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args)
 		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+FMcpToolResult ToolListHardDrives(const TSharedPtr<FJsonObject>&)
+{
+	FString Result;
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResearchManager* RM = World ? AFGResearchManager::Get(World) : nullptr;
+		if (!RM) { Result = TEXT("{\"error\":\"research manager unavailable\"}"); return; }
+
+		const TArray<McpProg::FHardDriveEntry> Drives = McpProg::InspectHardDrives(RM);
+		TArray<TSharedPtr<FJsonValue>> Arr;
+		for (const McpProg::FHardDriveEntry& E : Drives)
+		{
+			Arr.Add(MakeShared<FJsonValueObject>(McpProg::HardDriveEntryToJson(E)));
+		}
+
+		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+		Root->SetNumberField(TEXT("count"), Arr.Num());
+		Root->SetBoolField(TEXT("canRerollAny"), McpInternal::ReflectBoolField(RM, TEXT("mCanRerollHardDrives"), false));
+		TSubclassOf<UFGSchematic> Ongoing = RM->GetResearchBeingConducted();
+		const bool bScanning = Ongoing && UFGSchematic::GetType(Ongoing) == ESchematicType::EST_HardDrive;
+		Root->SetBoolField(TEXT("isScanning"), bScanning);
+		if (bScanning)
+		{
+			Root->SetStringField(TEXT("scanningSchematic"), Ongoing->GetName());
+			Root->SetNumberField(TEXT("scanTimeLeft"), RM->GetOngoingResearchTimeLeft(Ongoing));
+		}
+		Root->SetArrayField(TEXT("hardDrives"), Arr);
+		Result = McpInternal::FinishJson(Root);
+	});
+	return {Result.StartsWith(TEXT("{\"error")), Result};
+}
+
+FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args)
+{
+	FString SchematicQuery;
+	if (!Args->TryGetStringField(TEXT("schematic"), SchematicQuery) || SchematicQuery.TrimStartAndEnd().IsEmpty())
+	{
+		return {true, TEXT("{\"error\":\"schematic (offered alternate schematic or recipe name/class) required\"}")};
+	}
+	double IdD = 0.0, IndexD = 0.0;
+	const bool bHasId = Args->TryGetNumberField(TEXT("hard_drive_id"), IdD);
+	const bool bHasIndex = Args->TryGetNumberField(TEXT("index"), IndexD);
+	const int32 ReqId = FMath::RoundToInt(IdD);
+	const int32 ReqIndex = FMath::RoundToInt(IndexD);
+
+	FString Result;
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResearchManager* RM = World ? AFGResearchManager::Get(World) : nullptr;
+		AFGSchematicManager* SM = World ? AFGSchematicManager::Get(World) : nullptr;
+		AFGPlayerController* FGPC = World ? Cast<AFGPlayerController>(UGameplayStatics::GetPlayerController(World, 0)) : nullptr;
+		if (!RM || !SM || !FGPC) { Result = TEXT("{\"error\":\"research/schematic manager or player controller unavailable\"}"); return; }
+
+		const TArray<McpProg::FHardDriveEntry> Drives = McpProg::InspectHardDrives(RM);
+		if (Drives.IsEmpty())
+		{
+			Result = TEXT("{\"error\":\"no unclaimed hard drives available\"}");
+			return;
+		}
+
+		const McpProg::FHardDriveEntry* Selected = nullptr;
+		TSubclassOf<UFGSchematic> Chosen = nullptr;
+
+		if (bHasId || bHasIndex)
+		{
+			for (const McpProg::FHardDriveEntry& E : Drives)
+			{
+				if ((bHasId && E.bHasNativeHardDriveId && E.HardDriveId == ReqId)
+					|| (!bHasId && bHasIndex && E.Index == ReqIndex))
+				{
+					Selected = &E;
+					break;
+				}
+			}
+			if (!Selected)
+			{
+				Result = TEXT("{\"error\":\"hard drive not found; call list_hard_drives to see valid index and hardDriveId values\"}");
+				return;
+			}
+			Chosen = McpProg::MatchOfferedHardDriveSchematic(Selected->Schematics, SchematicQuery);
+			if (!Chosen)
+			{
+				TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
+				Err->SetStringField(TEXT("error"), TEXT("schematic is not offered by this hard drive"));
+				Err->SetNumberField(TEXT("index"), Selected->Index);
+				if (Selected->bHasNativeHardDriveId) Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
+				Err->SetArrayField(TEXT("offered"), McpProg::HardDriveSchematicsToJson(Selected->Schematics));
+				Result = McpInternal::FinishJson(Err);
+				return;
+			}
+		}
+		else
+		{
+			int32 DriveMatches = 0;
+			for (const McpProg::FHardDriveEntry& E : Drives)
+			{
+				if (TSubclassOf<UFGSchematic> M = McpProg::MatchOfferedHardDriveSchematic(E.Schematics, SchematicQuery))
+				{
+					Selected = &E;
+					Chosen = M;
+					++DriveMatches;
+				}
+			}
+			if (DriveMatches == 0)
+			{
+				Result = TEXT("{\"error\":\"schematic is not offered by any unclaimed hard drive\"}");
+				return;
+			}
+			if (DriveMatches > 1)
+			{
+				Result = TEXT("{\"error\":\"multiple unclaimed hard drives match schematic; specify hard_drive_id or index\"}");
+				return;
+			}
+		}
+
+		// Defense-in-depth: confirm Chosen is strictly in the live offered set before claiming.
+		TArray<TSubclassOf<UFGSchematic>> LiveOffered;
+		Selected->Object->GetSchematics(LiveOffered);
+		if (!LiveOffered.Contains(Chosen))
+		{
+			Result = TEXT("{\"error\":\"schematic is not in the hard drive's live offered list\"}");
+			return;
+		}
+
+		const bool bClaimedHasNativeId = Selected->bHasNativeHardDriveId;
+		const int32 ClaimedDriveId = Selected->HardDriveId;
+		const int32 ClaimedDriveIndex = Selected->Index;
+		// Invoke the game's real MAM UI hard-drive claim path.
+		Selected->Object->ClaimSchematic(FGPC, Chosen);
+
+		const bool bPurchased = SM->IsSchematicPurchased(Chosen);
+		TArray<UFGHardDrive*> Remaining;
+		RM->GetUnclaimedHardDrives(Remaining);
+
+		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+		Root->SetBoolField(TEXT("ok"), bPurchased);
+		if (!bPurchased) Root->SetStringField(TEXT("error"), TEXT("hard drive claim did not unlock the selected schematic"));
+		Root->SetNumberField(TEXT("index"), ClaimedDriveIndex);
+		if (bClaimedHasNativeId) Root->SetNumberField(TEXT("hardDriveId"), ClaimedDriveId);
+		Root->SetStringField(TEXT("claimedClass"), Chosen->GetName());
+		Root->SetStringField(TEXT("claimedName"), UFGSchematic::GetSchematicDisplayName(Chosen).ToString());
+		Root->SetArrayField(TEXT("recipes"), McpProg::UnlockedRecipesOfSchematic(Chosen));
+		Root->SetBoolField(TEXT("purchased"), bPurchased);
+		Root->SetNumberField(TEXT("remainingUnclaimed"), Remaining.Num());
+		Result = McpInternal::FinishJson(Root);
+	});
+	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
+}
+
+FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args)
+{
+	double IdD = 0.0, IndexD = 0.0;
+	const bool bHasId = Args->TryGetNumberField(TEXT("hard_drive_id"), IdD);
+	const bool bHasIndex = Args->TryGetNumberField(TEXT("index"), IndexD);
+	if (!bHasId && !bHasIndex)
+	{
+		return {true, TEXT("{\"error\":\"hard_drive_id or index required\"}")};
+	}
+	const int32 ReqId = FMath::RoundToInt(IdD);
+	const int32 ReqIndex = FMath::RoundToInt(IndexD);
+
+	FString Result;
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		AFGResearchManager* RM = World ? AFGResearchManager::Get(World) : nullptr;
+		AFGPlayerController* FGPC = World ? Cast<AFGPlayerController>(UGameplayStatics::GetPlayerController(World, 0)) : nullptr;
+		if (!RM || !FGPC) { Result = TEXT("{\"error\":\"research manager or player controller unavailable\"}"); return; }
+
+		const TArray<McpProg::FHardDriveEntry> Drives = McpProg::InspectHardDrives(RM);
+		const McpProg::FHardDriveEntry* Selected = nullptr;
+		for (const McpProg::FHardDriveEntry& E : Drives)
+		{
+			if ((bHasId && E.bHasNativeHardDriveId && E.HardDriveId == ReqId)
+				|| (!bHasId && bHasIndex && E.Index == ReqIndex))
+			{
+				Selected = &E;
+				break;
+			}
+		}
+		if (!Selected)
+		{
+			Result = TEXT("{\"error\":\"hard drive not found; call list_hard_drives to see valid index and hardDriveId values\"}");
+			return;
+		}
+		if (!Selected->Object->HasReroll())
+		{
+			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
+			Err->SetStringField(TEXT("error"), TEXT("hard drive has already been rescanned (vanilla limit: 1 rescan per drive)"));
+			Err->SetNumberField(TEXT("index"), Selected->Index);
+			if (Selected->bHasNativeHardDriveId) Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
+			Err->SetBoolField(TEXT("hasReroll"), false);
+			Err->SetNumberField(TEXT("rerollsExecuted"), Selected->RerollsExecuted);
+			Result = McpInternal::FinishJson(Err);
+			return;
+		}
+		if (!Selected->Object->CanReroll())
+		{
+			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
+			Err->SetStringField(TEXT("error"), TEXT("cannot rescan hard drive (no other alternate recipes available in pool)"));
+			Err->SetNumberField(TEXT("index"), Selected->Index);
+			if (Selected->bHasNativeHardDriveId) Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
+			Err->SetBoolField(TEXT("hasReroll"), true);
+			Err->SetBoolField(TEXT("canReroll"), false);
+			Result = McpInternal::FinishJson(Err);
+			return;
+		}
+
+		const bool bDriveHasNativeId = Selected->bHasNativeHardDriveId;
+		const int32 DriveId = Selected->HardDriveId;
+		const int32 DriveIndex = Selected->Index;
+		UFGHardDrive* SelectedObj = Selected->Object;
+		const int32 RerollsBefore = Selected->RerollsExecuted;
+		const TArray<TSubclassOf<UFGSchematic>> Previous = Selected->Schematics;
+
+		// Invoke the game's real MAM UI hard-drive reroll path (enforces vanilla 1-rescan rule).
+		SelectedObj->Reroll(FGPC);
+
+		// Re-inspect after reroll.
+		const TArray<McpProg::FHardDriveEntry> AfterDrives = McpProg::InspectHardDrives(RM);
+		const McpProg::FHardDriveEntry* Updated = nullptr;
+		for (const McpProg::FHardDriveEntry& E : AfterDrives)
+		{
+			if (E.Object == SelectedObj
+				|| (bDriveHasNativeId && E.bHasNativeHardDriveId && E.HardDriveId == DriveId)
+				|| (!bDriveHasNativeId && E.Index == DriveIndex))
+			{
+				Updated = &E;
+				break;
+			}
+		}
+
+		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+		const bool bRerolled = Updated && (Updated->RerollsExecuted > RerollsBefore || !Updated->bHasReroll);
+		Root->SetBoolField(TEXT("ok"), bRerolled);
+		if (!bRerolled) Root->SetStringField(TEXT("error"), TEXT("hard drive rescan did not execute"));
+		Root->SetNumberField(TEXT("index"), Updated ? Updated->Index : DriveIndex);
+		if (Updated ? Updated->bHasNativeHardDriveId : bDriveHasNativeId)
+		{
+			Root->SetNumberField(TEXT("hardDriveId"), Updated ? Updated->HardDriveId : DriveId);
+		}
+		Root->SetBoolField(TEXT("hasReroll"), Updated ? Updated->bHasReroll : false);
+		Root->SetBoolField(TEXT("canReroll"), Updated ? Updated->bCanReroll : false);
+		Root->SetNumberField(TEXT("rerollsExecuted"), Updated ? Updated->RerollsExecuted : RerollsBefore);
+		Root->SetArrayField(TEXT("previousSchematics"), McpProg::HardDriveSchematicsToJson(Previous));
+		Root->SetArrayField(TEXT("schematics"), Updated ? McpProg::HardDriveSchematicsToJson(Updated->Schematics) : TArray<TSharedPtr<FJsonValue>>());
+		Result = McpInternal::FinishJson(Root);
+	});
+	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
+}
+
+FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args)
+{
+	FString ModeArg;
+	const bool bWrite = Args->TryGetStringField(TEXT("mode"), ModeArg) && !ModeArg.TrimStartAndEnd().IsEmpty();
+	int TargetEnumVal = 0;
+	const char* CanonicalMode = nullptr;
+	if (bWrite)
+	{
+		const FTCHARToUTF8 ModeUtf8(*ModeArg.TrimStartAndEnd());
+		if (!McpRouteHelpers::ParseCreatureHostilityMode(ModeUtf8.Get(), TargetEnumVal, CanonicalMode))
+		{
+			return {true, TEXT("{\"error\":\"mode must be default, passive, or retaliate\"}")};
+		}
+	}
+
+	FString Result;
+	McpInternal::RunOnGameThread([&]()
+	{
+		UWorld* World = McpInternal::GetGameWorld();
+		McpProg::FHostilityOptionHandle Handle;
+		if (!McpProg::FindCreatureHostilityHandle(Handle))
+		{
+			Result = TEXT("{\"error\":\"creature hostility option FG.PlayerRules.CreatureHostilityMode not found in GameUserSettings\"}");
+			return;
+		}
+
+		const FVariant BeforeVar = Handle.Interface->GetOptionValue(Handle.OptionId);
+		if (bWrite)
+		{
+			const FString CanonStr = ANSI_TO_TCHAR(CanonicalMode);
+			const int32* MappedVal = Handle.ModeToValue.Find(CanonStr);
+			const int32 NewInt = MappedVal ? *MappedVal : TargetEnumVal;
+			const FVariant NewVar = McpProg::MakeVariantMatchingType(BeforeVar, NewInt);
+
+			// Only touch FG.PlayerRules.CreatureHostilityMode in UFGGameUserSettings — never AGS or creative mode.
+			Handle.Interface->SetOptionValue(Handle.OptionId, NewVar);
+			Handle.Interface->ApplyChanges();
+			Handle.UserSettings->SaveSettings();
+		}
+
+		const FVariant AfterVar = Handle.Interface->GetOptionValue(Handle.OptionId);
+		int32 AfterInt = 0;
+		const bool bReadOk = McpProg::ReadVariantAsInt(AfterVar, AfterInt);
+		FString AfterMode = TEXT("unknown");
+		if (bReadOk)
+		{
+			if (const FString* Found = Handle.ValueToMode.Find(AfterInt)) AfterMode = *Found;
+			else AfterMode = ANSI_TO_TCHAR(McpRouteHelpers::CreatureHostilityNameFromValue(AfterInt));
+		}
+
+		const TOptional<bool> AgsOpt = McpInternal::GetAdvancedGameSettingsEnabled(World);
+		const bool bOk = bReadOk && (!bWrite || AfterMode == ANSI_TO_TCHAR(CanonicalMode));
+
+		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+		Root->SetBoolField(TEXT("ok"), bOk);
+		if (!bOk) Root->SetStringField(TEXT("error"), TEXT("creature hostility readback did not match requested mode"));
+		Root->SetStringField(TEXT("mode"), AfterMode);
+		if (bReadOk) Root->SetNumberField(TEXT("value"), AfterInt);
+		Root->SetStringField(TEXT("optionId"), Handle.OptionId);
+		Root->SetStringField(TEXT("optionManager"), Handle.ManagerName);
+		if (AgsOpt.IsSet()) Root->SetBoolField(TEXT("advancedGameSettingsEnabled"), AgsOpt.GetValue());
+		else Root->SetField(TEXT("advancedGameSettingsEnabled"), MakeShared<FJsonValueNull>());
+		Result = McpInternal::FinishJson(Root);
+	});
+	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
+}
+
+namespace McpInternal
+{
+	TArray<FItemAmount> ReflectItemAmountArray(UObject* Obj, const TCHAR* Field)
+	{
+		return McpProg::ReflectItemAmountArray(Obj, Field);
+	}
+
+	TOptional<bool> GetAdvancedGameSettingsEnabled(UWorld* World)
+	{
+		if (!World) return TOptional<bool>();
+		AFGGameState* GS = Cast<AFGGameState>(World->GetGameState());
+		if (!IsValid(GS)) return TOptional<bool>();
+		if (const FBoolProperty* Prop = FindFProperty<FBoolProperty>(GS->GetClass(), TEXT("mIsCreativeModeEnabled")))
+		{
+			return Prop->GetPropertyValue_InContainer(GS);
+		}
+		return TOptional<bool>();
+	}
+
+	bool ApplyCreatureHostilityForNewGame(const FString& ModeStr, FString& OutError,
+		FString& OutManager, FString& OutOptionId)
+	{
+		McpProg::FHostilityOptionHandle Handle;
+		if (!McpProg::FindCreatureHostilityHandle(Handle))
+		{
+			OutError = TEXT("creature hostility option FG.PlayerRules.CreatureHostilityMode not found in GameUserSettings");
+			return false;
+		}
+		const FString CanonLow = LowerUnicode(ModeStr);
+		const int32* MappedVal = Handle.ModeToValue.Find(CanonLow);
+		int EnumVal = 0;
+		const char* Unused = nullptr;
+		const FTCHARToUTF8 ModeUtf8(*CanonLow);
+		McpRouteHelpers::ParseCreatureHostilityMode(ModeUtf8.Get(), EnumVal, Unused);
+		const int32 NewInt = MappedVal ? *MappedVal : EnumVal;
+		const FVariant CurrentVar = Handle.Interface->GetOptionValue(Handle.OptionId);
+		const FVariant NewVar = McpProg::MakeVariantMatchingType(CurrentVar, NewInt);
+
+		Handle.Interface->SetOptionValue(Handle.OptionId, NewVar);
+		Handle.Interface->ApplyChanges();
+		Handle.UserSettings->SaveSettings();
+		OutManager = Handle.ManagerName;
+		OutOptionId = Handle.OptionId;
+		return true;
+	}
 }

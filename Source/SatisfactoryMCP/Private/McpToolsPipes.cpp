@@ -271,9 +271,17 @@ FMcpToolResult McpInternal::BuildPipeInternal(const TSharedPtr<FJsonObject>& Arg
 			return;
 		}
 		AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
-		if (!Recipes || !Recipes->IsRecipeAvailable(Recipe) || !Wallet.Resolve(World))
+		if (!Recipes || !Recipes->IsRecipeAvailable(Recipe))
 		{
-			Result = {true, TEXT("{\"error\":\"pipeline recipe locked or payment source unavailable\"}")};
+			Result = {true, FString::Printf(
+				TEXT("{\"error\":\"pipeline recipe is locked: %s (%s)\",\"recipe\":\"%s\",\"product\":\"%s\"}"),
+				*McpInternal::McpJsonEscape(Product), *McpInternal::McpJsonEscape(Recipe->GetName()),
+				*McpInternal::McpJsonEscape(Recipe->GetName()), *McpInternal::McpJsonEscape(Product))};
+			return;
+		}
+		if (!Wallet.Resolve(World))
+		{
+			Result = {true, TEXT("{\"error\":\"payment source unavailable\"}")};
 			return;
 		}
 		APlayerController* Controller = World->GetFirstPlayerController();

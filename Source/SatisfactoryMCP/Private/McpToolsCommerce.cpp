@@ -11,6 +11,7 @@
 #include "FGResourceSinkSubsystem.h"
 #include "FGSchematic.h"
 #include "FGSchematicManager.h"
+#include "Unlocks/FGUnlockGiveItem.h"
 #include "GameFramework/PlayerController.h"
 
 namespace McpCommerce
@@ -124,6 +125,21 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 	{
 		return {true, TEXT("{\"error\":\"valid shop x,y,z and an exact schematic name or class required\"}")};
 	}
+	int32 Count = 1;
+	if (Args->HasField(TEXT("count")))
+	{
+		double CountD = 0.0;
+		if (!Args->TryGetNumberField(TEXT("count"), CountD) || !FMath::IsFinite(CountD)
+			|| FMath::Abs(CountD - FMath::RoundToDouble(CountD)) > 1e-6)
+		{
+			return {true, TEXT("{\"error\":\"count must be an integer from 1 to 100\"}")};
+		}
+		Count = FMath::RoundToInt(CountD);
+		if (Count < 1 || Count > 100)
+		{
+			return {true, TEXT("{\"error\":\"count must be an integer from 1 to 100\"}")};
+		}
+	}
 	McpInternal::FWallet Wallet;
 	if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
 	FMcpToolResult Result{true, TEXT("{\"error\":\"shop, schematic manager, or player inventory unavailable\"}")};
@@ -138,24 +154,98 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 		if (!Shop || !Manager || !Coupon || !Wallet.Resolve(World)) return;
 		TArray<TSubclassOf<UFGSchematic>> Known;
 		Manager->GetAllSchematicsOfType(ESchematicType::EST_ResourceSink, Known);
-		TArray<TSubclassOf<UFGSchematic>> Purchase;
+		TSubclassOf<UFGSchematic> Matched = nullptr;
 		for (const TSubclassOf<UFGSchematic>& Candidate : Known)
 		{
 			if (!Candidate) continue;
 			if (Candidate->GetName().Equals(Schematic, ESearchCase::IgnoreCase)
 				|| UFGSchematic::GetSchematicDisplayName(Candidate).ToString().Equals(Schematic, ESearchCase::IgnoreCase))
 			{
-				Purchase.Add(Candidate);
+				Matched = Candidate;
 				break;
 			}
 		}
-		if (Purchase.IsEmpty())
+		if (!Matched)
 		{
 			Result = {true, TEXT("{\"error\":\"exact shop schematic not found\"}")};
 			return;
 		}
+
+		// Inspect whether this schematic grants items into mShopInventory (repeatable part bundles).
+		TArray<FItemAmount> PerBundleItems;
+		for (UFGUnlock* Unlock : UFGSchematic::GetUnlocks(Matched))
+		{
+			if (!IsValid(Unlock) || !Unlock->IsA(UFGUnlockGiveItem::StaticClass())) continue;
+			PerBundleItems.Append(McpInternal::ReflectItemAmountArray(Unlock, TEXT("mItemsToGive")));
+		}
+		PerBundleItems = McpInternal::MergeAmounts(PerBundleItems);
+		const bool bGivesItems = !PerBundleItems.IsEmpty();
+
+		if (Count > 1 && !bGivesItems)
+		{
+			Result = {true, TEXT("{\"error\":\"count > 1 is only valid for repeatable item-bundle shop schematics\"}")};
+			return;
+		}
+
+		TArray<TSubclassOf<UFGSchematic>> Purchase;
+		Purchase.Reserve(Count);
+		for (int32 i = 0; i < Count; ++i) Purchase.Add(Matched);
+
 		const int32 Cost = Sink->GetCostOfSchematics(Purchase);
-		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Purchase[0]);
+		const bool bAlreadyPurchased = Manager->IsSchematicPurchased(Matched);
+		UFGInventoryComponent* ShopItems = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Shop, TEXT("mShopInventory")));
+
+		auto CountShopSlots = [&](int32& OutUsed, int32& OutTotal)
+		{
+			OutUsed = 0;
+			OutTotal = 0;
+			if (!ShopItems) return;
+			if (const FArrayProperty* StacksProp = FindFProperty<FArrayProperty>(ShopItems->GetClass(), TEXT("mInventoryStacks")))
+			{
+				OutTotal = FScriptArrayHelper_InContainer(StacksProp, ShopItems).Num();
+			}
+			TArray<FInventoryStack> CurStacks;
+			ShopItems->GetInventoryStacks(CurStacks, false);
+			OutUsed = CurStacks.Num();
+		};
+
+		// Refuse before spending any coupons if the 30-slot shop inventory cannot fit the planned purchase.
+		if (!bAlreadyPurchased && bGivesItems)
+		{
+			TArray<FInventoryStack> PlannedStacks;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				for (const FItemAmount& Line : PerBundleItems)
+				{
+					if (Line.ItemClass && Line.Amount > 0) PlannedStacks.Emplace(Line.Amount, Line.ItemClass);
+				}
+			}
+			const bool bNativeFits = Shop->CanInventoryFitPlannedPurchase(Purchase);
+			const bool bInvFits = !ShopItems || ShopItems->HasEnoughSpaceForStacks(PlannedStacks);
+			if (!bNativeFits || !bInvFits)
+			{
+				int32 UsedSlots = 0, TotalSlots = 0;
+				CountShopSlots(UsedSlots, TotalSlots);
+				TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
+				Err->SetStringField(TEXT("error"), TEXT("shop_inventory_full"));
+				Err->SetStringField(TEXT("message"), TEXT("AWESOME Shop inventory cannot fit this purchase without overflowing; withdraw items from slot 'shop' first"));
+				Err->SetStringField(TEXT("schematic"), Matched->GetName());
+				Err->SetNumberField(TEXT("count"), Count);
+				Err->SetNumberField(TEXT("cost"), Cost);
+				Err->SetNumberField(TEXT("spent"), 0);
+				Err->SetNumberField(TEXT("shopUsedSlots"), UsedSlots);
+				Err->SetNumberField(TEXT("shopTotalSlots"), TotalSlots);
+				if (ShopItems)
+				{
+					TArray<FInventoryStack> Stacks;
+					ShopItems->GetInventoryStacks(Stacks);
+					Err->SetArrayField(TEXT("shopInventory"), McpInternal::StacksToJson(Stacks));
+				}
+				Result = {true, McpInternal::FinishJson(Err)};
+				return;
+			}
+		}
+
 		const int32 Before = Wallet.Count(Coupon);
 		bool bPurchased = false;
 		// Native checkout needs a player-owned component. Its payment
@@ -177,15 +267,21 @@ FMcpToolResult ToolBuySinkSchematic(const TSharedPtr<FJsonObject>& Args)
 				return;
 			}
 		}
+		int32 UsedSlots = 0, TotalSlots = 0;
+		CountShopSlots(UsedSlots, TotalSlots);
+
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
-		Reply->SetStringField(TEXT("schematic"), Purchase[0]->GetName());
+		Reply->SetStringField(TEXT("schematic"), Matched->GetName());
+		Reply->SetNumberField(TEXT("count"), Count);
 		Reply->SetBoolField(TEXT("purchased"), bPurchased);
 		Reply->SetBoolField(TEXT("alreadyPurchased"), bAlreadyPurchased);
 		Reply->SetNumberField(TEXT("cost"), Cost);
 		Reply->SetNumberField(TEXT("spent"), Before - Wallet.Count(Coupon));
 		Reply->SetNumberField(Wallet.Mode == TEXT("worker") ? TEXT("workerCoupons") : TEXT("playerCoupons"), Wallet.Count(Coupon));
+		Reply->SetNumberField(TEXT("shopUsedSlots"), UsedSlots);
+		Reply->SetNumberField(TEXT("shopTotalSlots"), TotalSlots);
 		// Item rewards (part bundles) land in the shop's own inventory, not the wallet.
-		if (UFGInventoryComponent* ShopItems = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Shop, TEXT("mShopInventory"))))
+		if (ShopItems)
 		{
 			TArray<FInventoryStack> Stacks;
 			ShopItems->GetInventoryStacks(Stacks);

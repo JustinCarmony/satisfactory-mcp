@@ -14,7 +14,7 @@ class ToolDiscoveryTests(unittest.TestCase):
         source = TOOLS_CPP.read_text()
         catalog, dispatch = source.split("FMcpToolResult FMcpTools::Call", 1)
         chunks = dict(re.findall(r'(ToolsJson\w+) = LR"json\((.*?)\)json"', catalog, re.S))
-        names = ["Railroad", "Progression", "Factory", "Pipes", "Commerce", "Manual", "Foreman", "Blueprints"]
+        names = ["Railroad", "Progression", "Route", "Factory", "Pipes", "Commerce", "Manual", "Foreman", "Blueprints"]
         text = (
             chunks["ToolsJsonA"] + chunks["ToolsJsonA2"] + chunks["ToolsJsonB"].rstrip()[:-1]
             + "".join(chunks[f"ToolsJson{name}"] for name in names) + "]"
@@ -157,11 +157,37 @@ class ToolDiscoveryTests(unittest.TestCase):
                 self.assertEqual(props["charge_from"]["enum"], ["player", "storage", "depot", "worker"])
                 self.assertNotIn("none", props["charge_from"]["enum"])
                 self.assertEqual(props["charge_from"]["default"], "player")
-                self.assertEqual(props["repeat"]["properties"]["count"]["maximum"], 16)
+                self.assertEqual(props["repeat"]["properties"]["count"]["maximum"], 32)
                 self.assertEqual({tuple(c["required"]) for c in schema["oneOf"]}, {("name",), ("blueprint",)})
         cap = self.tools["blueprint_capture"]["inputSchema"]
         self.assertEqual(cap["required"], ["name"])
         self.assertEqual(cap["properties"]["radius_m"]["maximum"], 200)
+        self.assertEqual(cap["properties"]["ids"]["maxItems"], 512)
+
+    def test_hard_drive_and_creature_hostility_and_transition_tools(self):
+        for name in ("list_hard_drives", "claim_hard_drive", "rescan_hard_drive", "creature_hostility"):
+            with self.subTest(name=name):
+                self.assertIn(name, self.tools)
+                self.assertFalse(self.tools[name].get("_meta", {}).get("satisfactory-mcp/cheat", False))
+        claim = self.tools["claim_hard_drive"]["inputSchema"]
+        self.assertEqual(claim["required"], ["schematic"])
+        rescan = self.tools["rescan_hard_drive"]["inputSchema"]
+        self.assertEqual(rescan["anyOf"], [{"required": ["hard_drive_id"]}, {"required": ["index"]}])
+        hostility_tool = self.tools["creature_hostility"]
+        hostility = hostility_tool["inputSchema"]["properties"]["mode"]
+        self.assertEqual(hostility["enum"], ["default", "passive", "retaliate"])
+        self.assertIn("GameUserSettings", hostility_tool["description"])
+        self.assertIn("restarts", hostility_tool["description"])
+        self.assertIn("every save", hostility_tool["description"])
+        new_game_props = self.tools["new_game"]["inputSchema"]["properties"]
+        self.assertEqual(new_game_props["creature_hostility"]["enum"], ["default", "passive", "retaliate"])
+        self.assertEqual(new_game_props["wait"]["default"], False)
+        load_game_props = self.tools["load_game"]["inputSchema"]["properties"]
+        self.assertEqual(load_game_props["wait"]["default"], False)
+        buy_props = self.tools["buy_sink_schematic"]["inputSchema"]["properties"]
+        self.assertEqual((buy_props["count"]["minimum"], buy_props["count"]["maximum"], buy_props["count"]["default"]), (1, 100, 1))
+        self.assertIn("crash_debris", self.tools["gather"]["inputSchema"]["properties"]["kind"]["enum"])
+        self.assertIn("crash_debris", self.tools["gather_area"]["inputSchema"]["properties"]["kinds"]["items"]["enum"])
 
     def test_power_check_and_overview_schemas(self):
         pw = self.tools["power_check"]

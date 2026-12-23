@@ -6,6 +6,7 @@
 #include "ItemAmount.h"
 #include "Inventory.h"
 #include "McpTools.h"
+#include "McpBlueprintMath.h"
 
 class UWorld;
 class UObject;
@@ -50,6 +51,7 @@ namespace McpInternal
 		FVector Location = FVector::ZeroVector;
 		FRotator Rotation = FRotator::ZeroRotator;
 		FBox Bounds = FBox(ForceInit);
+		TArray<McpBlueprintMath::FOrientedBox2D> OrientedClearances;
 		FString Disqualifiers;
 		TArray<FItemAmount> Cost;
 		AActor* BuiltActor = nullptr;
@@ -87,6 +89,19 @@ namespace McpInternal
 	float ReflectFloatField(UObject* Obj, const TCHAR* Field, float DefaultVal = 0.f);
 	uint8 ReflectByteField(UObject* Obj, const TCHAR* Field, uint8 DefaultVal = 0);
 	FText ReflectTextField(UObject* Obj, const TCHAR* Field);
+	TArray<FItemAmount> ReflectItemAmountArray(UObject* Obj, const TCHAR* Field);
+
+	void InitWorldTransitionHooks();
+	void ShutdownWorldTransitionHooks();
+	bool AcquireWorldTransitionSlot(double DrainWaitSec, FString& OutError, int32& OutInFlight);
+	void ReleaseWorldTransitionDrain();
+	void BeginWorldTransition(UWorld* OldWorld, const FString& Kind);
+	void CancelWorldTransition();
+	bool IsWorldTransitionInProgress();
+	bool WaitForWorldTransition(double TimeoutSec, TSharedRef<FJsonObject>& OutInfo, FString& OutError);
+	TOptional<bool> GetAdvancedGameSettingsEnabled(UWorld* World);
+	bool ApplyCreatureHostilityForNewGame(const FString& ModeStr, FString& OutError,
+		FString& OutManager, FString& OutOptionId);
 
 	FString ItemName(TSubclassOf<UFGItemDescriptor> Cls);
 	TSharedPtr<FJsonObject> StackToJson(const FInventoryStack& S);
@@ -113,6 +128,10 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolListHardDrives(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args);
 
 FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args);

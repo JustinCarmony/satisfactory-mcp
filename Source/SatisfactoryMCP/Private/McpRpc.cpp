@@ -30,7 +30,9 @@ namespace
 			TEXT("paidOffCost"), TEXT("remainingCost"), TEXT("task"), TEXT("entries"),
 			TEXT("blueprints"), TEXT("pieces"), TEXT("pipes"), TEXT("uncaptured"), TEXT("copies"),
 			TEXT("totalCost"), TEXT("missingUnlocks"), TEXT("reasons"), TEXT("charged"), TEXT("leftover"),
-			TEXT("powerConsumers"), TEXT("byType"), TEXT("sockets")
+			TEXT("powerConsumers"), TEXT("byType"), TEXT("sockets"),
+			TEXT("hardDrives"), TEXT("unclaimedHardDrives"), TEXT("previousSchematics"), TEXT("crashDebris"),
+			TEXT("shopInventory")
 		};
 		return Collections.Contains(Key);
 	}
