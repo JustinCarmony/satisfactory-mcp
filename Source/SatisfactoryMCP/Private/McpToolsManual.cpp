@@ -760,6 +760,10 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 			for (TActorIterator<AFGCrashSiteBaseActor> It(World); It; ++It)
 			{
 				if (!IsValid(*It) || McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				if (AFGDropPod* PodActor = Cast<AFGDropPod>(*It))
+				{
+					if (!McpInternal::ReflectBoolField(PodActor, TEXT("mHasBeenOpened"), false) || !PodActor->HasBeenLooted()) continue;
+				}
 				if (FVector::DistSquared(It->GetActorLocation(), From) > FMath::Square(2500.0)) continue;
 				bool bCanDismantle = false;
 				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
@@ -1058,6 +1062,10 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 			for (TActorIterator<AFGCrashSiteBaseActor> It(World); It; ++It)
 			{
 				if (!IsValid(*It) || McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				if (AFGDropPod* PodActor = Cast<AFGDropPod>(*It))
+				{
+					if (!McpInternal::ReflectBoolField(PodActor, TEXT("mHasBeenOpened"), false) || !PodActor->HasBeenLooted()) continue;
+				}
 				bool bCanDismantle = false;
 				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
 				if (!bCanDismantle) continue;
@@ -1198,6 +1206,10 @@ namespace McpGatherArea
 			else if constexpr (std::is_same_v<T, AFGCrashSiteBaseActor>)
 			{
 				if (McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				if (AFGDropPod* PodActor = Cast<AFGDropPod>(*It))
+				{
+					if (!McpInternal::ReflectBoolField(PodActor, TEXT("mHasBeenOpened"), false) || !PodActor->HasBeenLooted()) continue;
+				}
 				bool bCanDismantle = false;
 				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
 				if (!bCanDismantle || Distance > FMath::Square(2500.0)) continue;

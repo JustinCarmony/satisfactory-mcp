@@ -8,7 +8,9 @@
 
 #include "Async/Async.h"
 #include "Containers/StaticArray.h"
+#include "HAL/CriticalSection.h"
 #include "HAL/PlatformProcess.h"
+#include "Misc/ScopeLock.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
@@ -165,9 +167,15 @@ namespace
 	}
 
 	// ---- World transition guard (load_game / new_game race protection) ----
+	FCriticalSection GTransitionGateMutex;
 	std::atomic<bool> GMapLoading{false};
+	std::atomic<double> GMapLoadingSince{0.0};
 	std::atomic<bool> GWorldTearingDown{false};
+	std::atomic<double> GWorldTearDownSince{0.0};
 	std::atomic<bool> GTransitionActive{false};
+	std::atomic<bool> GTransitionDraining{false};
+	std::atomic<bool> GTransitionTimedOut{false};
+	std::atomic<int32> GInFlightWorldCalls{0};
 	std::atomic<uint64> GPostLoadMapCount{0};
 	std::atomic<uint64> GTransitionStartPostLoadCount{0};
 	std::atomic<double> GTransitionStartTime{0.0};
@@ -192,34 +200,86 @@ namespace
 
 	void OnPreLoadMapCallback(const FString&)
 	{
+		GMapLoadingSince.store(FPlatformTime::Seconds());
 		GMapLoading.store(true);
+		GTransitionTimedOut.store(false);
 	}
 
 	void OnPostLoadMapCallback(UWorld*)
 	{
 		GPostLoadMapCount.fetch_add(1);
 		GWorldTearingDown.store(false);
+		GWorldTearDownSince.store(0.0);
 		GMapLoading.store(false);
+		GMapLoadingSince.store(0.0);
+		GTransitionTimedOut.store(false);
 	}
 
 	void OnWorldBeginTearDownCallback(UWorld* World)
 	{
 		if (World && (World->WorldType == EWorldType::Game || World->WorldType == EWorldType::PIE))
 		{
+			GWorldTearDownSince.store(FPlatformTime::Seconds());
 			GWorldTearingDown.store(true);
+			GTransitionTimedOut.store(false);
 		}
+	}
+
+	// Expire any transition/loading/teardown flag stuck past the 120 s safety timeout
+	// so a missed engine delegate can never wedge the server permanently.
+	bool ExpireStaleTransitionFlags()
+	{
+		const double Now = FPlatformTime::Seconds();
+		bool bExpired = false;
+		if (GMapLoading.load())
+		{
+			const double Since = GMapLoadingSince.load();
+			if (Since > 0.0 && (Now - Since) >= 120.0)
+			{
+				GMapLoading.store(false);
+				GMapLoadingSince.store(0.0);
+				bExpired = true;
+			}
+		}
+		if (GWorldTearingDown.load())
+		{
+			const double Since = GWorldTearDownSince.load();
+			if (Since > 0.0 && (Now - Since) >= 120.0)
+			{
+				GWorldTearingDown.store(false);
+				GWorldTearDownSince.store(0.0);
+				bExpired = true;
+			}
+		}
+		if (GTransitionActive.load())
+		{
+			const double Since = GTransitionStartTime.load();
+			if (Since > 0.0 && (Now - Since) >= 120.0)
+			{
+				GTransitionActive.store(false);
+				bExpired = true;
+			}
+		}
+		if (bExpired)
+		{
+			GTransitionTimedOut.store(true);
+		}
+		return bExpired;
 	}
 
 	McpRouteHelpers::FTransitionSnapshot CaptureTransitionSnapshotOnGameThread()
 	{
+		const double Now = FPlatformTime::Seconds();
 		McpRouteHelpers::FTransitionSnapshot S;
 		S.bMapLoading = GMapLoading.load();
+		S.MapLoadingElapsedSec = (S.bMapLoading && GMapLoadingSince.load() > 0.0) ? (Now - GMapLoadingSince.load()) : 0.0;
 		S.bWorldTearingDown = GWorldTearingDown.load();
+		S.WorldTearDownElapsedSec = (S.bWorldTearingDown && GWorldTearDownSince.load() > 0.0) ? (Now - GWorldTearDownSince.load()) : 0.0;
 		S.bTransitionActive = GTransitionActive.load();
 		S.PostLoadCount = GPostLoadMapCount.load();
 		S.StartPostLoadCount = GTransitionStartPostLoadCount.load();
-		S.ElapsedSec = S.bTransitionActive ? (FPlatformTime::Seconds() - GTransitionStartTime.load()) : 0.0;
-		if (!S.bMapLoading)
+		S.ElapsedSec = (S.bTransitionActive && GTransitionStartTime.load() > 0.0) ? (Now - GTransitionStartTime.load()) : 0.0;
+		if (!McpRouteHelpers::IsMapLoadingActive(S))
 		{
 			UWorld* World = GetGameWorld();
 			if (World && IsValid(World) && !World->bIsTearingDown && World->HasBegunPlay())
@@ -237,19 +297,14 @@ namespace
 
 	bool CheckWorldTransitionInProgress()
 	{
-		if (GMapLoading.load() || GWorldTearingDown.load()) return true;
+		ExpireStaleTransitionFlags();
+		if (GTransitionDraining.load() || GMapLoading.load() || GWorldTearingDown.load()) return true;
 		if (!GTransitionActive.load()) return false;
 
 		// Before PostLoadMapWithWorld fires, the old world is still mounted or mid-teardown;
-		// do NOT dispatch onto the game thread unless safety timeout elapsed.
-		const double Elapsed = FPlatformTime::Seconds() - GTransitionStartTime.load();
+		// do NOT dispatch onto the game thread (safety timeout already checked above).
 		if (GPostLoadMapCount.load() <= GTransitionStartPostLoadCount.load())
 		{
-			if (Elapsed >= 120.0)
-			{
-				GTransitionActive.store(false);
-				return false;
-			}
 			return true;
 		}
 
@@ -270,6 +325,15 @@ namespace
 		}, 15.f);
 		return bStillTransitioning;
 	}
+
+	struct FInFlightWorldCallGuard
+	{
+		bool bActive = false;
+		~FInFlightWorldCallGuard()
+		{
+			if (bActive) GInFlightWorldCalls.fetch_sub(1);
+		}
+	};
 
 	// Read UPROPERTY fields by name instead of through FORCEINLINE accessors, so a
 	// DLL built against slightly different FactoryGame headers can't read a wrong
@@ -1555,12 +1619,27 @@ namespace
 			const FVector HL = H->GetActorLocation();
 			const FRotator HR = H->GetActorRotation();
 			FBox HB(ForceInit);
+			TArray<McpBlueprintMath::FOrientedBox2D> OrientedBoxes;
 			TArray<const FFGClearanceData*> Clearances;
 			H->GetClearanceData(Clearances);
+			const FTransform HoloTransform = H->GetActorTransform();
 			for (const FFGClearanceData* CD : Clearances)
 			{
 				if (!CD || !CD->IsValid() || CD->Type == EClearanceType::CT_Soft) continue;
-				HB += CD->ClearanceBox.TransformBy(CD->RelativeTransform * H->GetActorTransform());
+				const FTransform WorldXform = CD->RelativeTransform * HoloTransform;
+				HB += CD->ClearanceBox.TransformBy(WorldXform);
+				const FVector LocalCenter = CD->ClearanceBox.GetCenter();
+				const FVector LocalExtent = CD->ClearanceBox.GetExtent();
+				const FVector AbsScale = WorldXform.GetScale3D().GetAbs();
+				const FVector WorldCenter = WorldXform.TransformPosition(LocalCenter);
+				const double YawDeg = WorldXform.GetRotation().Rotator().Yaw;
+				const double HalfX = LocalExtent.X * AbsScale.X;
+				const double HalfY = LocalExtent.Y * AbsScale.Y;
+				const double HalfZ = LocalExtent.Z * AbsScale.Z;
+				OrientedBoxes.Add(McpBlueprintMath::FOrientedBox2D{
+					WorldCenter.X, WorldCenter.Y, HalfX, HalfY, YawDeg,
+					WorldCenter.Z - HalfZ, WorldCenter.Z + HalfZ
+				});
 			}
 			if (Outcome)
 			{
@@ -1570,6 +1649,7 @@ namespace
 				Outcome->Location = HL;
 				Outcome->Rotation = HR;
 				Outcome->Bounds = HB;
+				Outcome->OrientedClearances = MoveTemp(OrientedBoxes);
 				Outcome->Disqualifiers = Dq;
 				Outcome->Cost = Cost;
 			}
@@ -1758,7 +1838,10 @@ namespace
 			AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
 			if (!Recipes || !Recipes->IsRecipeAvailable(Recipe))
 			{
-				Result = TEXT("{\"error\":\"build recipe is locked\"}");
+				Result = FString::Printf(
+					TEXT("{\"error\":\"build recipe is locked: %s (%s)\",\"recipe\":\"%s\",\"product\":\"%s\"}"),
+					*McpInternal::McpJsonEscape(ProductName), *McpInternal::McpJsonEscape(Recipe->GetName()),
+					*McpInternal::McpJsonEscape(Recipe->GetName()), *McpInternal::McpJsonEscape(ProductName));
 				return;
 			}
 			if (!Wallet.Resolve(World))
@@ -2026,6 +2109,22 @@ namespace
 			OutError = TEXT("target is no longer valid");
 			return false;
 		}
+		if (Target->IsA<AFGCrashSiteBaseActor>())
+		{
+			if (McpInternal::ReflectBoolField(Target, TEXT("mIsDismantled"), false))
+			{
+				OutError = TEXT("crash-site target has already been dismantled");
+				return false;
+			}
+			if (AFGDropPod* DropPod = Cast<AFGDropPod>(Target))
+			{
+				if (!McpInternal::ReflectBoolField(DropPod, TEXT("mHasBeenOpened"), false) || !DropPod->HasBeenLooted())
+				{
+					OutError = TEXT("cannot dismantle an unopened or unlooted drop pod");
+					return false;
+				}
+			}
+		}
 		UFunction* CanFn = Target->FindFunction(TEXT("CanDismantle"));
 		UFunction* RefundFn = Target->FindFunction(TEXT("GetDismantleRefund"));
 		UFunction* DismantleFn = Target->FindFunction(TEXT("Dismantle"));
@@ -2166,6 +2265,10 @@ namespace
 			for (TActorIterator<AFGCrashSiteBaseActor> It(World); It; ++It)
 			{
 				if (!IsValid(*It) || McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				if (AFGDropPod* DropPod = Cast<AFGDropPod>(*It))
+				{
+					if (!McpInternal::ReflectBoolField(DropPod, TEXT("mHasBeenOpened"), false) || !DropPod->HasBeenLooted()) continue;
+				}
 				bool bCanDismantle = false;
 				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
 				if (!bCanDismantle) continue;
@@ -2190,6 +2293,24 @@ namespace
 					|| FVector::DistSquared(Body->GetActorLocation(), Pod->GetActorLocation()) > FMath::Square(1000.0))
 				{
 					Result = TEXT("{\"error\":\"finish the intro and move within reach of the starting pod\"}");
+					return;
+				}
+			}
+			if (Target->IsA<AFGCrashSiteBaseActor>())
+			{
+				AMcpWorker* WorkerBody = Wallet.WorkerName.IsEmpty() ? nullptr : McpInternal::FindWorker(World, Wallet.WorkerName);
+				AFGCharacterPlayer* PlayerBody = McpInternal::LocalCharacter(World);
+				const AActor* Body = Wallet.WorkerName.IsEmpty() ? static_cast<AActor*>(PlayerBody) : static_cast<AActor*>(WorkerBody);
+				if (!Body)
+				{
+					Result = TEXT("{\"error\":\"crash-site dismantle requires a live worker or pioneer within 25 m\"}");
+					return;
+				}
+				const FVector BodyPos = WorkerBody ? (WorkerBody->GetActorLocation() + FVector(0, 0, 150.0))
+					: PlayerBody->GetPawnViewLocation();
+				if (FVector::DistSquared(BodyPos, Target->GetActorLocation()) > FMath::Square(2500.0))
+				{
+					Result = TEXT("{\"error\":\"crash-site target is too far from body (move within 25 m)\"}");
 					return;
 				}
 			}
@@ -2594,9 +2715,17 @@ namespace
 			}
 
 			AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
-			if (!Recipes || !Recipes->IsRecipeAvailable(Recipe) || !Wallet.Resolve(World))
+			if (!Recipes || !Recipes->IsRecipeAvailable(Recipe))
 			{
-				Result = TEXT("{\"error\":\"belt recipe locked or payment source unavailable\"}");
+				Result = FString::Printf(
+					TEXT("{\"error\":\"belt recipe is locked: %s (%s)\",\"recipe\":\"%s\",\"product\":\"%s\"}"),
+					*McpInternal::McpJsonEscape(ProductName), *McpInternal::McpJsonEscape(Recipe->GetName()),
+					*McpInternal::McpJsonEscape(Recipe->GetName()), *McpInternal::McpJsonEscape(ProductName));
+				return;
+			}
+			if (!Wallet.Resolve(World))
+			{
+				Result = TEXT("{\"error\":\"payment source unavailable\"}");
 				return;
 			}
 
@@ -4663,6 +4792,20 @@ FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 		WaitTimeoutSec = FMath::Clamp(WaitTimeoutSec, 5.0, 300.0);
 	}
 
+	FString DrainErr;
+	int32 InFlight = 0;
+	if (!McpInternal::AcquireWorldTransitionSlot(0.5, DrainErr, InFlight))
+	{
+		TSharedRef<FJsonObject> ErrObj = MakeShared<FJsonObject>();
+		ErrObj->SetStringField(TEXT("error"), DrainErr);
+		if (InFlight > 0)
+		{
+			ErrObj->SetNumberField(TEXT("inFlightWorldCalls"), InFlight);
+			ErrObj->SetStringField(TEXT("message"), FString::Printf(TEXT("%d world-touching tool call(s) still in flight; retry after they complete"), InFlight));
+		}
+		return {true, FinishJson(ErrObj)};
+	}
+
 	FString Result;
 	FString LoadedSaveName, LoadedSessionName;
 	bool bStarted = false;
@@ -4720,6 +4863,7 @@ FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 		Result = FString::Printf(TEXT("{\"ok\":true,\"loading\":\"%s\",\"sessionName\":\"%s\",\"note\":\"world is reloading; poll get_game_info until worldTransitionInProgress=false and hasPawn=true\"}"),
 			*McpJsonEscape(Header.SaveName), *McpJsonEscape(Header.SessionName));
 	});
+	McpInternal::ReleaseWorldTransitionDrain();
 	if (!bStarted)
 	{
 		return {true, Result.IsEmpty() ? TEXT("{\"error\":\"load_game failed\"}") : Result};
@@ -4796,7 +4940,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"wire","description":"Connect two power sockets. Paid modes use the unlocked Power Line recipe. An existing connection is never charged again. Unpaid wiring is the default. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage","depot","worker"],"default":"none","description":"With a worker name, omission charges the worker. Otherwise omission is free."},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x1","y1","z1","x2","y2","z2"]},"_meta":{"satisfactory-mcp/cheatArguments":{"charge_from":{"equals":"none","default":"none","defaultWhenPresent":{"worker":"worker"}}}}},
 	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"power_check","description":"Power diagnostics near point (sorted closest first): generators (canStart, capacity MW, activeProduction, hasFuel, fuelAmount) and consumers (actual vs target MW; 0 actual = unpowered or idle). Always returns totalMatched, returned, truncated, per-list counts, and generator byType subtotals (count, fueled, running, capacityMW, producedMW) over ALL matched generators before limit/offset pagination. Args: near_x, near_y, radius_m (default 80), limit (1-200, default 50 per list), offset (default 0).","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number","default":80},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"offset":{"type":"integer","minimum":0,"default":0}},"required":["near_x","near_y"]}},
-	{"name":"dismantle","description":"Dismantle a buildable, reachable starting pod, or crash site wreck debris and send its native refund to player, storage, Depot or worker. apply=false previews the target. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"},"refund_to":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"force":{"equals":true,"default":false}}}}
+	{"name":"dismantle","description":"Dismantle a buildable, reachable starting pod (within 10 m), or crash site wreck debris / opened looted drop pod (within 25 m of worker if given, else pioneer) and send its native refund to player, storage, Depot or worker. apply=false previews the target. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"},"refund_to":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"force":{"equals":true,"default":false}}}}
 ])json";
 	static const TCHAR* ToolsJsonRailroad = LR"json(
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
@@ -4827,7 +4971,7 @@ FString FMcpTools::GetToolsListJson()
 	,{"name":"list_hard_drives","description":"List unclaimed researched hard drives in the MAM library with each drive's index, hardDriveId, reroll availability, and offered alternate schematics and recipes.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"claim_hard_drive","description":"Claim one offered alternate recipe from an unclaimed researched hard drive through the native MAM UI path. Rejects any recipe not offered by that drive. Args: schematic (required: offered schematic or recipe name/class), hard_drive_id or index (optional when only one unclaimed drive offers the schematic).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"hard_drive_id":{"type":"integer"},"index":{"type":"integer","minimum":0}},"required":["schematic"]}},
 	{"name":"rescan_hard_drive","description":"Rescan (reroll) an unclaimed researched hard drive through the native MAM UI path. Enforces the vanilla one-rescan-per-drive rule. Args: hard_drive_id or index (0-based).","inputSchema":{"type":"object","properties":{"hard_drive_id":{"type":"integer"},"index":{"type":"integer","minimum":0}},"anyOf":[{"required":["hard_drive_id"]},{"required":["index"]}]}},
-	{"name":"creature_hostility","description":"Read or set the game's creature hostility option ('default', 'passive', or 'retaliate'). Omit mode to read. Touches no other game or advanced setting, and reports whether Advanced Game Settings is enabled on the save.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["default","passive","retaliate"]}}}}
+	{"name":"creature_hostility","description":"Read or set the game's creature hostility option (FG.PlayerRules.CreatureHostilityMode: 'default', 'passive', or 'retaliate'). Omit mode to read. Writes the user's GameUserSettings, persists across restarts, and applies to every save. Never touches Advanced Game Settings or creative mode, and reports whether Advanced Game Settings is enabled on the save (null if unknown).","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["default","passive","retaliate"]}}}}
 )json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
 	if (BStr.EndsWith(TEXT("]"))) {
@@ -4890,12 +5034,68 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
 
-	// Reject world-touching calls cleanly while load_game / new_game or map teardown is in flight.
-	const bool bAllowedDuringTransition = (ToolName == TEXT("get_game_info")
+	// Reject world-touching calls cleanly while load_game / new_game or map teardown is in flight,
+	// and count in-flight world-touching calls so load_game / new_game wait or refuse while they run.
+	const bool bIsNonWorldTool = (ToolName == TEXT("get_game_info")
 		|| ToolName == TEXT("blueprint_list") || ToolName == TEXT("blueprint_get"));
-	if (!bAllowedDuringTransition && CheckWorldTransitionInProgress())
+	const bool bIsTransitionTool = (ToolName == TEXT("load_game") || ToolName == TEXT("new_game"));
+	const FTCHARToUTF8 ToolUtf8(*ToolName);
+	const bool bIsRecoveryTool = McpRouteHelpers::IsTransitionRecoveryTool(ToolUtf8.Get());
+
+	FInFlightWorldCallGuard InFlightGuard;
+	if (!bFromWorkerQueue && !bIsNonWorldTool)
 	{
-		return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+		if (bIsTransitionTool)
+		{
+			// Expire any stale flags (>120 s) so load_game/new_game can recover after a wedged load.
+			ExpireStaleTransitionFlags();
+			if (!GTransitionTimedOut.load() && CheckWorldTransitionInProgress())
+			{
+				return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+			}
+		}
+		else
+		{
+			// Atomically verify no transition is active/draining before incrementing GInFlightWorldCalls.
+			for (int32 Attempt = 0; Attempt < 2; ++Attempt)
+			{
+				bool bNeedPostLoadCheck = false;
+				{
+					FScopeLock Lock(&GTransitionGateMutex);
+					ExpireStaleTransitionFlags();
+					const bool bAllowRecoveryNow = bIsRecoveryTool && GTransitionTimedOut.load();
+					if (!bAllowRecoveryNow && (GTransitionDraining.load() || GMapLoading.load() || GWorldTearingDown.load()))
+					{
+						return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+					}
+					if (!bAllowRecoveryNow && GTransitionActive.load())
+					{
+						if (GPostLoadMapCount.load() <= GTransitionStartPostLoadCount.load())
+						{
+							return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+						}
+						bNeedPostLoadCheck = true;
+					}
+					else
+					{
+						GInFlightWorldCalls.fetch_add(1);
+						InFlightGuard.bActive = true;
+						break;
+					}
+				}
+				if (bNeedPostLoadCheck)
+				{
+					if (CheckWorldTransitionInProgress())
+					{
+						return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+					}
+				}
+			}
+			if (!InFlightGuard.bActive)
+			{
+				return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+			}
+		}
 	}
 
 	if (Args->HasField(TEXT("worker")))
@@ -4956,10 +5156,11 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 
 	if (ToolName == TEXT("get_game_info"))
 	{
+		ExpireStaleTransitionFlags();
 		if (GMapLoading.load() || GWorldTearingDown.load())
 		{
 			const FString LoadingReply = FString::Printf(
-				TEXT("{\"mapName\":\"\",\"worldId\":%u,\"worldTimeSeconds\":0.0,\"gameMode\":\"loading\",\"sessionName\":\"\",\"inMainMenu\":false,\"hasPlayerController\":false,\"hasPawn\":false,\"worldTransitionInProgress\":true,\"startingInventoryUsed\":false,\"advancedGameSettingsEnabled\":false,\"modBuildTime\":\"%s\"}"),
+				TEXT("{\"mapName\":\"\",\"worldId\":%u,\"worldTimeSeconds\":0.0,\"gameMode\":\"loading\",\"sessionName\":\"\",\"inMainMenu\":false,\"hasPlayerController\":false,\"hasPawn\":false,\"worldTransitionInProgress\":true,\"startingInventoryUsed\":false,\"advancedGameSettingsEnabled\":null,\"modBuildTime\":\"%s\"}"),
 				GLastWorldId.load(), ANSI_TO_TCHAR(__DATE__ " " __TIME__));
 			return {false, LoadingReply};
 		}
@@ -4971,7 +5172,8 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 				{
 					GTransitionActive.store(false);
 				}
-				const bool bTransitioning = McpRouteHelpers::ShouldRejectDuringTransition(CaptureTransitionSnapshotOnGameThread());
+				const bool bTransitioning = GTransitionDraining.load()
+					|| McpRouteHelpers::ShouldRejectDuringTransition(CaptureTransitionSnapshotOnGameThread());
 				UWorld* World = GetGameWorld();
 				Result = (World && IsValid(World) && !World->bIsTearingDown)
 					? [World, bTransitioning]()
@@ -4982,14 +5184,15 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
-						const bool bAgs = !bMenu && McpInternal::IsAdvancedGameSettingsEnabled(World);
+						const TOptional<bool> AgsOpt = bMenu ? TOptional<bool>() : McpInternal::GetAdvancedGameSettingsEnabled(World);
+						const TCHAR* AgsJson = AgsOpt.IsSet() ? (AgsOpt.GetValue() ? TEXT("true") : TEXT("false")) : TEXT("null");
 						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"worldTransitionInProgress\":%s,\"startingInventoryUsed\":%s,\"advancedGameSettingsEnabled\":%s,\"modBuildTime\":\"%s\"}"),
 							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)),
 							bMenu ? TEXT("true") : TEXT("false"),
 							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"),
 							bTransitioning ? TEXT("true") : TEXT("false"),
 							StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"),
-							bAgs ? TEXT("true") : TEXT("false"),
+							AgsJson,
 							ANSI_TO_TCHAR(__DATE__ " " __TIME__));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
@@ -5270,8 +5473,45 @@ namespace McpInternal
 			GWorldTearDownHandle.Reset();
 		}
 		GTransitionActive.store(false);
+		GTransitionDraining.store(false);
+		GTransitionTimedOut.store(false);
 		GMapLoading.store(false);
+		GMapLoadingSince.store(0.0);
 		GWorldTearingDown.store(false);
+		GWorldTearDownSince.store(0.0);
+	}
+
+	bool AcquireWorldTransitionSlot(double DrainWaitSec, FString& OutError, int32& OutInFlight)
+	{
+		OutInFlight = 0;
+		{
+			FScopeLock Lock(&GTransitionGateMutex);
+			ExpireStaleTransitionFlags();
+			if (GTransitionDraining.load() || GMapLoading.load() || GWorldTearingDown.load() || GTransitionActive.load())
+			{
+				OutError = TEXT("world_transition_in_progress");
+				return false;
+			}
+			GTransitionDraining.store(true);
+		}
+		const double Start = FPlatformTime::Seconds();
+		while (GInFlightWorldCalls.load() > 0)
+		{
+			if (FPlatformTime::Seconds() - Start >= DrainWaitSec)
+			{
+				OutInFlight = GInFlightWorldCalls.load();
+				GTransitionDraining.store(false);
+				OutError = TEXT("world_calls_in_flight");
+				return false;
+			}
+			FPlatformProcess::Sleep(0.01f);
+		}
+		return true;
+	}
+
+	void ReleaseWorldTransitionDrain()
+	{
+		GTransitionDraining.store(false);
 	}
 
 	void BeginWorldTransition(UWorld* OldWorld, const FString&)
@@ -5279,12 +5519,14 @@ namespace McpInternal
 		if (OldWorld) TrackWorldIdOnGameThread(OldWorld);
 		GTransitionStartPostLoadCount.store(GPostLoadMapCount.load());
 		GTransitionStartTime.store(FPlatformTime::Seconds());
+		GTransitionTimedOut.store(false);
 		GTransitionActive.store(true);
 	}
 
 	void CancelWorldTransition()
 	{
 		GTransitionActive.store(false);
+		GTransitionDraining.store(false);
 	}
 
 	bool IsWorldTransitionInProgress()
@@ -5319,7 +5561,9 @@ namespace McpInternal
 						OutInfo->SetBoolField(TEXT("inMainMenu"), false);
 						OutInfo->SetBoolField(TEXT("hasPawn"), true);
 						OutInfo->SetBoolField(TEXT("worldTransitionInProgress"), false);
-						OutInfo->SetBoolField(TEXT("advancedGameSettingsEnabled"), IsAdvancedGameSettingsEnabled(World));
+						const TOptional<bool> AgsOpt = GetAdvancedGameSettingsEnabled(World);
+						if (AgsOpt.IsSet()) OutInfo->SetBoolField(TEXT("advancedGameSettingsEnabled"), AgsOpt.GetValue());
+						else OutInfo->SetField(TEXT("advancedGameSettingsEnabled"), MakeShared<FJsonValueNull>());
 						OutInfo->SetNumberField(TEXT("waitSeconds"), FPlatformTime::Seconds() - Start);
 						bReady = true;
 					}

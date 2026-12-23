@@ -12,8 +12,6 @@
 #include "FGGameState.h"
 #include "FGGameUserSettings.h"
 #include "FGCreatureSubsystem.h"
-#include "Settings/FGAdvancedGameSettings.h"
-#include "Settings/FGGameModeSettings.h"
 #include "Settings/FGUserSetting.h"
 #include "Settings/FGUserSettingApplyType.h"
 #include "FGSchematicManager.h"
@@ -333,6 +331,7 @@ namespace McpProg
 	{
 		int32 Index = INDEX_NONE;
 		int32 HardDriveId = INDEX_NONE;
+		bool bHasNativeHardDriveId = false;
 		int32 RerollsExecuted = 0;
 		bool bHasReroll = false;
 		bool bCanReroll = false;
@@ -351,6 +350,7 @@ namespace McpProg
 		struct FRawHardDriveMeta
 		{
 			int32 Id = INDEX_NONE;
+			bool bHasId = false;
 			int32 Rerolls = 0;
 			UObject* Obj = nullptr;
 		};
@@ -367,7 +367,11 @@ namespace McpProg
 				{
 					const void* Elem = Helper.GetRawPtr(i);
 					FRawHardDriveMeta M;
-					if (IdProp) M.Id = IdProp->GetPropertyValue_InContainer(Elem);
+					if (IdProp)
+					{
+						M.Id = IdProp->GetPropertyValue_InContainer(Elem);
+						M.bHasId = (M.Id != INDEX_NONE);
+					}
 					if (RerollProp) M.Rerolls = RerollProp->GetPropertyValue_InContainer(Elem);
 					if (HdProp) M.Obj = HdProp->GetObjectPropertyValue_InContainer(Elem);
 					Meta.Add(M);
@@ -387,15 +391,18 @@ namespace McpProg
 			HD->GetSchematics(E.Schematics);
 
 			const FRawHardDriveMeta* Matched = Meta.FindByPredicate([HD](const FRawHardDriveMeta& M) { return M.Obj == HD; });
-			if (!Matched && Meta.IsValidIndex(i)) Matched = &Meta[i];
+			if (!Matched && Meta.Num() == Drives.Num() && Meta.IsValidIndex(i) && Meta[i].Obj == nullptr)
+			{
+				Matched = &Meta[i];
+			}
 			if (Matched)
 			{
-				E.HardDriveId = Matched->Id;
 				E.RerollsExecuted = Matched->Rerolls;
-			}
-			else
-			{
-				E.HardDriveId = E.Index;
+				if (Matched->bHasId)
+				{
+					E.HardDriveId = Matched->Id;
+					E.bHasNativeHardDriveId = true;
+				}
 			}
 			Entries.Add(MoveTemp(E));
 		}
@@ -421,7 +428,10 @@ namespace McpProg
 	{
 		TSharedRef<FJsonObject> DJ = MakeShared<FJsonObject>();
 		DJ->SetNumberField(TEXT("index"), E.Index);
-		DJ->SetNumberField(TEXT("hardDriveId"), E.HardDriveId);
+		if (E.bHasNativeHardDriveId)
+		{
+			DJ->SetNumberField(TEXT("hardDriveId"), E.HardDriveId);
+		}
 		DJ->SetBoolField(TEXT("hasReroll"), E.bHasReroll);
 		DJ->SetBoolField(TEXT("canReroll"), E.bCanReroll);
 		DJ->SetNumberField(TEXT("rerollsExecuted"), E.RerollsExecuted);
@@ -504,34 +514,35 @@ namespace McpProg
 		return MatchCount == 1 ? Unique : nullptr;
 	}
 
+	static constexpr const TCHAR* CreatureHostilityOptionId = TEXT("FG.PlayerRules.CreatureHostilityMode");
+
 	struct FHostilityOptionHandle
 	{
 		IFGOptionInterface* Interface = nullptr;
 		UFGGameUserSettings* UserSettings = nullptr;
-		UFGAdvancedGameSettings* AdvancedSettings = nullptr;
-		UFGGameModeSettings* GameModeSettings = nullptr;
 		FString ManagerName;
 		FString OptionId;
 		TMap<FString, int32> ModeToValue; // canonical lowercase mode -> game int value
 		TMap<int32, FString> ValueToMode; // game int value -> canonical lowercase mode
 	};
 
-	bool InspectOptionForHostility(IFGOptionInterfaceImpl* Impl, const FString& MgrName,
-		UFGGameUserSettings* UserSettings, UFGAdvancedGameSettings* AdvSettings, UFGGameModeSettings* ModeSettings,
-		FHostilityOptionHandle& Out)
+	// Look ONLY in normal UFGGameUserSettings and match ONLY exact option id
+	// FG.PlayerRules.CreatureHostilityMode. Never touches AdvancedGameSettings or GameModeSettings.
+	bool FindCreatureHostilityHandle(FHostilityOptionHandle& Out)
 	{
-		if (!Impl) return false;
-		IFGOptionInterface* OptIf = Impl;
+		UFGGameUserSettings* GUS = UFGGameUserSettings::GetFGGameUserSettings();
+		if (!GUS) return false;
 
 		TMap<FString, TObjectPtr<UFGUserSettingApplyType>> Map;
-		Impl->GetAllUserSettingsMap(Map);
+		GUS->GetAllUserSettingsMap(Map);
 		if (Map.IsEmpty()) return false;
 
-		auto TryMatchEntry = [&](const FString& Key, UFGUserSettingApplyType* ApplyType, bool bExactIdOnly) -> bool
+		for (const auto& Pair : Map)
 		{
-			if (!IsValid(ApplyType)) return false;
+			UFGUserSettingApplyType* ApplyType = Pair.Value.Get();
+			if (!IsValid(ApplyType)) continue;
 			UObject* Setting = McpInternal::ReflectObjectField(ApplyType, TEXT("UserSetting"));
-			FString StrId = Key;
+			FString StrId = Pair.Key;
 			if (Setting)
 			{
 				if (const FStrProperty* IdProp = FindFProperty<FStrProperty>(Setting->GetClass(), TEXT("StrId")))
@@ -540,24 +551,16 @@ namespace McpProg
 					if (!ReflectedId.IsEmpty()) StrId = ReflectedId;
 				}
 			}
-			const FString IdLow = McpInternal::LowerUnicode(StrId);
-			const FString DispLow = Setting ? McpInternal::LowerUnicode(McpInternal::ReflectTextField(Setting, TEXT("DisplayName")).ToString()) : FString();
-
-			const bool bExactId = IdLow == TEXT("fg.creaturehostility")
-				|| IdLow == TEXT("fg.gameplay.creaturehostility")
-				|| IdLow == TEXT("fg.playerrules.creaturehostility")
-				|| IdLow == TEXT("fg.gamemode.creaturehostility");
-			const bool bFuzzy = IdLow.Contains(TEXT("creaturehostility"))
-				|| (IdLow.Contains(TEXT("hostility")) && (IdLow.Contains(TEXT("creature")) || DispLow.Contains(TEXT("creature"))))
-				|| DispLow.Contains(TEXT("creature hostility"));
-			if (bExactIdOnly ? !bExactId : !bFuzzy) return false;
+			if (!StrId.Equals(CreatureHostilityOptionId, ESearchCase::IgnoreCase)
+				&& !Pair.Key.Equals(CreatureHostilityOptionId, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
 
 			Out = FHostilityOptionHandle{};
-			Out.Interface = OptIf;
-			Out.UserSettings = UserSettings;
-			Out.AdvancedSettings = AdvSettings;
-			Out.GameModeSettings = ModeSettings;
-			Out.ManagerName = MgrName;
+			Out.Interface = GUS;
+			Out.UserSettings = GUS;
+			Out.ManagerName = TEXT("GameUserSettings");
 			Out.OptionId = StrId;
 
 			// Extract enum integer mapping from UFGUserSetting_IntSelector if present.
@@ -606,45 +609,6 @@ namespace McpProg
 				Out.ValueToMode.FindOrAdd(McpRouteHelpers::HostilityRetaliate, TEXT("retaliate"));
 			}
 			return true;
-		};
-
-		for (const auto& Pair : Map)
-		{
-			if (TryMatchEntry(Pair.Key, Pair.Value.Get(), true)) return true;
-		}
-		for (const auto& Pair : Map)
-		{
-			if (TryMatchEntry(Pair.Key, Pair.Value.Get(), false)) return true;
-		}
-		return false;
-	}
-
-	bool FindCreatureHostilityHandle(UWorld* World, FHostilityOptionHandle& Out)
-	{
-		// 1. Standard Gameplay Options (UFGGameUserSettings) — does NOT enable creative mode.
-		if (UFGGameUserSettings* GUS = UFGGameUserSettings::GetFGGameUserSettings())
-		{
-			if (InspectOptionForHostility(GUS, TEXT("GameUserSettings"), GUS, nullptr, nullptr, Out))
-				return true;
-		}
-		// 2. Advanced Game Settings subsystem (only if the game moved Creature Hostility there).
-		if (World)
-		{
-			if (UFGAdvancedGameSettings* AGS = World->GetSubsystem<UFGAdvancedGameSettings>())
-			{
-				if (InspectOptionForHostility(AGS, TEXT("AdvancedGameSettings"), nullptr, AGS, nullptr, Out))
-					return true;
-			}
-		}
-		// 3. Game Mode Settings object (if Creature Hostility lives in GameModeSettings).
-		if (World)
-		{
-			if (UFGGameModeSettings* GMS = NewObject<UFGGameModeSettings>(World))
-			{
-				GMS->Initialize();
-				if (InspectOptionForHostility(GMS, TEXT("GameModeSettings"), nullptr, nullptr, GMS, Out))
-					return true;
-			}
 		}
 		return false;
 	}
@@ -735,6 +699,20 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 		WaitTimeoutSec = FMath::Clamp(WaitTimeoutSec, 5.0, 300.0);
 	}
 
+	FString DrainErr;
+	int32 InFlight = 0;
+	if (!McpInternal::AcquireWorldTransitionSlot(0.5, DrainErr, InFlight))
+	{
+		TSharedRef<FJsonObject> ErrObj = MakeShared<FJsonObject>();
+		ErrObj->SetStringField(TEXT("error"), DrainErr);
+		if (InFlight > 0)
+		{
+			ErrObj->SetNumberField(TEXT("inFlightWorldCalls"), InFlight);
+			ErrObj->SetStringField(TEXT("message"), FString::Printf(TEXT("%d world-touching tool call(s) still in flight; retry after they complete"), InFlight));
+		}
+		return {true, McpInternal::FinishJson(ErrObj)};
+	}
+
 	FString Result;
 	bool bStarted = false;
 	FString AppliedMgr, AppliedOptId;
@@ -760,7 +738,7 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 		if (bHasHostility)
 		{
 			FString HostErr;
-			if (!McpInternal::ApplyCreatureHostilityForNewGame(World, CreatureHostility, HostErr, Params, AppliedMgr, AppliedOptId))
+			if (!McpInternal::ApplyCreatureHostilityForNewGame(CreatureHostility, HostErr, AppliedMgr, AppliedOptId))
 			{
 				Result = FString::Printf(TEXT("{\"error\":\"%s\"}"), *McpInternal::McpJsonEscape(HostErr));
 				return;
@@ -793,6 +771,7 @@ FMcpToolResult ToolNewGame(const TSharedPtr<FJsonObject>& Args)
 		}
 		Result = McpInternal::FinishJson(Root);
 	});
+	McpInternal::ReleaseWorldTransitionDrain();
 	if (!bStarted)
 	{
 		return {true, Result.IsEmpty() ? TEXT("{\"error\":\"new_game failed to start\"}") : Result};
@@ -1833,7 +1812,8 @@ FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args)
 		{
 			for (const McpProg::FHardDriveEntry& E : Drives)
 			{
-				if ((bHasId && E.HardDriveId == ReqId) || (!bHasId && bHasIndex && E.Index == ReqIndex))
+				if ((bHasId && E.bHasNativeHardDriveId && E.HardDriveId == ReqId)
+					|| (!bHasId && bHasIndex && E.Index == ReqIndex))
 				{
 					Selected = &E;
 					break;
@@ -1850,7 +1830,7 @@ FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args)
 				TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
 				Err->SetStringField(TEXT("error"), TEXT("schematic is not offered by this hard drive"));
 				Err->SetNumberField(TEXT("index"), Selected->Index);
-				Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
+				if (Selected->bHasNativeHardDriveId) Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
 				Err->SetArrayField(TEXT("offered"), McpProg::HardDriveSchematicsToJson(Selected->Schematics));
 				Result = McpInternal::FinishJson(Err);
 				return;
@@ -1889,6 +1869,7 @@ FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args)
 			return;
 		}
 
+		const bool bClaimedHasNativeId = Selected->bHasNativeHardDriveId;
 		const int32 ClaimedDriveId = Selected->HardDriveId;
 		const int32 ClaimedDriveIndex = Selected->Index;
 		// Invoke the game's real MAM UI hard-drive claim path.
@@ -1902,7 +1883,7 @@ FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("ok"), bPurchased);
 		if (!bPurchased) Root->SetStringField(TEXT("error"), TEXT("hard drive claim did not unlock the selected schematic"));
 		Root->SetNumberField(TEXT("index"), ClaimedDriveIndex);
-		Root->SetNumberField(TEXT("hardDriveId"), ClaimedDriveId);
+		if (bClaimedHasNativeId) Root->SetNumberField(TEXT("hardDriveId"), ClaimedDriveId);
 		Root->SetStringField(TEXT("claimedClass"), Chosen->GetName());
 		Root->SetStringField(TEXT("claimedName"), UFGSchematic::GetSchematicDisplayName(Chosen).ToString());
 		Root->SetArrayField(TEXT("recipes"), McpProg::UnlockedRecipesOfSchematic(Chosen));
@@ -1937,7 +1918,8 @@ FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args)
 		const McpProg::FHardDriveEntry* Selected = nullptr;
 		for (const McpProg::FHardDriveEntry& E : Drives)
 		{
-			if ((bHasId && E.HardDriveId == ReqId) || (!bHasId && bHasIndex && E.Index == ReqIndex))
+			if ((bHasId && E.bHasNativeHardDriveId && E.HardDriveId == ReqId)
+				|| (!bHasId && bHasIndex && E.Index == ReqIndex))
 			{
 				Selected = &E;
 				break;
@@ -1953,7 +1935,7 @@ FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args)
 			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
 			Err->SetStringField(TEXT("error"), TEXT("hard drive has already been rescanned (vanilla limit: 1 rescan per drive)"));
 			Err->SetNumberField(TEXT("index"), Selected->Index);
-			Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
+			if (Selected->bHasNativeHardDriveId) Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
 			Err->SetBoolField(TEXT("hasReroll"), false);
 			Err->SetNumberField(TEXT("rerollsExecuted"), Selected->RerollsExecuted);
 			Result = McpInternal::FinishJson(Err);
@@ -1964,27 +1946,31 @@ FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args)
 			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
 			Err->SetStringField(TEXT("error"), TEXT("cannot rescan hard drive (no other alternate recipes available in pool)"));
 			Err->SetNumberField(TEXT("index"), Selected->Index);
-			Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
+			if (Selected->bHasNativeHardDriveId) Err->SetNumberField(TEXT("hardDriveId"), Selected->HardDriveId);
 			Err->SetBoolField(TEXT("hasReroll"), true);
 			Err->SetBoolField(TEXT("canReroll"), false);
 			Result = McpInternal::FinishJson(Err);
 			return;
 		}
 
+		const bool bDriveHasNativeId = Selected->bHasNativeHardDriveId;
 		const int32 DriveId = Selected->HardDriveId;
 		const int32 DriveIndex = Selected->Index;
+		UFGHardDrive* SelectedObj = Selected->Object;
 		const int32 RerollsBefore = Selected->RerollsExecuted;
 		const TArray<TSubclassOf<UFGSchematic>> Previous = Selected->Schematics;
 
 		// Invoke the game's real MAM UI hard-drive reroll path (enforces vanilla 1-rescan rule).
-		Selected->Object->Reroll(FGPC);
+		SelectedObj->Reroll(FGPC);
 
 		// Re-inspect after reroll.
 		const TArray<McpProg::FHardDriveEntry> AfterDrives = McpProg::InspectHardDrives(RM);
 		const McpProg::FHardDriveEntry* Updated = nullptr;
 		for (const McpProg::FHardDriveEntry& E : AfterDrives)
 		{
-			if (E.HardDriveId == DriveId || (DriveId == INDEX_NONE && E.Index == DriveIndex))
+			if (E.Object == SelectedObj
+				|| (bDriveHasNativeId && E.bHasNativeHardDriveId && E.HardDriveId == DriveId)
+				|| (!bDriveHasNativeId && E.Index == DriveIndex))
 			{
 				Updated = &E;
 				break;
@@ -1996,7 +1982,10 @@ FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args)
 		Root->SetBoolField(TEXT("ok"), bRerolled);
 		if (!bRerolled) Root->SetStringField(TEXT("error"), TEXT("hard drive rescan did not execute"));
 		Root->SetNumberField(TEXT("index"), Updated ? Updated->Index : DriveIndex);
-		Root->SetNumberField(TEXT("hardDriveId"), DriveId);
+		if (Updated ? Updated->bHasNativeHardDriveId : bDriveHasNativeId)
+		{
+			Root->SetNumberField(TEXT("hardDriveId"), Updated ? Updated->HardDriveId : DriveId);
+		}
 		Root->SetBoolField(TEXT("hasReroll"), Updated ? Updated->bHasReroll : false);
 		Root->SetBoolField(TEXT("canReroll"), Updated ? Updated->bCanReroll : false);
 		Root->SetNumberField(TEXT("rerollsExecuted"), Updated ? Updated->RerollsExecuted : RerollsBefore);
@@ -2027,9 +2016,9 @@ FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args)
 	{
 		UWorld* World = McpInternal::GetGameWorld();
 		McpProg::FHostilityOptionHandle Handle;
-		if (!McpProg::FindCreatureHostilityHandle(World, Handle))
+		if (!McpProg::FindCreatureHostilityHandle(Handle))
 		{
-			Result = TEXT("{\"error\":\"creature hostility option not found in game settings\"}");
+			Result = TEXT("{\"error\":\"creature hostility option FG.PlayerRules.CreatureHostilityMode not found in GameUserSettings\"}");
 			return;
 		}
 
@@ -2041,13 +2030,10 @@ FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args)
 			const int32 NewInt = MappedVal ? *MappedVal : TargetEnumVal;
 			const FVariant NewVar = McpProg::MakeVariantMatchingType(BeforeVar, NewInt);
 
-			// Only touch the single creature hostility option — never any other setting.
+			// Only touch FG.PlayerRules.CreatureHostilityMode in UFGGameUserSettings — never AGS or creative mode.
 			Handle.Interface->SetOptionValue(Handle.OptionId, NewVar);
 			Handle.Interface->ApplyChanges();
-			if (Handle.UserSettings)
-			{
-				Handle.UserSettings->SaveSettings();
-			}
+			Handle.UserSettings->SaveSettings();
 		}
 
 		const FVariant AfterVar = Handle.Interface->GetOptionValue(Handle.OptionId);
@@ -2060,7 +2046,7 @@ FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args)
 			else AfterMode = ANSI_TO_TCHAR(McpRouteHelpers::CreatureHostilityNameFromValue(AfterInt));
 		}
 
-		const bool bAgsFlag = McpInternal::IsAdvancedGameSettingsEnabled(World);
+		const TOptional<bool> AgsOpt = McpInternal::GetAdvancedGameSettingsEnabled(World);
 		const bool bOk = bReadOk && (!bWrite || AfterMode == ANSI_TO_TCHAR(CanonicalMode));
 
 		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
@@ -2070,7 +2056,8 @@ FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args)
 		if (bReadOk) Root->SetNumberField(TEXT("value"), AfterInt);
 		Root->SetStringField(TEXT("optionId"), Handle.OptionId);
 		Root->SetStringField(TEXT("optionManager"), Handle.ManagerName);
-		Root->SetBoolField(TEXT("advancedGameSettingsEnabled"), bAgsFlag);
+		if (AgsOpt.IsSet()) Root->SetBoolField(TEXT("advancedGameSettingsEnabled"), AgsOpt.GetValue());
+		else Root->SetField(TEXT("advancedGameSettingsEnabled"), MakeShared<FJsonValueNull>());
 		Result = McpInternal::FinishJson(Root);
 	});
 	return {Result.StartsWith(TEXT("{\"error")) || Result.Contains(TEXT("\"ok\":false")), Result};
@@ -2083,20 +2070,25 @@ namespace McpInternal
 		return McpProg::ReflectItemAmountArray(Obj, Field);
 	}
 
-	bool IsAdvancedGameSettingsEnabled(UWorld* World)
+	TOptional<bool> GetAdvancedGameSettingsEnabled(UWorld* World)
 	{
-		if (!World) return false;
+		if (!World) return TOptional<bool>();
 		AFGGameState* GS = Cast<AFGGameState>(World->GetGameState());
-		return GS ? ReflectBoolField(GS, TEXT("mIsCreativeModeEnabled"), false) : false;
+		if (!IsValid(GS)) return TOptional<bool>();
+		if (const FBoolProperty* Prop = FindFProperty<FBoolProperty>(GS->GetClass(), TEXT("mIsCreativeModeEnabled")))
+		{
+			return Prop->GetPropertyValue_InContainer(GS);
+		}
+		return TOptional<bool>();
 	}
 
-	bool ApplyCreatureHostilityForNewGame(UWorld* World, const FString& ModeStr, FString& OutError,
-		FCreateNewGameParameters& InOutParams, FString& OutManager, FString& OutOptionId)
+	bool ApplyCreatureHostilityForNewGame(const FString& ModeStr, FString& OutError,
+		FString& OutManager, FString& OutOptionId)
 	{
 		McpProg::FHostilityOptionHandle Handle;
-		if (!McpProg::FindCreatureHostilityHandle(World, Handle))
+		if (!McpProg::FindCreatureHostilityHandle(Handle))
 		{
-			OutError = TEXT("creature hostility option not found in game settings");
+			OutError = TEXT("creature hostility option FG.PlayerRules.CreatureHostilityMode not found in GameUserSettings");
 			return false;
 		}
 		const FString CanonLow = LowerUnicode(ModeStr);
@@ -2111,18 +2103,7 @@ namespace McpInternal
 
 		Handle.Interface->SetOptionValue(Handle.OptionId, NewVar);
 		Handle.Interface->ApplyChanges();
-		if (Handle.UserSettings)
-		{
-			Handle.UserSettings->SaveSettings();
-		}
-		else if (Handle.GameModeSettings)
-		{
-			InOutParams.GameModeSettings = TScriptInterface<IFGAdvancedGameSettingsInterface>(Handle.GameModeSettings);
-		}
-		else if (Handle.AdvancedSettings)
-		{
-			InOutParams.AdvancedGameSettings = TScriptInterface<IFGAdvancedGameSettingsInterface>(Handle.AdvancedSettings);
-		}
+		Handle.UserSettings->SaveSettings();
 		OutManager = Handle.ManagerName;
 		OutOptionId = Handle.OptionId;
 		return true;

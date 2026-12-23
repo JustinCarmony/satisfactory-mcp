@@ -918,7 +918,7 @@ namespace McpBlueprints
 		{
 			FString Label;
 			bool bFoundation = false;
-			FBox3 Box;
+			FOrientedBox2D Box;
 		};
 		TArray<FPlannedPieceBox> PlannedBoxes;
 
@@ -949,7 +949,7 @@ namespace McpBlueprints
 			bool bCopyPass = true;
 			TMap<FString, FVector> ResolvedLocCm;
 			TMap<FString, bool> PieceValidMap;
-			TArray<FBox3> CopyFoundationBoxes;
+			TArray<FOrientedBox2D> CopyFoundationBoxes;
 			TArray<TSharedPtr<FJsonValue>> PieceRows;
 
 			for (const FPieceDef* PPtr : OrderedPieces)
@@ -961,12 +961,12 @@ namespace McpBlueprints
 				const bool bIsFoundation = P.Kind == EPieceKind::Foundation;
 
 				// Check if this non-foundation piece's center rests on a foundation placed earlier in this same blueprint copy.
-				// Full footprint coverage is checked below once the hologram yields Outcome.Bounds.
+				// Full rotated footprint coverage is checked below once the hologram yields Outcome.OrientedClearances.
 				const FVector TargetCm = TargetM * 100.0;
 				bool bOnBlueprintFoundation = false;
 				if (!bIsFoundation && !CopyFoundationBoxes.IsEmpty())
 				{
-					bOnBlueprintFoundation = PointCoveredByFoundations(
+					bOnBlueprintFoundation = PointCoveredByOrientedFoundations(
 						TargetCm.X, TargetCm.Y, TargetCm.Z,
 						CopyFoundationBoxes.GetData(), CopyFoundationBoxes.Num());
 				}
@@ -1123,73 +1123,95 @@ namespace McpBlueprints
 					}
 
 					// When relying on blueprint-supplied foundations to satisfy FGCDInvalidFloor,
-					// verify the piece's FULL horizontal footprint (not just its center point) is
-					// covered by blueprint foundations. Otherwise blueprint_place will fail mid-way.
+					// verify the piece's FULL ROTATED horizontal footprint (corners, edges, interior
+					// in the piece's rotated local frame — not an inflated AABB) is covered by
+					// blueprint foundations. Otherwise blueprint_place will fail mid-way.
 					if (bPieceValid && bOnBlueprintFoundation && !bIsFoundation
 						&& Outcome.Disqualifiers.Contains(TEXT("InvalidFloor")))
 					{
-						FBox3 PieceBox;
-						if (Outcome.Bounds.IsValid)
+						TArray<FOrientedBox2D> PieceFootprints;
+						if (!Outcome.OrientedClearances.IsEmpty())
 						{
-							PieceBox = FBox3{
-								Outcome.Bounds.Min.X, Outcome.Bounds.Min.Y, TargetCm.Z,
-								Outcome.Bounds.Max.X, Outcome.Bounds.Max.Y, Outcome.Bounds.Max.Z
-							};
+							for (FOrientedBox2D Box : Outcome.OrientedClearances)
+							{
+								Box.MinZ = TargetCm.Z;
+								PieceFootprints.Add(Box);
+							}
 						}
 						else
 						{
-							PieceBox = FBox3{
-								PlacedCm.X - 200.0, PlacedCm.Y - 200.0, TargetCm.Z,
-								PlacedCm.X + 200.0, PlacedCm.Y + 200.0, TargetCm.Z + 200.0
-							};
+							PieceFootprints.Add(FOrientedBox2D{
+								PlacedCm.X, PlacedCm.Y, 200.0, 200.0, TargetYaw,
+								TargetCm.Z, TargetCm.Z + 200.0
+							});
 						}
-						if (!IsFootprintCoveredByFoundations(PieceBox, CopyFoundationBoxes.GetData(), CopyFoundationBoxes.Num()))
+						for (const FOrientedBox2D& FP : PieceFootprints)
 						{
-							bPieceValid = false;
-							const FString Msg = FString::Printf(
-								TEXT("footprint (%.1fm x %.1fm) extends beyond blueprint foundations (FGCDInvalidFloor)"),
-								(PieceBox.MaxX - PieceBox.MinX) / 100.0, (PieceBox.MaxY - PieceBox.MinY) / 100.0);
-							PieceReason += (PieceReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Msg;
-						}
-					}
-
-					// Inter-piece & inter-copy overlap check using hologram bounds (catches colliding repeat copies).
-					if (Outcome.Bounds.IsValid)
-					{
-						const FBox3 Candidate{
-							Outcome.Bounds.Min.X, Outcome.Bounds.Min.Y, Outcome.Bounds.Min.Z,
-							Outcome.Bounds.Max.X, Outcome.Bounds.Max.Y, Outcome.Bounds.Max.Z
-						};
-						for (const FPlannedPieceBox& Other : PlannedBoxes)
-						{
-							// Allow a non-foundation piece sitting on top of a foundation.
-							if (bIsFoundation != Other.bFoundation) continue;
-							if (BoxesOverlap(Candidate, Other.Box, 20.0))
+							if (!IsOrientedFootprintCoveredByFoundations(FP, CopyFoundationBoxes.GetData(), CopyFoundationBoxes.Num()))
 							{
 								bPieceValid = false;
-								bOverlap = true;
-								OverlapWith = Other.Label;
-								const FString Msg = FString::Printf(TEXT("overlaps planned blueprint piece %s"), *Other.Label);
+								const FString Msg = FString::Printf(
+									TEXT("rotated footprint (%.1fm x %.1fm @ %.0f deg) extends beyond blueprint foundations (FGCDInvalidFloor)"),
+									(2.0 * FP.HalfX) / 100.0, (2.0 * FP.HalfY) / 100.0, FP.YawDeg);
 								PieceReason += (PieceReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Msg;
 								break;
 							}
 						}
-						PlannedBoxes.Add({FString::Printf(TEXT("copy%d:%s"), CopyIdx, *P.Id), bIsFoundation, Candidate});
+					}
+
+					// Inter-piece & inter-copy overlap check using oriented hologram clearances (catches colliding repeat copies without AABB false positives at 45 deg).
+					TArray<FOrientedBox2D> CandidateBoxes = Outcome.OrientedClearances;
+					if (CandidateBoxes.IsEmpty() && Outcome.Bounds.IsValid)
+					{
+						const FVector C = Outcome.Bounds.GetCenter();
+						const FVector E = Outcome.Bounds.GetExtent();
+						CandidateBoxes.Add(FOrientedBox2D{C.X, C.Y, E.X, E.Y, 0.0, Outcome.Bounds.Min.Z, Outcome.Bounds.Max.Z});
+					}
+					if (!CandidateBoxes.IsEmpty())
+					{
+						bool bHitOverlap = false;
+						for (const FOrientedBox2D& Cand : CandidateBoxes)
+						{
+							for (const FPlannedPieceBox& Other : PlannedBoxes)
+							{
+								// Allow a non-foundation piece sitting on top of a foundation.
+								if (bIsFoundation != Other.bFoundation) continue;
+								if (OrientedBoxesOverlap(Cand, Other.Box, 20.0))
+								{
+									bPieceValid = false;
+									bOverlap = true;
+									bHitOverlap = true;
+									OverlapWith = Other.Label;
+									const FString Msg = FString::Printf(TEXT("overlaps planned blueprint piece %s"), *Other.Label);
+									PieceReason += (PieceReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Msg;
+									break;
+								}
+							}
+							if (bHitOverlap) break;
+						}
+						const FString BoxLabel = FString::Printf(TEXT("copy%d:%s"), CopyIdx, *P.Id);
+						for (const FOrientedBox2D& Cand : CandidateBoxes)
+						{
+							PlannedBoxes.Add({BoxLabel, bIsFoundation, Cand});
+						}
 					}
 					if (bIsFoundation && bPieceValid)
 					{
-						if (Outcome.Bounds.IsValid)
+						if (!Outcome.OrientedClearances.IsEmpty())
 						{
-							CopyFoundationBoxes.Add(FBox3{
-								Outcome.Bounds.Min.X, Outcome.Bounds.Min.Y, Outcome.Bounds.Min.Z,
-								Outcome.Bounds.Max.X, Outcome.Bounds.Max.Y, Outcome.Bounds.Max.Z
-							});
+							CopyFoundationBoxes.Append(Outcome.OrientedClearances);
+						}
+						else if (Outcome.Bounds.IsValid)
+						{
+							const FVector C = Outcome.Bounds.GetCenter();
+							const FVector E = Outcome.Bounds.GetExtent();
+							CopyFoundationBoxes.Add(FOrientedBox2D{C.X, C.Y, E.X, E.Y, TargetYaw, Outcome.Bounds.Min.Z, Outcome.Bounds.Max.Z});
 						}
 						else
 						{
-							CopyFoundationBoxes.Add(FBox3{
-								PlacedCm.X - 400.0, PlacedCm.Y - 400.0, PlacedCm.Z - 200.0,
-								PlacedCm.X + 400.0, PlacedCm.Y + 400.0, PlacedCm.Z + 200.0
+							CopyFoundationBoxes.Add(FOrientedBox2D{
+								PlacedCm.X, PlacedCm.Y, 400.0, 400.0, TargetYaw,
+								PlacedCm.Z - 200.0, PlacedCm.Z + 200.0
 							});
 						}
 					}

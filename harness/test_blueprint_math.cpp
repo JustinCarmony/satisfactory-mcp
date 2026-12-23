@@ -164,4 +164,57 @@ int main()
 	{
 		assert(IsFootprintCoveredByFoundations(Case.Piece, Case.Found, Case.Count) == Case.Expected);
 	}
+
+	// Rotated (oriented) footprint coverage (table-driven)
+	// Crucial case: a 45-degree rotated machine whose axis-aligned bounding box extends into an empty
+	// quadrant, while its actual rotated corners stay inside adequate foundations.
+	const FOrientedBox2D OneTileO{0, 0, 400, 400, 0.0, 0, 200};
+	const FOrientedBox2D OneTile45{0, 0, 400, 400, 45.0, 0, 200};
+	// 3-tile L-shape: (0,0), (800,0), (800,800) -> missing quadrant X in [-400,400], Y in [400,1200]
+	const FOrientedBox2D LShape3[3] = {
+		{0, 0, 400, 400, 0.0, 0, 200},
+		{800, 0, 400, 400, 0.0, 0, 200},
+		{800, 800, 400, 400, 0.0, 0, 200},
+	};
+	const FOrientedBox2D Grid2x2[4] = {
+		{0, 0, 400, 400, 0.0, 0, 200},
+		{800, 0, 400, 400, 0.0, 0, 200},
+		{0, 800, 400, 400, 0.0, 0, 200},
+		{800, 800, 400, 400, 0.0, 0, 200},
+	};
+	struct FOrientedFootprintCase { const char* Label; FOrientedBox2D Piece; const FOrientedBox2D* Found; size_t Count; bool Expected; };
+	const FOrientedFootprintCase OrientedCases[] = {
+		// 5m x 11m Mk2 container at 0 deg on 1 tile -> FAILS
+		{"undersized 5x11m container on 1 tile", {0, 0, 250, 550, 0.0, 200, 1000}, &OneTileO, 1, false},
+		// 5m x 5m piece rotated 45 deg on 1x 8m tile: corners at +-353cm <= 410cm -> PASSES
+		{"5x5m piece @ 45 deg on 1 tile", {0, 0, 250, 250, 45.0, 200, 900}, &OneTileO, 1, true},
+		// 6m x 6m piece rotated 45 deg on 1x 8m tile: rotated corners (inset 25cm) at 275*sqrt(2)=389cm <= 410cm -> PASSES
+		// (note: un-inset AABB would be +-424cm, which fails on 1 tile; rotated check gets it right!)
+		{"6x6m piece @ 45 deg on 1 tile", {0, 0, 300, 300, 45.0, 200, 900}, &OneTileO, 1, true},
+		// 6m x 9m Smelter rotated 45 deg aligned along the diagonal of 3-tile L-shape (missing (-400..400, 400..1200)):
+		// Centered at (650, 150) with HalfX=450, HalfY=250, Yaw=45: AABB top-left is (155, 645) (in missing tile!),
+		// while all 4 rotated corners stay strictly inside LShape3!
+		{"9x5m piece @ 45 deg on L-shape (AABB would fail, rotated passes)", {650, 150, 450, 250, 45.0, 200, 900}, LShape3, 3, true},
+		// 6m x 9m Smelter rotated 45 deg on 2x2 deck -> PASSES
+		{"6x9m smelter @ 45 deg on 2x2 deck", {400, 400, 300, 450, 45.0, 200, 900}, Grid2x2, 4, true},
+		// 6m x 9m Smelter rotated 45 deg on 1 tile -> FAILS (corners at ~5.3m hang off 4m tile)
+		{"6x9m smelter @ 45 deg on 1 tile", {0, 0, 300, 450, 45.0, 200, 900}, &OneTileO, 1, false},
+		// 7m x 7m piece rotated 45 deg on a 45-deg rotated 8m x 8m foundation -> PASSES
+		{"7x7m piece @ 45 deg on 45-deg rotated 8m tile", {0, 0, 350, 350, 45.0, 200, 900}, &OneTile45, 1, true},
+		// 10m x 5m piece rotated 45 deg on a 45-deg rotated 8m x 8m foundation -> FAILS
+		{"10x5m piece @ 45 deg on 45-deg rotated 8m tile", {0, 0, 500, 250, 45.0, 200, 900}, &OneTile45, 1, false},
+	};
+	for (const auto& Case : OrientedCases)
+	{
+		assert(IsOrientedFootprintCoveredByFoundations(Case.Piece, Case.Found, Case.Count) == Case.Expected);
+	}
+
+	// Oriented SAT overlap tests (two 45-deg pieces side-by-side without colliding vs colliding)
+	const FOrientedBox2D DiagA{0, 0, 400, 200, 45.0, 0, 500};
+	// Shifted perpendicular to 45 deg by 500cm: (-354, +354) -> separation = 500 > 200 + 200 = 400 -> NO overlap!
+	// (Note: AABBs of both boxes would overlap strongly!)
+	const FOrientedBox2D DiagSide{-354, 354, 400, 200, 45.0, 0, 500};
+	const FOrientedBox2D DiagCollide{-150, 150, 400, 200, 45.0, 0, 500};
+	assert(!OrientedBoxesOverlap(DiagA, DiagSide, 20.0));
+	assert(OrientedBoxesOverlap(DiagA, DiagCollide, 20.0));
 }

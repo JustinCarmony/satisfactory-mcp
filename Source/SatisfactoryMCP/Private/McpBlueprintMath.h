@@ -151,6 +151,17 @@ namespace McpBlueprintMath
 		double MaxX, MaxY, MaxZ;
 	};
 
+	// 2D yaw-oriented bounding box with vertical [MinZ, MaxZ] span (UE Z-up left-handed yaw in degrees).
+	struct FOrientedBox2D
+	{
+		double CenterX, CenterY;
+		double HalfX, HalfY;
+		double YawDeg;
+		double MinZ, MaxZ;
+	};
+
+	inline constexpr double Pi = 3.14159265358979323846;
+
 	inline bool BoxesOverlap(const FBox3& A, const FBox3& B, double Inset = 0.0)
 	{
 		return (A.MinX + Inset < B.MaxX - Inset) && (A.MaxX - Inset > B.MinX + Inset)
@@ -158,7 +169,105 @@ namespace McpBlueprintMath
 			&& (A.MinZ + Inset < B.MaxZ - Inset) && (A.MaxZ - Inset > B.MinZ + Inset);
 	}
 
-	// Check whether a single XY point at SupportZ is supported by any foundation box in the list.
+	// Separating Axis Theorem (SAT) overlap test for two yaw-oriented 3D boxes with vertical Z span.
+	inline bool OrientedBoxesOverlap(const FOrientedBox2D& A, const FOrientedBox2D& B, double Inset = 0.0)
+	{
+		if (!(A.MinZ + Inset < B.MaxZ - Inset && A.MaxZ - Inset > B.MinZ + Inset)) return false;
+		const double AHx = A.HalfX - Inset;
+		const double AHy = A.HalfY - Inset;
+		const double BHx = B.HalfX - Inset;
+		const double BHy = B.HalfY - Inset;
+		if (AHx <= 0.0 || AHy <= 0.0 || BHx <= 0.0 || BHy <= 0.0) return false;
+
+		const double RadA = A.YawDeg * (Pi / 180.0);
+		const double RadB = B.YawDeg * (Pi / 180.0);
+		const double AxX = std::cos(RadA), AxY = std::sin(RadA);
+		const double AyX = -AxY, AyY = AxX;
+		const double BxX = std::cos(RadB), BxY = std::sin(RadB);
+		const double ByX = -BxY, ByY = BxX;
+
+		const double Dx = B.CenterX - A.CenterX;
+		const double Dy = B.CenterY - A.CenterY;
+
+		const double Axes[4][2] = {{AxX, AxY}, {AyX, AyY}, {BxX, BxY}, {ByX, ByY}};
+		for (int i = 0; i < 4; ++i)
+		{
+			const double Nx = Axes[i][0];
+			const double Ny = Axes[i][1];
+			const double Dist = std::fabs(Dx * Nx + Dy * Ny);
+			const double ProjA = AHx * std::fabs(AxX * Nx + AxY * Ny) + AHy * std::fabs(AyX * Nx + AyY * Ny);
+			const double ProjB = BHx * std::fabs(BxX * Nx + BxY * Ny) + BHy * std::fabs(ByX * Nx + ByY * Ny);
+			if (Dist >= ProjA + ProjB) return false;
+		}
+		return true;
+	}
+
+	// Check whether a single world XY point at SupportZ is supported by any yaw-oriented foundation box.
+	inline bool PointCoveredByOrientedFoundations(double X, double Y, double SupportZ,
+		const FOrientedBox2D* Foundations, size_t FoundationCount,
+		double XYToleranceCm = 10.0, double ZBelowTolCm = 60.0, double ZAboveTolCm = 160.0)
+	{
+		if (!Foundations || FoundationCount == 0) return false;
+		for (size_t i = 0; i < FoundationCount; ++i)
+		{
+			const FOrientedBox2D& F = Foundations[i];
+			if (SupportZ < F.MinZ - ZBelowTolCm || SupportZ > F.MaxZ + ZAboveTolCm) continue;
+			const double Dx = X - F.CenterX;
+			const double Dy = Y - F.CenterY;
+			const double Rad = F.YawDeg * (Pi / 180.0);
+			const double C = std::cos(Rad);
+			const double S = std::sin(Rad);
+			// Inverse rotation into foundation's local frame.
+			const double LocalX = Dx * C + Dy * S;
+			const double LocalY = -Dx * S + Dy * C;
+			if (std::fabs(LocalX) <= F.HalfX + XYToleranceCm
+				&& std::fabs(LocalY) <= F.HalfY + XYToleranceCm)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Verify that a piece's ROTATED horizontal footprint (sampled across its rotated local corners,
+	// edges, and interior grid) is covered by the union of blueprint foundation boxes.
+	// Using the rotated footprint instead of an inflated AABB prevents false rejections for
+	// diagonally rotated (e.g. 45-degree) pieces while still catching overhanging footprints.
+	inline bool IsOrientedFootprintCoveredByFoundations(const FOrientedBox2D& Piece,
+		const FOrientedBox2D* Foundations, size_t FoundationCount,
+		double EdgeInsetCm = 25.0, double SampleStepCm = 200.0,
+		double XYToleranceCm = 10.0, double ZBelowTolCm = 60.0, double ZAboveTolCm = 160.0)
+	{
+		if (!Foundations || FoundationCount == 0) return false;
+		const double Hx = Piece.HalfX > EdgeInsetCm ? (Piece.HalfX - EdgeInsetCm) : 0.0;
+		const double Hy = Piece.HalfY > EdgeInsetCm ? (Piece.HalfY - EdgeInsetCm) : 0.0;
+
+		const int StepsX = (Hx > 0.0 && SampleStepCm > 0.0) ? static_cast<int>(std::ceil((2.0 * Hx) / SampleStepCm)) : 0;
+		const int StepsY = (Hy > 0.0 && SampleStepCm > 0.0) ? static_cast<int>(std::ceil((2.0 * Hy) / SampleStepCm)) : 0;
+
+		const double Rad = Piece.YawDeg * (Pi / 180.0);
+		const double C = std::cos(Rad);
+		const double S = std::sin(Rad);
+		const double SupportZ = Piece.MinZ;
+
+		for (int ix = 0; ix <= StepsX; ++ix)
+		{
+			const double Lx = (StepsX > 0) ? (-Hx + (2.0 * Hx) * static_cast<double>(ix) / static_cast<double>(StepsX)) : 0.0;
+			for (int iy = 0; iy <= StepsY; ++iy)
+			{
+				const double Ly = (StepsY > 0) ? (-Hy + (2.0 * Hy) * static_cast<double>(iy) / static_cast<double>(StepsY)) : 0.0;
+				const double Wx = Piece.CenterX + Lx * C - Ly * S;
+				const double Wy = Piece.CenterY + Lx * S + Ly * C;
+				if (!PointCoveredByOrientedFoundations(Wx, Wy, SupportZ, Foundations, FoundationCount, XYToleranceCm, ZBelowTolCm, ZAboveTolCm))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	// Check whether a single XY point at SupportZ is supported by any axis-aligned foundation box.
 	inline bool PointCoveredByFoundations(double X, double Y, double SupportZ,
 		const FBox3* Foundations, size_t FoundationCount,
 		double XYToleranceCm = 10.0, double ZBelowTolCm = 60.0, double ZAboveTolCm = 160.0)
@@ -177,9 +286,7 @@ namespace McpBlueprintMath
 		return false;
 	}
 
-	// Verify that a piece's full horizontal footprint (sampled across corners, edges, and an
-	// interior grid) is covered by the union of blueprint foundation boxes. Prevents false-positive
-	// previews where a machine's center rests on a single foundation tile while its corners hang off.
+	// Axis-aligned wrapper kept for existing callers/tests.
 	inline bool IsFootprintCoveredByFoundations(const FBox3& PieceBox,
 		const FBox3* Foundations, size_t FoundationCount,
 		double EdgeInsetCm = 25.0, double SampleStepCm = 200.0,

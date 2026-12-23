@@ -173,8 +173,12 @@ class ToolDiscoveryTests(unittest.TestCase):
         self.assertEqual(claim["required"], ["schematic"])
         rescan = self.tools["rescan_hard_drive"]["inputSchema"]
         self.assertEqual(rescan["anyOf"], [{"required": ["hard_drive_id"]}, {"required": ["index"]}])
-        hostility = self.tools["creature_hostility"]["inputSchema"]["properties"]["mode"]
+        hostility_tool = self.tools["creature_hostility"]
+        hostility = hostility_tool["inputSchema"]["properties"]["mode"]
         self.assertEqual(hostility["enum"], ["default", "passive", "retaliate"])
+        self.assertIn("GameUserSettings", hostility_tool["description"])
+        self.assertIn("restarts", hostility_tool["description"])
+        self.assertIn("every save", hostility_tool["description"])
         new_game_props = self.tools["new_game"]["inputSchema"]["properties"]
         self.assertEqual(new_game_props["creature_hostility"]["enum"], ["default", "passive", "retaliate"])
         self.assertEqual(new_game_props["wait"]["default"], False)

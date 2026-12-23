@@ -6,6 +6,7 @@
 #include "ItemAmount.h"
 #include "Inventory.h"
 #include "McpTools.h"
+#include "McpBlueprintMath.h"
 
 class UWorld;
 class UObject;
@@ -20,7 +21,6 @@ class AActor;
 class AFGWaterVolume;
 class AMcpWorker;
 struct FHitResult;
-struct FCreateNewGameParameters;
 
 namespace McpInternal
 {
@@ -51,6 +51,7 @@ namespace McpInternal
 		FVector Location = FVector::ZeroVector;
 		FRotator Rotation = FRotator::ZeroRotator;
 		FBox Bounds = FBox(ForceInit);
+		TArray<McpBlueprintMath::FOrientedBox2D> OrientedClearances;
 		FString Disqualifiers;
 		TArray<FItemAmount> Cost;
 		AActor* BuiltActor = nullptr;
@@ -92,13 +93,15 @@ namespace McpInternal
 
 	void InitWorldTransitionHooks();
 	void ShutdownWorldTransitionHooks();
+	bool AcquireWorldTransitionSlot(double DrainWaitSec, FString& OutError, int32& OutInFlight);
+	void ReleaseWorldTransitionDrain();
 	void BeginWorldTransition(UWorld* OldWorld, const FString& Kind);
 	void CancelWorldTransition();
 	bool IsWorldTransitionInProgress();
 	bool WaitForWorldTransition(double TimeoutSec, TSharedRef<FJsonObject>& OutInfo, FString& OutError);
-	bool IsAdvancedGameSettingsEnabled(UWorld* World);
-	bool ApplyCreatureHostilityForNewGame(UWorld* World, const FString& ModeStr, FString& OutError,
-		::FCreateNewGameParameters& InOutParams, FString& OutManager, FString& OutOptionId);
+	TOptional<bool> GetAdvancedGameSettingsEnabled(UWorld* World);
+	bool ApplyCreatureHostilityForNewGame(const FString& ModeStr, FString& OutError,
+		FString& OutManager, FString& OutOptionId);
 
 	FString ItemName(TSubclassOf<UFGItemDescriptor> Cls);
 	TSharedPtr<FJsonObject> StackToJson(const FInventoryStack& S);
