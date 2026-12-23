@@ -20,6 +20,7 @@ class AActor;
 class AFGWaterVolume;
 class AMcpWorker;
 struct FHitResult;
+struct FCreateNewGameParameters;
 
 namespace McpInternal
 {
@@ -97,7 +98,7 @@ namespace McpInternal
 	bool WaitForWorldTransition(double TimeoutSec, TSharedRef<FJsonObject>& OutInfo, FString& OutError);
 	bool IsAdvancedGameSettingsEnabled(UWorld* World);
 	bool ApplyCreatureHostilityForNewGame(UWorld* World, const FString& ModeStr, FString& OutError,
-		struct FCreateNewGameParameters& InOutParams, FString& OutManager, FString& OutOptionId);
+		::FCreateNewGameParameters& InOutParams, FString& OutManager, FString& OutOptionId);
 
 	FString ItemName(TSubclassOf<UFGItemDescriptor> Cls);
 	TSharedPtr<FJsonObject> StackToJson(const FInventoryStack& S);
