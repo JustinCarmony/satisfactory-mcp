@@ -97,14 +97,16 @@ int main()
 	assert(PlacementOrderRank(EPieceKind::Splitter) < PlacementOrderRank(EPieceKind::Pole));
 	assert(PlacementOrderRank(EPieceKind::Pole) < PlacementOrderRank(EPieceKind::Other));
 
-	// Repeat validation
+	// Repeat validation (limits raised: 256 pieces/BP, 32 copies, 1024 total pieces)
 	assert(ValidateRepeat(10, 1, 0, 0, 0));
 	assert(ValidateRepeat(10, 3, 15, 0, 0));
 	assert(!ValidateRepeat(10, 3, 0, 0, 0)); // zero step with count > 1
 	assert(!ValidateRepeat(10, 0, 15, 0, 0));
 	assert(!ValidateRepeat(10, MaxRepeatCount + 1, 15, 0, 0));
-	assert(!ValidateRepeat(100, 6, 20, 0, 0)); // 600 > 512
-	assert(ValidateRepeat(32, 16, 20, 0, 0)); // 512 <= 512
+	assert(!ValidateRepeat(100, 11, 20, 0, 0)); // 1100 > 1024
+	assert(ValidateRepeat(32, 32, 20, 0, 0)); // 1024 <= 1024
+	assert(ValidateRepeat(256, 4, 20, 0, 0)); // 1024 <= 1024
+	assert(!ValidateRepeat(257, 1, 0, 0, 0)); // > MaxBlueprintPieces
 	assert(!ValidateRepeat(0, 1, 0, 0, 0));
 
 	double Ox = 0, Oy = 0, Oz = 0;
@@ -126,4 +128,40 @@ int main()
 	assert(!BoxesOverlap(F0, FAdjacent, 15.0));
 	assert(BoxesOverlap(F0, FOverlap, 15.0));
 	assert(!BoxesOverlap(F0, F0, 500.0));
+
+	// Foundation footprint coverage (table-driven, prevents undersized-foundation preview false positives)
+	const FBox3 OneTile{-400, -400, 0, 400, 400, 200};
+	const FBox3 TwoTiles[2] = {
+		{-800, -400, 0, 0, 400, 200},
+		{0, -400, 0, 800, 400, 200},
+	};
+	const FBox3 TwoTilesWithGap[2] = {
+		{-1000, -400, 0, -200, 400, 200},
+		{200, -400, 0, 1000, 400, 200},
+	};
+	struct FFootprintCase { const char* Label; FBox3 Piece; const FBox3* Found; size_t Count; bool Expected; };
+	const FFootprintCase FootprintCases[] = {
+		// 10m x 5m Industrial Storage Container centered on 1x 8m x 8m tile -> FAILS (corners hang off by 1m)
+		{"10m container on 1 tile", {-500, -250, 200, 500, 250, 1000}, &OneTile, 1, false},
+		// 10m x 5m container rotated 90 deg on 1 tile -> FAILS
+		{"rotated 10m container on 1 tile", {-250, -500, 200, 250, 500, 1000}, &OneTile, 1, false},
+		// 10m x 5m container centered across seam of 2x 8m tiles (16m x 8m) -> PASSES
+		{"10m container across 2 tiles", {-500, -250, 200, 500, 250, 1000}, TwoTiles, 2, true},
+		// 6m x 6m Smelter centered on 1x 8m tile -> PASSES
+		{"6m smelter on 1 tile", {-300, -300, 200, 300, 300, 900}, &OneTile, 1, true},
+		// Exact flush 8m x 8m footprint on 1x 8m tile -> PASSES (with 25cm edge inset)
+		{"exact 8m piece on 1 tile", {-400, -400, 200, 400, 400, 900}, &OneTile, 1, true},
+		// Piece bridging a 4m empty gap between two tiles -> FAILS (center/interior unsupported)
+		{"piece spanning 4m gap", {-500, -250, 200, 500, 250, 900}, TwoTilesWithGap, 2, false},
+		// Piece floating 5m above foundation -> FAILS (Z mismatch)
+		{"floating piece Z mismatch", {-300, -300, 700, 300, 300, 1200}, &OneTile, 1, false},
+		// Small 2m x 2m splitter centered on 1 tile -> PASSES
+		{"small splitter on 1 tile", {-100, -100, 200, 100, 100, 400}, &OneTile, 1, true},
+		// No foundations -> FAILS
+		{"no foundations", {-100, -100, 200, 100, 100, 400}, nullptr, 0, false},
+	};
+	for (const auto& Case : FootprintCases)
+	{
+		assert(IsFootprintCoveredByFoundations(Case.Piece, Case.Found, Case.Count) == Case.Expected);
+	}
 }

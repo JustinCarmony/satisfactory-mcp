@@ -949,7 +949,7 @@ namespace McpBlueprints
 			bool bCopyPass = true;
 			TMap<FString, FVector> ResolvedLocCm;
 			TMap<FString, bool> PieceValidMap;
-			TArray<FVector> CopyFoundationsM;
+			TArray<FBox3> CopyFoundationBoxes;
 			TArray<TSharedPtr<FJsonValue>> PieceRows;
 
 			for (const FPieceDef* PPtr : OrderedPieces)
@@ -960,26 +960,21 @@ namespace McpBlueprints
 				const double TargetYaw = RotateYawDeg(P.YawDeg, QuarterTurns);
 				const bool bIsFoundation = P.Kind == EPieceKind::Foundation;
 
-				// Check if this non-foundation piece rests on a foundation placed earlier in this same blueprint copy.
+				// Check if this non-foundation piece's center rests on a foundation placed earlier in this same blueprint copy.
+				// Full footprint coverage is checked below once the hologram yields Outcome.Bounds.
+				const FVector TargetCm = TargetM * 100.0;
 				bool bOnBlueprintFoundation = false;
-				if (!bIsFoundation)
+				if (!bIsFoundation && !CopyFoundationBoxes.IsEmpty())
 				{
-					for (const FVector& FPos : CopyFoundationsM)
-					{
-						if (FMath::Abs(TargetM.X - FPos.X) <= 4.1 && FMath::Abs(TargetM.Y - FPos.Y) <= 4.1
-							&& TargetM.Z >= FPos.Z - 0.5 && TargetM.Z <= FPos.Z + 4.5)
-						{
-							bOnBlueprintFoundation = true;
-							break;
-						}
-					}
+					bOnBlueprintFoundation = PointCoveredByFoundations(
+						TargetCm.X, TargetCm.Y, TargetCm.Z,
+						CopyFoundationBoxes.GetData(), CopyFoundationBoxes.Num());
 				}
 
 				// Downward ground/floor trace at target XY (with +/-5cm seam guard for lightweight decks).
 				FHitResult FloorHit;
 				bool bHitFloor = false;
 				FCollisionQueryParams TraceParams(FName(TEXT("McpBlueprintFloorTrace")), false);
-				const FVector TargetCm = TargetM * 100.0;
 				auto TraceSample = [&](const FVector& Pt, FHitResult& OutH) -> bool
 				{
 					for (ECollisionChannel Ch : {ECC_Visibility, ECC_WorldStatic})
@@ -1127,6 +1122,37 @@ namespace McpBlueprints
 						PieceReason += (PieceReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Outcome.Disqualifiers;
 					}
 
+					// When relying on blueprint-supplied foundations to satisfy FGCDInvalidFloor,
+					// verify the piece's FULL horizontal footprint (not just its center point) is
+					// covered by blueprint foundations. Otherwise blueprint_place will fail mid-way.
+					if (bPieceValid && bOnBlueprintFoundation && !bIsFoundation
+						&& Outcome.Disqualifiers.Contains(TEXT("InvalidFloor")))
+					{
+						FBox3 PieceBox;
+						if (Outcome.Bounds.IsValid)
+						{
+							PieceBox = FBox3{
+								Outcome.Bounds.Min.X, Outcome.Bounds.Min.Y, TargetCm.Z,
+								Outcome.Bounds.Max.X, Outcome.Bounds.Max.Y, Outcome.Bounds.Max.Z
+							};
+						}
+						else
+						{
+							PieceBox = FBox3{
+								PlacedCm.X - 200.0, PlacedCm.Y - 200.0, TargetCm.Z,
+								PlacedCm.X + 200.0, PlacedCm.Y + 200.0, TargetCm.Z + 200.0
+							};
+						}
+						if (!IsFootprintCoveredByFoundations(PieceBox, CopyFoundationBoxes.GetData(), CopyFoundationBoxes.Num()))
+						{
+							bPieceValid = false;
+							const FString Msg = FString::Printf(
+								TEXT("footprint (%.1fm x %.1fm) extends beyond blueprint foundations (FGCDInvalidFloor)"),
+								(PieceBox.MaxX - PieceBox.MinX) / 100.0, (PieceBox.MaxY - PieceBox.MinY) / 100.0);
+							PieceReason += (PieceReason.IsEmpty() ? TEXT("") : TEXT("; ")) + Msg;
+						}
+					}
+
 					// Inter-piece & inter-copy overlap check using hologram bounds (catches colliding repeat copies).
 					if (Outcome.Bounds.IsValid)
 					{
@@ -1150,11 +1176,23 @@ namespace McpBlueprints
 						}
 						PlannedBoxes.Add({FString::Printf(TEXT("copy%d:%s"), CopyIdx, *P.Id), bIsFoundation, Candidate});
 					}
-				}
-
-				if (bIsFoundation && bPieceValid)
-				{
-					CopyFoundationsM.Add(PlacedCm / 100.0);
+					if (bIsFoundation && bPieceValid)
+					{
+						if (Outcome.Bounds.IsValid)
+						{
+							CopyFoundationBoxes.Add(FBox3{
+								Outcome.Bounds.Min.X, Outcome.Bounds.Min.Y, Outcome.Bounds.Min.Z,
+								Outcome.Bounds.Max.X, Outcome.Bounds.Max.Y, Outcome.Bounds.Max.Z
+							});
+						}
+						else
+						{
+							CopyFoundationBoxes.Add(FBox3{
+								PlacedCm.X - 400.0, PlacedCm.Y - 400.0, PlacedCm.Z - 200.0,
+								PlacedCm.X + 400.0, PlacedCm.Y + 400.0, PlacedCm.Z + 200.0
+							});
+						}
+					}
 				}
 				ResolvedLocCm.Add(P.Id, PlacedCm);
 				PieceValidMap.Add(P.Id, bPieceValid);
@@ -2062,16 +2100,21 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 			return A.Def.ClassName < B.Def.ClassName;
 		});
 
+		if (Records.Num() > MaxBlueprintPieces)
+		{
+			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
+			Err->SetStringField(TEXT("error"), FString::Printf(
+				TEXT("selection has %d pieces, exceeding max blueprint pieces (%d); narrow radius_m or pass ids[]"),
+				Records.Num(), MaxBlueprintPieces));
+			Err->SetNumberField(TEXT("pieceCount"), Records.Num());
+			Err->SetNumberField(TEXT("maxPieces"), MaxBlueprintPieces);
+			Result = {true, McpInternal::FinishJson(Err)};
+			return;
+		}
+
 		TMap<AActor*, FString> ActorToPieceId;
 		for (int32 i = 0; i < Records.Num(); ++i)
 		{
-			if (Doc.Pieces.Num() >= MaxBlueprintPieces)
-			{
-				Doc.bTruncated = true;
-				Doc.Uncaptured.Add({Records[i].Actor ? Records[i].Actor->GetName() : TEXT("lightweight"),
-					Records[i].Def.ClassName, FString::Printf(TEXT("exceeded max blueprint pieces (%d)"), MaxBlueprintPieces)});
-				continue;
-			}
 			Records[i].Def.Id = FString::Printf(TEXT("p%d"), Doc.Pieces.Num());
 			if (Records[i].Actor) ActorToPieceId.Add(Records[i].Actor, Records[i].Def.Id);
 			Doc.Pieces.Add(MoveTemp(Records[i].Def));
@@ -2079,6 +2122,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 
 		// Capture belts & lifts whose BOTH endpoints are in the captured piece set.
 		int32 LinkCount = 0;
+		int32 OverflowLinks = 0;
 		for (AFGBuildableConveyorBase* Belt : BeltActors)
 		{
 			UFGFactoryConnectionComponent* Inlet = BeltEnd(Belt, EFactoryConnectionDirection::FCD_INPUT);
@@ -2101,8 +2145,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 			}
 			if (LinkCount >= MaxBlueprintLinks)
 			{
-				Doc.bTruncated = true;
-				Doc.Uncaptured.Add({Belt->GetName(), Belt->GetClass()->GetName(), TEXT("exceeded max blueprint links")});
+				++OverflowLinks;
 				continue;
 			}
 			const FString Cls = Belt->GetClass()->GetName();
@@ -2161,8 +2204,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 			}
 			if (LinkCount >= MaxBlueprintLinks)
 			{
-				Doc.bTruncated = true;
-				Doc.Uncaptured.Add({Pipe->GetName(), Pipe->GetClass()->GetName(), TEXT("exceeded max blueprint links")});
+				++OverflowLinks;
 				continue;
 			}
 			// Orient from producer -> consumer (or keep 0 -> 1 for bidirectional ports).
@@ -2226,8 +2268,7 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 			}
 			if (LinkCount >= MaxBlueprintLinks)
 			{
-				Doc.bTruncated = true;
-				Doc.Uncaptured.Add({Wire->GetName(), Wire->GetClass()->GetName(), TEXT("exceeded max blueprint links")});
+				++OverflowLinks;
 				continue;
 			}
 			TSubclassOf<UFGRecipe> WireRecipe = Cast<UClass>(McpInternal::ReflectObjectField(Wire, TEXT("mBuiltWithRecipe")));
@@ -2243,6 +2284,18 @@ FMcpToolResult ToolBlueprintCapture(const TSharedPtr<FJsonObject>& Args)
 			WD.LengthM = LengthCm / 100.0;
 			Doc.Wires.Add(MoveTemp(WD));
 			++LinkCount;
+		}
+
+		if (OverflowLinks > 0)
+		{
+			TSharedRef<FJsonObject> Err = MakeShared<FJsonObject>();
+			Err->SetStringField(TEXT("error"), FString::Printf(
+				TEXT("selection has %d internal links, exceeding max blueprint links (%d); narrow radius_m or pass ids[]"),
+				LinkCount + OverflowLinks, MaxBlueprintLinks));
+			Err->SetNumberField(TEXT("linkCount"), LinkCount + OverflowLinks);
+			Err->SetNumberField(TEXT("maxLinks"), MaxBlueprintLinks);
+			Result = {true, McpInternal::FinishJson(Err)};
+			return;
 		}
 
 		// Persist to Saved/SatisfactoryMCP/Blueprints/<name>.json.

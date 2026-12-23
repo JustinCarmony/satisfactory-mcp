@@ -1,4 +1,5 @@
 #include "McpToolsInternal.h"
+#include "McpRouteHelpers.h"
 #include "McpStartingInventoryState.h"
 #include "McpWorker.h"
 
@@ -11,7 +12,9 @@
 #include "Equipment/FGResourceMiner.h"
 #include "FGCharacterPlayer.h"
 #include "FGCrate.h"
+#include "FGCrashSiteBaseActor.h"
 #include "FGDropPod.h"
+#include "FGPowerInfoComponent.h"
 #include "FGFoliageIdentifier.h"
 #include "FGFoliagePickup.h"
 #include "FGFoliageRemovalSubsystem.h"
@@ -400,6 +403,10 @@ namespace
 			Reply->SetNumberField(TEXT("completedCycles"), Job->Completed);
 			Reply->SetNumberField(TEXT("itemsCollected"), Job->Collected);
 			Reply->SetNumberField(TEXT("secondsPerCycle"), Job->Duration);
+			if (Kind == EManualJob::Craft && Job->Recipe.IsValid())
+			{
+				Reply->SetStringField(TEXT("recipe"), Job->Recipe->GetName());
+			}
 		}
 		return {false, McpInternal::FinishJson(Reply)};
 	}
@@ -508,19 +515,41 @@ namespace
 						if (bReserved || Distance > Best || (!CanReach(Body, Owner, Location) && !CanReachCollision(Body, Owner))) continue;
 						TArray<TSubclassOf<UFGRecipe>> Recipes;
 						Manager->GetAvailableRecipesForProducer(Bench->GetClass(), Recipes);
+						TSubclassOf<UFGRecipe> BestRecipe = nullptr;
+						int BestScore = -1;
 						for (const auto Recipe : Recipes)
 						{
+							if (!Recipe || !Manager->IsRecipeAvailable(Recipe)) continue;
 							const UFGRecipe* Default = Recipe->GetDefaultObject<UFGRecipe>();
-							if (!Recipe->GetName().Equals(Query, ESearchCase::IgnoreCase)
-								&& !Default->GetDisplayName().ToString().Equals(Query, ESearchCase::IgnoreCase)) continue;
+							if (!Default) continue;
+							const FString RClassName = Recipe->GetName();
+							const FString RDispName = Default->GetDisplayName().ToString();
+							const bool bExactClass = RClassName.Equals(Query, ESearchCase::IgnoreCase);
+							const bool bExactName = RDispName.Equals(Query, ESearchCase::IgnoreCase);
+							if (!bExactClass && !bExactName) continue;
+							McpRouteHelpers::FRecipeCandidate Cand;
+							Cand.bExactClass = bExactClass;
+							Cand.bExactName = bExactName;
+							Cand.bUnlocked = true;
+							Cand.bStandard = !RClassName.Contains(TEXT("Alternate"), ESearchCase::IgnoreCase);
+							Cand.bCanProduce = Bench->CanProduce(Recipe, Body.Items());
+							Cand.NameLength = RClassName.Len();
+							const int Score = McpRouteHelpers::ScoreRecipeCandidate(Cand);
+							if (Score > BestScore)
+							{
+								BestScore = Score;
+								BestRecipe = Recipe;
+							}
+						}
+						if (BestRecipe)
+						{
 							Best = Distance;
 							Next.Target = Owner;
 							Next.Bench = Bench;
 							Next.At = Location;
-							Next.Recipe = Recipe.Get();
+							Next.Recipe = BestRecipe.Get();
 							const float Speed = McpInternal::ReflectFloatField(Bench, TEXT("mManufacturingSpeed"));
-							Next.Duration = Speed > 0.0f ? UFGRecipe::GetManualManufacturingDuration(Recipe) / Speed : 0.0f;
-							break;
+							Next.Duration = Speed > 0.0f ? UFGRecipe::GetManualManufacturingDuration(BestRecipe) / Speed : 0.0f;
 						}
 					}
 				}
@@ -676,6 +705,70 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 				Reply->SetObjectField(TEXT("startingPod"), Point(Pod->GetActorLocation()));
 			if (AFGItemPickup* Pickup = NearActor<AFGItemPickup>(World, From, Body.Reach()))
 				Reply->SetObjectField(TEXT("pickup"), Point(Pickup->GetActorLocation()));
+			if (AFGDropPod* DropPod = NearActor<AFGDropPod>(World, From, 2500.0))
+			{
+				auto PodJson = Point(DropPod->GetActorLocation());
+				PodJson->SetBoolField(TEXT("opened"), McpInternal::ReflectBoolField(DropPod, TEXT("mHasBeenOpened"), false));
+				PodJson->SetBoolField(TEXT("looted"), McpInternal::ReflectBoolField(DropPod, TEXT("mHasBeenLooted"), false));
+				if (const FStructProperty* CostProp = FindFProperty<FStructProperty>(DropPod->GetClass(), TEXT("mUnlockCost")))
+				{
+					const void* CostPtr = CostProp->ContainerPtrToValuePtr<void>(DropPod);
+					uint8 CostTypeByte = 0;
+					if (const FEnumProperty* TypeEP = FindFProperty<FEnumProperty>(CostProp->Struct, TEXT("CostType")))
+					{
+						if (const FNumericProperty* UP = TypeEP->GetUnderlyingProperty())
+							CostTypeByte = static_cast<uint8>(UP->GetUnsignedIntPropertyValue(TypeEP->ContainerPtrToValuePtr<void>(CostPtr)));
+					}
+					else if (const FByteProperty* TypeBP = FindFProperty<FByteProperty>(CostProp->Struct, TEXT("CostType")))
+					{
+						CostTypeByte = TypeBP->GetPropertyValue_InContainer(CostPtr);
+					}
+					const auto CostType = static_cast<EFGDropPodUnlockCostType>(CostTypeByte);
+					PodJson->SetStringField(TEXT("costType"),
+						CostType == EFGDropPodUnlockCostType::Item ? TEXT("item")
+						: CostType == EFGDropPodUnlockCostType::Power ? TEXT("power") : TEXT("none"));
+					if (CostType == EFGDropPodUnlockCostType::Item)
+					{
+						if (const FStructProperty* ItemProp = FindFProperty<FStructProperty>(CostProp->Struct, TEXT("ItemCost")))
+						{
+							const void* ItemPtr = ItemProp->ContainerPtrToValuePtr<void>(CostPtr);
+							const FObjectPropertyBase* ClsProp = FindFProperty<FObjectPropertyBase>(ItemProp->Struct, TEXT("ItemClass"));
+							const FIntProperty* AmtProp = FindFProperty<FIntProperty>(ItemProp->Struct, TEXT("Amount"));
+							UClass* IC = ClsProp ? Cast<UClass>(ClsProp->GetObjectPropertyValue_InContainer(ItemPtr)) : nullptr;
+							const int32 Amt = AmtProp ? AmtProp->GetPropertyValue_InContainer(ItemPtr) : 0;
+							if (IC && Amt > 0)
+							{
+								auto CostObj = MakeShared<FJsonObject>();
+								CostObj->SetStringField(TEXT("item"), McpInternal::ItemName(IC));
+								CostObj->SetStringField(TEXT("class"), IC->GetName());
+								CostObj->SetNumberField(TEXT("count"), Amt);
+								PodJson->SetObjectField(TEXT("itemCost"), CostObj);
+							}
+						}
+					}
+					else if (CostType == EFGDropPodUnlockCostType::Power)
+					{
+						const FFloatProperty* PowProp = FindFProperty<FFloatProperty>(CostProp->Struct, TEXT("PowerConsumption"));
+						PodJson->SetNumberField(TEXT("powerMW"), PowProp ? PowProp->GetPropertyValue_InContainer(CostPtr) : 0.0f);
+						auto* PowerInfo = Cast<UFGPowerInfoComponent>(McpInternal::ReflectObjectField(DropPod, TEXT("mPowerInfoComponent")));
+						PodJson->SetBoolField(TEXT("hasPower"), PowerInfo ? McpInternal::ReflectBoolField(PowerInfo, TEXT("mHasPower"), false) : false);
+					}
+				}
+				Reply->SetObjectField(TEXT("crashSite"), PodJson);
+			}
+			TArray<TSharedPtr<FJsonValue>> DebrisArr;
+			for (TActorIterator<AFGCrashSiteBaseActor> It(World); It; ++It)
+			{
+				if (!IsValid(*It) || McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				if (FVector::DistSquared(It->GetActorLocation(), From) > FMath::Square(2500.0)) continue;
+				bool bCanDismantle = false;
+				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
+				if (!bCanDismantle) continue;
+				auto DJ = Point(It->GetActorLocation());
+				DJ->SetStringField(TEXT("class"), It->GetClass()->GetName());
+				DebrisArr.Add(MakeShared<FJsonValueObject>(DJ));
+			}
+			Reply->SetArrayField(TEXT("crashDebris"), DebrisArr);
 			TArray<TSharedPtr<FJsonValue>> Workbenches;
 			for (TActorIterator<AFGBuildable> It(World); It; ++It)
 			{
@@ -846,38 +939,101 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 		}
 		else if (Kind == TEXT("crash_site"))
 		{
-			AFGDropPod* Pod = NearActor<AFGDropPod>(World, At, 200.0);
-			if (!Pod || !CanReach(Body, Pod, Pod->GetActorLocation())) return;
+			AFGDropPod* Pod = NearActor<AFGDropPod>(World, At, 300.0);
+			if (!Pod || (!CanReach(Body, Pod, Pod->GetActorLocation()) && !CanReachCollision(Body, Pod))) return;
 			if (!McpInternal::ReflectBoolField(Pod, TEXT("mHasBeenOpened")))
 			{
 				const FStructProperty* CostField = FindFProperty<FStructProperty>(Pod->GetClass(), TEXT("mUnlockCost"));
-				if (!CostField) return;
-				auto& Unlock = *CostField->ContainerPtrToValuePtr<FFGDropPodUnlockCost>(Pod);
-				const bool bItemCost = Unlock.CostType == EFGDropPodUnlockCostType::Item;
+				if (!CostField || !Player) return;
+				const void* CostPtr = CostField->ContainerPtrToValuePtr<void>(Pod);
+
+				uint8 CostTypeByte = 0;
+				if (const FEnumProperty* TypeEP = FindFProperty<FEnumProperty>(CostField->Struct, TEXT("CostType")))
+				{
+					if (const FNumericProperty* UP = TypeEP->GetUnderlyingProperty())
+						CostTypeByte = static_cast<uint8>(UP->GetUnsignedIntPropertyValue(TypeEP->ContainerPtrToValuePtr<void>(CostPtr)));
+				}
+				else if (const FByteProperty* TypeBP = FindFProperty<FByteProperty>(CostField->Struct, TEXT("CostType")))
+				{
+					CostTypeByte = TypeBP->GetPropertyValue_InContainer(CostPtr);
+				}
+				const auto CostType = static_cast<EFGDropPodUnlockCostType>(CostTypeByte);
+
 				TArray<FItemAmount> Cost;
-				if (bItemCost) Cost.Add(Unlock.ItemCost);
-				bool bOpened = false;
-				if (!Wallet.Resolve(World)) return;
-				if (Worker && Player && Wallet.Debit(Cost))
+				if (CostType == EFGDropPodUnlockCostType::Item)
 				{
-					// The item cost is already paid. Run the native pod opening
-					// and loot path without substituting the pioneer’s inventory.
-					const TGuardValue<EFGDropPodUnlockCostType> CostType(Unlock.CostType,
-						bItemCost ? EFGDropPodUnlockCostType::None : Unlock.CostType);
-					bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
-					if (!bOpened) Wallet.Refund(Cost);
-				}
-				else if (!Worker)
-				{
-					McpInternal::WithPlayerWallet(World, Player, Wallet, Cost, [&](UFGInventoryComponent*)
+					if (const FStructProperty* ItemProp = FindFProperty<FStructProperty>(CostField->Struct, TEXT("ItemCost")))
 					{
-						bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
-					});
+						const void* ItemPtr = ItemProp->ContainerPtrToValuePtr<void>(CostPtr);
+						const FObjectPropertyBase* ClsProp = FindFProperty<FObjectPropertyBase>(ItemProp->Struct, TEXT("ItemClass"));
+						const FIntProperty* AmtProp = FindFProperty<FIntProperty>(ItemProp->Struct, TEXT("Amount"));
+						UClass* IC = ClsProp ? Cast<UClass>(ClsProp->GetObjectPropertyValue_InContainer(ItemPtr)) : nullptr;
+						const int32 Amt = AmtProp ? AmtProp->GetPropertyValue_InContainer(ItemPtr) : 0;
+						if (IC && Amt > 0) Cost.Emplace(IC, Amt);
+					}
 				}
+
+				if (!Wallet.Resolve(World))
+				{
+					Result = McpManualError(TEXT("crash site payment wallet unavailable"));
+					return;
+				}
+				if (CostType == EFGDropPodUnlockCostType::Item && !Cost.IsEmpty() && !Wallet.CanPay(Cost))
+				{
+					Result = McpManualError(FString::Printf(
+						TEXT("crash site requires %d %s; selected wallet (%s) has %d"),
+						Cost[0].Amount, *McpInternal::ItemName(Cost[0].ItemClass), *Wallet.Mode, Wallet.Count(Cost[0].ItemClass)));
+					return;
+				}
+				if (CostType == EFGDropPodUnlockCostType::Power)
+				{
+					const FFloatProperty* PowProp = FindFProperty<FFloatProperty>(CostField->Struct, TEXT("PowerConsumption"));
+					const float ReqMW = PowProp ? PowProp->GetPropertyValue_InContainer(CostPtr) : 0.0f;
+					auto* PowerInfo = Cast<UFGPowerInfoComponent>(McpInternal::ReflectObjectField(Pod, TEXT("mPowerInfoComponent")));
+					if (!PowerInfo || !McpInternal::ReflectBoolField(PowerInfo, TEXT("mHasPower"), false))
+					{
+						Result = McpManualError(FString::Printf(
+							TEXT("crash site requires %.1f MW of connected power before opening; wire a powered pole/generator to the pod first"), ReqMW));
+						return;
+					}
+				}
+
+				bool bOpened = false;
+				// Always invoke the game's real CanPlayerOpen + OpenDropPod path.
+				// For item costs paid from worker/storage/depot/player, pass an isolated
+				// temporary inventory buffer bound only for this synchronous call so the
+				// pioneer's own inventory is untouched when a worker or storage wallet pays.
+				if (CostType == EFGDropPodUnlockCostType::Item && !Cost.IsEmpty())
+				{
+					const FObjectPropertyBase* InvField = FindFProperty<FObjectPropertyBase>(Player->GetClass(), TEXT("mInventory"));
+					if (!InvField)
+					{
+						Result = McpManualError(TEXT("pioneer inventory field unavailable"));
+						return;
+					}
+					const bool bRan = McpInternal::WithWalletInventory(World, Wallet, Cost, [&](UFGInventoryComponent* Payment)
+					{
+						UObject* Original = InvField->GetObjectPropertyValue_InContainer(Player);
+						InvField->SetObjectPropertyValue_InContainer(Player, Payment);
+						bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
+						InvField->SetObjectPropertyValue_InContainer(Player, Original);
+					}, Player);
+					if (!bRan) bOpened = false;
+				}
+				else
+				{
+					bOpened = Pod->CanPlayerOpen(Player) && Pod->OpenDropPod(Player);
+				}
+
 				if (!bOpened)
 				{
 					Result = McpManualError(TEXT("crash site power or item requirement is unmet"));
 					return;
+				}
+				if (!Cost.IsEmpty())
+				{
+					Reply->SetArrayField(TEXT("paid"), McpInternal::AmountsToJson(Cost));
+					Reply->SetStringField(TEXT("chargedFrom"), Wallet.Mode);
 				}
 			}
 			UFGInventoryComponent* Loot = Cast<UFGInventoryComponent>(McpInternal::ReflectObjectField(Pod, TEXT("mInventoryComponent")));
@@ -895,9 +1051,50 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 			}
 			Reply->SetArrayField(TEXT("gathered"), McpInternal::StacksToJson(Picked));
 		}
+		else if (Kind == TEXT("crash_debris"))
+		{
+			AFGCrashSiteBaseActor* Debris = nullptr;
+			double BestDist = FMath::Square(400.0);
+			for (TActorIterator<AFGCrashSiteBaseActor> It(World); It; ++It)
+			{
+				if (!IsValid(*It) || McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				bool bCanDismantle = false;
+				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
+				if (!bCanDismantle) continue;
+				const double Dist = FVector::DistSquared(It->GetActorLocation(), At);
+				if (Dist >= BestDist) continue;
+				BestDist = Dist;
+				Debris = *It;
+			}
+			if (!Debris)
+			{
+				Result = McpManualError(TEXT("no dismantlable crash site debris near coordinates"));
+				return;
+			}
+			if (FVector::DistSquared(Body.Eyes(), Debris->GetActorLocation()) > FMath::Square(2500.0))
+			{
+				Result = McpManualError(TEXT("crash site debris is too far from body (move within 25 m)"));
+				return;
+			}
+			if (!Wallet.Resolve(World))
+			{
+				Result = McpManualError(TEXT("refund destination unavailable"));
+				return;
+			}
+			TArray<FInventoryStack> Refunded, Overflow;
+			FString Error;
+			if (!McpInternal::DismantleActorWithRefund(World, Debris, Wallet, Refunded, Overflow, Error))
+			{
+				Result = McpManualError(Error.IsEmpty() ? TEXT("failed to dismantle crash debris") : Error);
+				return;
+			}
+			Reply->SetStringField(TEXT("dismantled"), Debris->GetClass()->GetName());
+			Reply->SetArrayField(TEXT("gathered"), McpInternal::StacksToJson(Refunded));
+			Reply->SetArrayField(TEXT("overflow"), McpInternal::StacksToJson(Overflow));
+		}
 		else
 		{
-			Result = McpManualError(TEXT("kind must be pickup, foliage, crash_site or survey"));
+			Result = McpManualError(TEXT("kind must be pickup, foliage, crash_site, crash_debris or survey"));
 			return;
 		}
 		Result = {false, McpInternal::FinishJson(Reply)};
@@ -993,7 +1190,22 @@ namespace McpGatherArea
 			const FVector At = It->GetActorLocation();
 			if (Job.Seen.Contains(TWeakObjectPtr<AActor>(*It)) || FVector::DistSquared(Job.At, At) > FMath::Square(Job.RadiusCm)) continue;
 			const double Distance = FVector::DistSquared(Body.Eyes(), At);
-			if (Distance >= BestDistance || !CanReach(Body, *It, At)) continue;
+			if (Distance >= BestDistance) continue;
+			if constexpr (std::is_same_v<T, AFGDropPod>)
+			{
+				if (!CanReach(Body, *It, At) && !CanReachCollision(Body, *It)) continue;
+			}
+			else if constexpr (std::is_same_v<T, AFGCrashSiteBaseActor>)
+			{
+				if (McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				bool bCanDismantle = false;
+				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
+				if (!bCanDismantle || Distance > FMath::Square(2500.0)) continue;
+			}
+			else
+			{
+				if (!CanReach(Body, *It, At)) continue;
+			}
 			if constexpr (std::is_same_v<T, AFGItemPickup>)
 			{
 				const auto* Field = FindFProperty<FStructProperty>(It->GetClass(), TEXT("mPickupItems"));
@@ -1080,6 +1292,11 @@ namespace McpGatherArea
 			Target = FindTarget<AFGDropPod>(Job, Body);
 			if (Target) Kind = TEXT("crash_site");
 		}
+		if (!Target && Job.Kinds.Contains(TEXT("crash_debris")))
+		{
+			Target = FindTarget<AFGCrashSiteBaseActor>(Job, Body);
+			if (Target) Kind = TEXT("crash_debris");
+		}
 		if (Target)
 		{
 			At = Target->GetActorLocation();
@@ -1155,7 +1372,7 @@ FMcpToolResult ToolGatherArea(const TSharedPtr<FJsonObject>& Args)
 			for (const auto& Value : *Kinds)
 			{
 				const FString Kind = Value->AsString();
-				if (Kind != TEXT("pickup") && Kind != TEXT("foliage") && Kind != TEXT("crash_site"))
+				if (Kind != TEXT("pickup") && Kind != TEXT("foliage") && Kind != TEXT("crash_site") && Kind != TEXT("crash_debris"))
 					return McpManualError(TEXT("unknown gather kind"));
 				Filter.Add(Kind);
 			}

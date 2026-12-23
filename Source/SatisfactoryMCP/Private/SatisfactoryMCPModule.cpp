@@ -1,6 +1,7 @@
 #include "Modules/ModuleManager.h"
 
 #include "McpHttpServer.h"
+#include "McpToolsInternal.h"
 #include "McpWorkerMenu.h"
 
 class FSatisfactoryMCPModule : public IModuleInterface
@@ -8,6 +9,7 @@ class FSatisfactoryMCPModule : public IModuleInterface
 public:
 	virtual void StartupModule() override
 	{
+		McpInternal::InitWorldTransitionHooks();
 		FMcpHttpServer::Start(8898);
 		McpWorkerMenu::Startup();
 	}
@@ -16,6 +18,7 @@ public:
 	{
 		McpWorkerMenu::Shutdown();
 		FMcpHttpServer::Stop();
+		McpInternal::ShutdownWorldTransitionHooks();
 	}
 };
 

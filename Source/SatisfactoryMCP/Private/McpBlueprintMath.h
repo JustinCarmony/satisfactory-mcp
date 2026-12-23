@@ -6,10 +6,10 @@
 // Engine-free helpers for the blueprint tools, unit-tested in harness/test_blueprint_math.cpp.
 namespace McpBlueprintMath
 {
-	inline constexpr int MaxBlueprintPieces = 128;
-	inline constexpr int MaxBlueprintLinks = 256;
-	inline constexpr int MaxRepeatCount = 16;
-	inline constexpr int MaxTotalPreviewPieces = 512;
+	inline constexpr int MaxBlueprintPieces = 256;
+	inline constexpr int MaxBlueprintLinks = 512;
+	inline constexpr int MaxRepeatCount = 32;
+	inline constexpr int MaxTotalPreviewPieces = 1024;
 	inline constexpr double MaxCaptureRadiusM = 200.0;
 	inline constexpr int MaxPreviewReasons = 32;
 	inline constexpr int MaxNameLength = 64;
@@ -156,5 +156,59 @@ namespace McpBlueprintMath
 		return (A.MinX + Inset < B.MaxX - Inset) && (A.MaxX - Inset > B.MinX + Inset)
 			&& (A.MinY + Inset < B.MaxY - Inset) && (A.MaxY - Inset > B.MinY + Inset)
 			&& (A.MinZ + Inset < B.MaxZ - Inset) && (A.MaxZ - Inset > B.MinZ + Inset);
+	}
+
+	// Check whether a single XY point at SupportZ is supported by any foundation box in the list.
+	inline bool PointCoveredByFoundations(double X, double Y, double SupportZ,
+		const FBox3* Foundations, size_t FoundationCount,
+		double XYToleranceCm = 10.0, double ZBelowTolCm = 60.0, double ZAboveTolCm = 160.0)
+	{
+		if (!Foundations || FoundationCount == 0) return false;
+		for (size_t i = 0; i < FoundationCount; ++i)
+		{
+			const FBox3& F = Foundations[i];
+			if (X >= F.MinX - XYToleranceCm && X <= F.MaxX + XYToleranceCm
+				&& Y >= F.MinY - XYToleranceCm && Y <= F.MaxY + XYToleranceCm
+				&& SupportZ >= F.MinZ - ZBelowTolCm && SupportZ <= F.MaxZ + ZAboveTolCm)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Verify that a piece's full horizontal footprint (sampled across corners, edges, and an
+	// interior grid) is covered by the union of blueprint foundation boxes. Prevents false-positive
+	// previews where a machine's center rests on a single foundation tile while its corners hang off.
+	inline bool IsFootprintCoveredByFoundations(const FBox3& PieceBox,
+		const FBox3* Foundations, size_t FoundationCount,
+		double EdgeInsetCm = 25.0, double SampleStepCm = 200.0,
+		double XYToleranceCm = 10.0, double ZBelowTolCm = 60.0, double ZAboveTolCm = 160.0)
+	{
+		if (!Foundations || FoundationCount == 0) return false;
+		double X0 = PieceBox.MinX + EdgeInsetCm;
+		double X1 = PieceBox.MaxX - EdgeInsetCm;
+		if (X0 > X1) { X0 = X1 = 0.5 * (PieceBox.MinX + PieceBox.MaxX); }
+		double Y0 = PieceBox.MinY + EdgeInsetCm;
+		double Y1 = PieceBox.MaxY - EdgeInsetCm;
+		if (Y0 > Y1) { Y0 = Y1 = 0.5 * (PieceBox.MinY + PieceBox.MaxY); }
+
+		const int StepsX = (X1 > X0 && SampleStepCm > 0.0) ? static_cast<int>(std::ceil((X1 - X0) / SampleStepCm)) : 0;
+		const int StepsY = (Y1 > Y0 && SampleStepCm > 0.0) ? static_cast<int>(std::ceil((Y1 - Y0) / SampleStepCm)) : 0;
+		const double SupportZ = PieceBox.MinZ;
+
+		for (int ix = 0; ix <= StepsX; ++ix)
+		{
+			const double X = (StepsX > 0) ? (X0 + (X1 - X0) * static_cast<double>(ix) / static_cast<double>(StepsX)) : X0;
+			for (int iy = 0; iy <= StepsY; ++iy)
+			{
+				const double Y = (StepsY > 0) ? (Y0 + (Y1 - Y0) * static_cast<double>(iy) / static_cast<double>(StepsY)) : Y0;
+				if (!PointCoveredByFoundations(X, Y, SupportZ, Foundations, FoundationCount, XYToleranceCm, ZBelowTolCm, ZAboveTolCm))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 }

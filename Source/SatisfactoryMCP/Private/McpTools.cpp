@@ -1,8 +1,10 @@
 #include "McpTools.h"
 #include "McpToolsInternal.h"
+#include "McpRouteHelpers.h"
 #include "Hologram/FGConveyorBeltHologram.h"
 #include "McpWorker.h"
 #include "Algo/AnyOf.h"
+#include "UObject/UObjectGlobals.h"
 
 #include "Async/Async.h"
 #include "Containers/StaticArray.h"
@@ -30,6 +32,8 @@
 #include "FGRecipeManager.h"
 #include "FGItemPickup_Spawnable.h"
 #include "FGStartingPod.h"
+#include "FGCrashSiteBaseActor.h"
+#include "FGDropPod.h"
 #include "FGCentralStorageSubsystem.h"
 #include "UObject/StructOnScope.h"
 #include "FGRecipe.h"
@@ -158,6 +162,113 @@ namespace
 			FPlatformProcess::Sleep(0.002f);
 		}
 		return true;
+	}
+
+	// ---- World transition guard (load_game / new_game race protection) ----
+	std::atomic<bool> GMapLoading{false};
+	std::atomic<bool> GWorldTearingDown{false};
+	std::atomic<bool> GTransitionActive{false};
+	std::atomic<uint64> GPostLoadMapCount{0};
+	std::atomic<uint64> GTransitionStartPostLoadCount{0};
+	std::atomic<double> GTransitionStartTime{0.0};
+	std::atomic<uint32> GLastWorldId{0};
+	FDelegateHandle GPreLoadMapHandle;
+	FDelegateHandle GPostLoadMapHandle;
+	FDelegateHandle GWorldTearDownHandle;
+
+	uint32 TrackWorldIdOnGameThread(UWorld* World)
+	{
+		static TWeakObjectPtr<UWorld> LastWorld;
+		static uint64 LastPostLoadSeen = 0;
+		const uint64 CurPostLoad = GPostLoadMapCount.load();
+		if (LastWorld.Get() != World || (CurPostLoad != LastPostLoadSeen && World != nullptr))
+		{
+			LastWorld = World;
+			LastPostLoadSeen = CurPostLoad;
+			GLastWorldId.fetch_add(1);
+		}
+		return GLastWorldId.load();
+	}
+
+	void OnPreLoadMapCallback(const FString&)
+	{
+		GMapLoading.store(true);
+	}
+
+	void OnPostLoadMapCallback(UWorld*)
+	{
+		GPostLoadMapCount.fetch_add(1);
+		GWorldTearingDown.store(false);
+		GMapLoading.store(false);
+	}
+
+	void OnWorldBeginTearDownCallback(UWorld* World)
+	{
+		if (World && (World->WorldType == EWorldType::Game || World->WorldType == EWorldType::PIE))
+		{
+			GWorldTearingDown.store(true);
+		}
+	}
+
+	McpRouteHelpers::FTransitionSnapshot CaptureTransitionSnapshotOnGameThread()
+	{
+		McpRouteHelpers::FTransitionSnapshot S;
+		S.bMapLoading = GMapLoading.load();
+		S.bWorldTearingDown = GWorldTearingDown.load();
+		S.bTransitionActive = GTransitionActive.load();
+		S.PostLoadCount = GPostLoadMapCount.load();
+		S.StartPostLoadCount = GTransitionStartPostLoadCount.load();
+		S.ElapsedSec = S.bTransitionActive ? (FPlatformTime::Seconds() - GTransitionStartTime.load()) : 0.0;
+		if (!S.bMapLoading)
+		{
+			UWorld* World = GetGameWorld();
+			if (World && IsValid(World) && !World->bIsTearingDown && World->HasBegunPlay())
+			{
+				S.bWorldReady = true;
+				const AGameModeBase* GM = World->GetAuthGameMode();
+				const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
+				S.bInMainMenu = GMName.Contains(TEXT("Menu"));
+				const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+				S.bHasPawn = PC && PC->GetPawn();
+			}
+		}
+		return S;
+	}
+
+	bool CheckWorldTransitionInProgress()
+	{
+		if (GMapLoading.load() || GWorldTearingDown.load()) return true;
+		if (!GTransitionActive.load()) return false;
+
+		// Before PostLoadMapWithWorld fires, the old world is still mounted or mid-teardown;
+		// do NOT dispatch onto the game thread unless safety timeout elapsed.
+		const double Elapsed = FPlatformTime::Seconds() - GTransitionStartTime.load();
+		if (GPostLoadMapCount.load() <= GTransitionStartPostLoadCount.load())
+		{
+			if (Elapsed >= 120.0)
+			{
+				GTransitionActive.store(false);
+				return false;
+			}
+			return true;
+		}
+
+		// New map has loaded; check on game thread whether pawn is ready.
+		bool bStillTransitioning = true;
+		RunOnGameThread([&]()
+		{
+			const auto Snap = CaptureTransitionSnapshotOnGameThread();
+			if (McpRouteHelpers::IsWorldTransitionComplete(Snap))
+			{
+				GTransitionActive.store(false);
+				bStillTransitioning = false;
+			}
+			else
+			{
+				bStillTransitioning = McpRouteHelpers::ShouldRejectDuringTransition(Snap);
+			}
+		}, 15.f);
+		return bStillTransitioning;
 	}
 
 	// Read UPROPERTY fields by name instead of through FORCEINLINE accessors, so a
@@ -1204,45 +1315,68 @@ namespace
 
 	// Resolve a user query ("smelter", "Conveyor Belt Mk1", "Build_SmelterMk1"...) to a
 	// recipe whose product is a build descriptor with a hologram class.
+	// Prefers exact class matches, then unlocked recipes over locked ones when multiple
+	// recipes share a display name (e.g. standalone vs HUB-integrated Biomass Burner).
 	bool ResolveBuildRecipe(const FString& Query, TSubclassOf<UFGRecipe>& OutRecipe, FString& OutProduct, TArray<FString>& Near)
 	{
 		const FString Q = LowerUnicode(Query);
 		UClass* RecipeBase = UFGRecipe::StaticClass();
-		TSubclassOf<UFGRecipe> Partial = nullptr;
+		UWorld* World = GetGameWorld();
+		AFGRecipeManager* Recipes = World ? AFGRecipeManager::Get(World) : nullptr;
+
+		TSubclassOf<UFGRecipe> BestRecipe = nullptr;
+		FString BestProduct;
+		int BestScore = -1;
+
 		for (TObjectIterator<UClass> It; It; ++It)
 		{
 			UClass* RClass = *It;
 			if (!RClass || !IsValid(RClass) || RClass->IsValidLowLevelFast(true) == false) continue;
-			if (!RClass || RClass == RecipeBase || !RClass->IsChildOf(RecipeBase)) continue;
+			if (RClass == RecipeBase || !RClass->IsChildOf(RecipeBase)) continue;
 			if (RClass->HasAnyClassFlags(EClassFlags::CLASS_Abstract | EClassFlags::CLASS_Deprecated)) continue;
 			const UFGRecipe* CDO = RClass->GetDefaultObject<UFGRecipe>();
 			if (!CDO) continue;
+			const FString RClassName = RClass->GetName();
+			const FString RClassLow = LowerUnicode(RClassName);
+			const bool bUnlocked = Recipes && Recipes->IsRecipeAvailable(RClass);
+			const bool bStandard = !RClassLow.Contains(TEXT("integrated")) && !RClassLow.Contains(TEXT("alternate"));
+
 			for (const FItemAmount& P : CDO->GetProducts())
 			{
 				UClass* PCls = P.ItemClass;
 				if (!PCls || !PCls->IsChildOf(UFGBuildDescriptor::StaticClass())) continue;
 				if (!UFGBuildDescriptor::GetHologramClass(TSubclassOf<UFGBuildDescriptor>(PCls))) continue;
-				const FString Disp = LowerUnicode(UFGItemDescriptor::GetItemName(PCls).ToString());
+				const FString DispRaw = UFGItemDescriptor::GetItemName(PCls).ToString();
+				const FString Disp = LowerUnicode(DispRaw);
 				const FString CName = LowerUnicode(PCls->GetName());
-				if (Disp == Q || CName == Q || LowerUnicode(RClass->GetName()) == Q
-					|| (Q == TEXT("build_hub_c") && RClass->GetFName() == TEXT("Recipe_TradingPost_C")))
+				const bool bExactClass = (RClassLow == Q)
+					|| (Q == TEXT("build_hub_c") && RClass->GetFName() == TEXT("Recipe_TradingPost_C"));
+				const bool bExactName = (Disp == Q || CName == Q);
+				const bool bPartial = !bExactClass && !bExactName && (Disp.Contains(Q) || CName.Contains(Q));
+				if (!bExactClass && !bExactName && !bPartial) continue;
+
+				if (bPartial && Near.Num() < 8) Near.AddUnique(DispRaw);
+
+				McpRouteHelpers::FRecipeCandidate Cand;
+				Cand.bExactClass = bExactClass;
+				Cand.bExactName = bExactName;
+				Cand.bPartial = bPartial;
+				Cand.bUnlocked = bUnlocked;
+				Cand.bStandard = bStandard;
+				Cand.NameLength = RClassName.Len();
+				const int Score = McpRouteHelpers::ScoreRecipeCandidate(Cand);
+				if (Score > BestScore || (Score == BestScore && BestRecipe && RClassName < BestRecipe->GetName()))
 				{
-					OutRecipe = RClass;
-					OutProduct = UFGItemDescriptor::GetItemName(PCls).ToString();
-					return true;
-				}
-				if (Disp.Contains(Q) || CName.Contains(Q))
-				{
-					if (!Partial) Partial = RClass;
-					if (Near.Num() < 8) Near.Add(UFGItemDescriptor::GetItemName(PCls).ToString());
+					BestScore = Score;
+					BestRecipe = RClass;
+					BestProduct = DispRaw;
 				}
 			}
 		}
-		if (Partial)
+		if (BestRecipe)
 		{
-			OutRecipe = Partial;
-			const UFGRecipe* CDO = Partial->GetDefaultObject<UFGRecipe>();
-			OutProduct = (CDO && !CDO->GetProducts().IsEmpty()) ? ItemName(CDO->GetProducts()[0].ItemClass) : FString();
+			OutRecipe = BestRecipe;
+			OutProduct = BestProduct;
 			return true;
 		}
 		return false;
@@ -1944,6 +2078,14 @@ namespace
 		const FVector TargetLocation = Target->GetActorLocation();
 		Target->ProcessEvent(DismantleFn, nullptr);
 		bool bDead = !IsValid(Target) || Target->IsPendingKillPending();
+		if (!bDead && Target->IsA<AFGCrashSiteBaseActor>()
+			&& McpInternal::ReflectBoolField(Target, TEXT("mIsDismantled"), false))
+		{
+			// Crash-site debris and looted drop pods set mIsDismantled=true and finish
+			// destroying themselves after their dismantle effect completes. CanDismantle
+			// immediately returns false, preventing any repeat refund.
+			bDead = true;
+		}
 		if (!bDead && Target->IsA<AFGBuildable>())
 		{
 			// Native factory dismantling can wait for its visual effect before
@@ -2021,6 +2163,14 @@ namespace
 			};
 			for (TActorIterator<AFGBuildable> It(World); It; ++It) Consider(*It);
 			for (TActorIterator<AFGStartingPod> It(World); It; ++It) Consider(*It);
+			for (TActorIterator<AFGCrashSiteBaseActor> It(World); It; ++It)
+			{
+				if (!IsValid(*It) || McpInternal::ReflectBoolField(*It, TEXT("mIsDismantled"), false)) continue;
+				bool bCanDismantle = false;
+				if (UFunction* CanFn = It->FindFunction(TEXT("CanDismantle"))) It->ProcessEvent(CanFn, &bCanDismantle);
+				if (!bCanDismantle) continue;
+				Consider(*It);
+			}
 			if (!Target)
 			{
 				Result = TEXT("{\"error\":\"no buildable in radius\"}");
@@ -2609,14 +2759,11 @@ namespace
 	{
 		UFGPowerConnectionComponent* Best = nullptr;
 		float BestDist = 1e30f;
-		for (TActorIterator<AFGBuildable> It(World); It; ++It)
+		auto CheckActor = [&](AActor* Actor)
 		{
-			if (!*It || !IsValid(*It) || (*It)->IsValidLowLevelFast(true) == false) continue;
-			AFGBuildable* B = *It;
-			if (!B || !IsValid(B) || B->IsValidLowLevelFast(true) == false) continue;
-			if (!IsValid(B)) continue;
+			if (!Actor || !IsValid(Actor) || Actor->IsValidLowLevelFast(true) == false) return;
 			TArray<UFGPowerConnectionComponent*> Comps;
-			B->GetComponents<UFGPowerConnectionComponent>(Comps);
+			Actor->GetComponents<UFGPowerConnectionComponent>(Comps);
 			for (UFGPowerConnectionComponent* C : Comps)
 			{
 				if (!C) continue;
@@ -2625,7 +2772,9 @@ namespace
 				Best = C;
 				BestDist = D;
 			}
-		}
+		};
+		for (TActorIterator<AFGBuildable> It(World); It; ++It) CheckActor(*It);
+		for (TActorIterator<AFGDropPod> It(World); It; ++It) CheckActor(*It);
 		if (Best)
 		{
 			AActor* Owner = Best->GetOwner();
@@ -4499,18 +4648,32 @@ FMcpToolResult ToolListSaves(const TSharedPtr<FJsonObject>& Args)
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
 
-// load_game: load a save (works from the main menu or in-game). Returns once the load has started.
+// load_game: load a save (works from the main menu or in-game).
+// With wait=true, blocks until the new world has loaded with an active pawn.
 FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 {
-	UWorld* World = GetGameWorld();
-	if (!World) return {true, TEXT("{\"error\":\"no active game world\"}")};
 	FString Name, Session;
 	Args->TryGetStringField(TEXT("name"), Name);
 	Args->TryGetStringField(TEXT("session"), Session);
+	bool bWait = false;
+	Args->TryGetBoolField(TEXT("wait"), bWait);
+	double WaitTimeoutSec = 120.0;
+	if (Args->TryGetNumberField(TEXT("wait_timeout_s"), WaitTimeoutSec))
+	{
+		WaitTimeoutSec = FMath::Clamp(WaitTimeoutSec, 5.0, 300.0);
+	}
 
 	FString Result;
+	FString LoadedSaveName, LoadedSessionName;
+	bool bStarted = false;
 	RunOnGameThread([&]()
 	{
+		UWorld* World = GetGameWorld();
+		if (!World)
+		{
+			Result = TEXT("{\"error\":\"no active game world\"}");
+			return;
+		}
 		UFGSaveSystem* Sys = UFGSaveSystem::Get(World);
 		APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 		if (!Sys || !PC)
@@ -4541,11 +4704,44 @@ FMcpToolResult ToolLoadGame(const TSharedPtr<FJsonObject>& Args)
 			}
 		}
 		if (!bFound) { Result = TEXT("{\"error\":\"save not found\"}"); return; }
+
+		LoadedSaveName = Header.SaveName;
+		LoadedSessionName = Header.SessionName;
 		FLoadSaveFileParameters Params;
-		Sys->LoadSaveFile(Header, Params, PC);
-		Result = FString::Printf(TEXT("{\"ok\":true,\"loading\":\"%s\",\"sessionName\":\"%s\",\"note\":\"world is reloading; poll get_game_info until it answers again\"}"),
+		McpInternal::BeginWorldTransition(World, TEXT("load_game"));
+		USessionMigrationSequence* Seq = Sys->LoadSaveFile(Header, Params, PC);
+		if (!Seq)
+		{
+			McpInternal::CancelWorldTransition();
+			Result = TEXT("{\"error\":\"load_game failed to start session migration\"}");
+			return;
+		}
+		bStarted = true;
+		Result = FString::Printf(TEXT("{\"ok\":true,\"loading\":\"%s\",\"sessionName\":\"%s\",\"note\":\"world is reloading; poll get_game_info until worldTransitionInProgress=false and hasPawn=true\"}"),
 			*McpJsonEscape(Header.SaveName), *McpJsonEscape(Header.SessionName));
 	});
+	if (!bStarted)
+	{
+		return {true, Result.IsEmpty() ? TEXT("{\"error\":\"load_game failed\"}") : Result};
+	}
+	if (bWait)
+	{
+		TSharedRef<FJsonObject> WaitInfo = MakeShared<FJsonObject>();
+		FString WaitErr;
+		if (!McpInternal::WaitForWorldTransition(WaitTimeoutSec, WaitInfo, WaitErr))
+		{
+			TSharedRef<FJsonObject> ErrObj = MakeShared<FJsonObject>();
+			ErrObj->SetStringField(TEXT("error"), TEXT("world_transition_timeout"));
+			ErrObj->SetStringField(TEXT("message"), WaitErr);
+			ErrObj->SetStringField(TEXT("loading"), LoadedSaveName);
+			ErrObj->SetStringField(TEXT("sessionName"), LoadedSessionName);
+			return {true, FinishJson(ErrObj)};
+		}
+		WaitInfo->SetBoolField(TEXT("ok"), true);
+		WaitInfo->SetBoolField(TEXT("waited"), true);
+		WaitInfo->SetStringField(TEXT("loaded"), LoadedSaveName);
+		return {false, FinishJson(WaitInfo)};
+	}
 	return {Result.StartsWith(TEXT("{\"error")), Result};
 }
 
@@ -4571,7 +4767,7 @@ FMcpToolResult ToolQuitGame(const TSharedPtr<FJsonObject>& Args)
 FString FMcpTools::GetToolsListJson()
 {
 	static const TCHAR* ToolsJsonA = LR"json([
-	{"name":"get_game_info","description":"Current map name and world time.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"get_game_info","description":"Current map name, world time, world transition state, and Advanced Game Settings flag.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"get_player_state","description":"Player position (meters), yaw, health, velocity.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"list_buildables","description":"List built machines/structures with class and location. Args: max (int, default 100).","inputSchema":{"type":"object","properties":{"max":{"type":"integer"}}}},
 	{"name":"get_buildables_summary","description":"Histogram of all built objects grouped by class name, sorted by count.","inputSchema":{"type":"object","properties":{}}},
@@ -4600,7 +4796,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"wire","description":"Connect two power sockets. Paid modes use the unlocked Power Line recipe. An existing connection is never charged again. Unpaid wiring is the default. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage","depot","worker"],"default":"none","description":"With a worker name, omission charges the worker. Otherwise omission is free."},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x1","y1","z1","x2","y2","z2"]},"_meta":{"satisfactory-mcp/cheatArguments":{"charge_from":{"equals":"none","default":"none","defaultWhenPresent":{"worker":"worker"}}}}},
 	{"name":"get_machine_status","description":"Factories near a point with power, production, recipe products and connections. Set include_inventory=true to include machine input/output stacks if present.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"class":{"type":"string"},"limit":{"type":"integer"},"include_inventory":{"type":"boolean"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"power_check","description":"Power diagnostics near point (sorted closest first): generators (canStart, capacity MW, activeProduction, hasFuel, fuelAmount) and consumers (actual vs target MW; 0 actual = unpowered or idle). Always returns totalMatched, returned, truncated, per-list counts, and generator byType subtotals (count, fueled, running, capacityMW, producedMW) over ALL matched generators before limit/offset pagination. Args: near_x, near_y, radius_m (default 80), limit (1-200, default 50 per list), offset (default 0).","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"radius_m":{"type":"number","default":80},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"offset":{"type":"integer","minimum":0,"default":0}},"required":["near_x","near_y"]}},
-	{"name":"dismantle","description":"Dismantle a buildable or reachable starting pod and send its native refund to player, storage or Depot. apply=false previews the target. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"},"refund_to":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"force":{"equals":true,"default":false}}}}
+	{"name":"dismantle","description":"Dismantle a buildable, reachable starting pod, or crash site wreck debris and send its native refund to player, storage, Depot or worker. apply=false previews the target. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"name":{"type":"string"},"apply":{"type":"boolean"},"force":{"type":"boolean"},"refund_to":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"force":{"equals":true,"default":false}}}}
 ])json";
 	static const TCHAR* ToolsJsonRailroad = LR"json(
 	,{"name":"list_trains","description":"List all trains on the railroad network: train name, self-driving status, vehicles, current stop, and configured timetable stops with rules and wait durations. Args: limit (default 50).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
@@ -4609,12 +4805,12 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"capture_view","description":"Render one image from any camera position without moving the player. Brightness auto uses simulated daylight for dark nighttime views. Off preserves original lighting. Day always uses simulated daylight. The reply reports brightnessApplied. mode 'perspective' (default): camera at x,y,z (meters) looking yaw/pitch (deg) with fov; omitted values come from the player camera. mode 'top_down': orthographic map-style view straight down centered on x,y (default: player), covering span_m meters across (default 100), from height_m above z (default 150); result includes metersPerPixel. Only streamed-in areas near the player render in full detail. Args: mode, x,y,z, yaw, pitch, fov, span_m, height_m, width/height (render px, default 1280x720), clear (bool: disable fog/clouds), exposure (EV bias for manual exposure; the game's post-process may override it), auto_levels (bool, default false: stretch brightness after display color conversion), max_width, format, quality.","inputSchema":{"type":"object","properties":{"brightness":{"type":"string","enum":["auto","off","day"],"default":"auto"},"mode":{"type":"string","enum":["perspective","top_down"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"pitch":{"type":"number"},"fov":{"type":"number"},"span_m":{"type":"number"},"height_m":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"},"clear":{"type":"boolean"},"exposure":{"type":"number"},"auto_levels":{"type":"boolean"},"max_width":{"type":"integer"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"}}}},
 	{"name":"save_game","description":"Save the game now through the game's own save system (host only). Writes to the normal save folder; it shows up in Load Game. Args: name (save file name; default '<session>_mcp', overwritten each time).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},
 	{"name":"list_saves","description":"List save files, newest first: saveName, sessionName, savedAt, playHours. Args: session (substring filter), limit (default 20).","inputSchema":{"type":"object","properties":{"session":{"type":"string"},"limit":{"type":"integer"}}}},
-	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Returns when loading starts; poll get_game_info until it answers again.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"}}}},
+	{"name":"load_game","description":"Load a save (from the main menu or in-game). Args: name (exact saveName from list_saves) or session (newest save in that session); neither = newest save overall. Set wait=true to wait until the new world has an active pawn (optional wait_timeout_s, default 120). While loading, world-changing tools fail cleanly with world_transition_in_progress.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"session":{"type":"string"},"wait":{"type":"boolean","default":false},"wait_timeout_s":{"type":"number","minimum":5,"maximum":300,"default":120}}}},
 	{"name":"quit_game","description":"Exit the game cleanly. Args: save_first (bool; saves via save_game first and aborts the quit if saving fails), name (save name when save_first).","inputSchema":{"type":"object","properties":{"save_first":{"type":"boolean"},"name":{"type":"string"}}}},
 	{"name":"set_train_self_driving","description":"Enable or disable self-driving for a specific train by name. Args: train_name (string), enabled (bool, default true).","inputSchema":{"type":"object","properties":{"train_name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["train_name"]}}
 )json";
 	static const TCHAR* ToolsJsonProgression = LR"json(
-	,{"name":"new_game","description":"Create a new game session and travel into it (works from the main menu or in-game). Args: session_name (required), starting_location (default 'Grass Fields'; e.g. 'Grass Fields', 'Rocky Desert', 'Northern Forest', 'Dune Desert'), skip_onboarding (bool, default true), map_asset (optional full soft object path). Poll get_game_info until inMainMenu=false and hasPawn=true.","inputSchema":{"type":"object","properties":{"session_name":{"type":"string"},"starting_location":{"type":"string"},"skip_onboarding":{"type":"boolean"},"map_asset":{"type":"string"}},"required":["session_name"]},"_meta":{"satisfactory-mcp/cheatArguments":{"skip_onboarding":{"equals":true,"default":true}}}},
+	,{"name":"new_game","description":"Create a new game session and travel into it (works from the main menu or in-game). Args: session_name (required), starting_location (default 'Grass Fields'; e.g. 'Grass Fields', 'Rocky Desert', 'Northern Forest', 'Dune Desert'), skip_onboarding (bool, default true), creature_hostility ('default'|'passive'|'retaliate'), map_asset (optional full soft object path), wait (bool, default false: wait until the new world has an active pawn), wait_timeout_s (default 120).","inputSchema":{"type":"object","properties":{"session_name":{"type":"string"},"starting_location":{"type":"string"},"skip_onboarding":{"type":"boolean"},"creature_hostility":{"type":"string","enum":["default","passive","retaliate"]},"map_asset":{"type":"string"},"wait":{"type":"boolean","default":false},"wait_timeout_s":{"type":"number","minimum":5,"maximum":300,"default":120}},"required":["session_name"]},"_meta":{"satisfactory-mcp/cheatArguments":{"skip_onboarding":{"equals":true,"default":true}}}},
 	{"name":"get_progression","description":"Snapshot of progression: game phase, active/remaining phase costs, HUB status & active milestone, Space Elevator status & input inventory, and MAM status.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"list_schematics","description":"List game schematics (HUB milestones, tutorials, MAM, alternates, AWESOME Shop, etc.). Args: type ('all'|'milestone'|'tutorial'|'mam'|'alternate'|'resource_sink'|'hard_drive'|'story'|'customization'|'custom'|'cheat'|'prototype'), tier (int), state ('available'|'purchased'|'locked'|'hidden'), query (substring), include_unlocks (bool), limit (default 100, max 1000).","inputSchema":{"type":"object","properties":{"type":{"type":"string"},"tier":{"type":"integer"},"state":{"type":"string"},"query":{"type":"string"},"include_unlocks":{"type":"boolean"},"limit":{"type":"integer"}}}},
 	{"name":"select_milestone","description":"Select a HUB milestone/tutorial schematic as the active schematic. Args: schematic (class name, display name, or substring).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"}},"required":["schematic"]}},
@@ -4625,7 +4821,11 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_mam_status","description":"Read MAM activation, all research trees and their nodes (costs, state, afford/initiate flags), completed research, and unclaimed hard drives. Args: tree (optional substring), include_nodes (bool, default true).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"include_nodes":{"type":"boolean"}}}},
 	{"name":"start_mam_research","description":"Start a MAM research node (or hard drive research) using items from player inventory. Args: schematic (required: class/display/substring), tree (optional tree filter). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"tree":{"type":"string"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["schematic"]}},
 	{"name":"claim_mam_research","description":"Claim completed MAM research (optionally finishing ongoing research timer immediately). Args: schematic (optional; defaults to first completed or ongoing), finish_now (bool, default false).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"finish_now":{"type":"boolean"}}},"_meta":{"satisfactory-mcp/cheatArguments":{"finish_now":{"equals":true,"default":false}}}},
-	{"name":"unlock_mam_tree","description":"[CHEAT] Fast-forward unlock one MAM research tree (or 'all'), optionally unlocking all non-event node schematics inside it. Args: tree (required: name/class substring or 'all'), unlock_all_nodes (bool, default false).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"unlock_all_nodes":{"type":"boolean"}},"required":["tree"]},"_meta":{"satisfactory-mcp/cheat":true}}
+	{"name":"unlock_mam_tree","description":"[CHEAT] Fast-forward unlock one MAM research tree (or 'all'), optionally unlocking all non-event node schematics inside it. Args: tree (required: name/class substring or 'all'), unlock_all_nodes (bool, default false).","inputSchema":{"type":"object","properties":{"tree":{"type":"string"},"unlock_all_nodes":{"type":"boolean"}},"required":["tree"]},"_meta":{"satisfactory-mcp/cheat":true}},
+	{"name":"list_hard_drives","description":"List unclaimed researched hard drives in the MAM library with each drive's index, hardDriveId, reroll availability, and offered alternate schematics and recipes.","inputSchema":{"type":"object","properties":{}}},
+	{"name":"claim_hard_drive","description":"Claim one offered alternate recipe from an unclaimed researched hard drive through the native MAM UI path. Rejects any recipe not offered by that drive. Args: schematic (required: offered schematic or recipe name/class), hard_drive_id or index (optional when only one unclaimed drive offers the schematic).","inputSchema":{"type":"object","properties":{"schematic":{"type":"string"},"hard_drive_id":{"type":"integer"},"index":{"type":"integer","minimum":0}},"required":["schematic"]}},
+	{"name":"rescan_hard_drive","description":"Rescan (reroll) an unclaimed researched hard drive through the native MAM UI path. Enforces the vanilla one-rescan-per-drive rule. Args: hard_drive_id or index (0-based).","inputSchema":{"type":"object","properties":{"hard_drive_id":{"type":"integer"},"index":{"type":"integer","minimum":0}},"anyOf":[{"required":["hard_drive_id"]},{"required":["index"]}]}},
+	{"name":"creature_hostility","description":"Read or set the game's creature hostility option ('default', 'passive', or 'retaliate'). Omit mode to read. Touches no other game or advanced setting, and reports whether Advanced Game Settings is enabled on the save.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["default","passive","retaliate"]}}}}
 )json";
 	FString BStr = FString(ToolsJsonB).TrimEnd();
 	if (BStr.EndsWith(TEXT("]"))) {
@@ -4647,7 +4847,7 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonCommerce = LR"json(
 	,{"name":"get_sink_status","description":"Read AWESOME Sink point balances, the next coupon threshold, and available coupons.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"claim_sink_coupons","description":"Print coupons at the AWESOME Sink near x,y,z and collect them into the player inventory. Coupons that cannot fit stay in the sink. Supply worker to receive the items there.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"count":{"type":"integer","minimum":1,"maximum":10000},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z"]}},
-	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the player inventory. Item rewards (part bundles) land in the shop's own inventory, listed as shopInventory; move them with transfer_items from slot shop. Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","schematic"]}},
+	{"name":"buy_sink_schematic","description":"Buy an exact schematic class or display name at the nearby AWESOME Shop using coupons in the selected wallet. Optional count (1-100, default 1) buys multiple repeatable part bundles in one call. Refuses without spending coupons if the 30-slot shop inventory cannot fit the purchase. Item rewards land in shopInventory; move them with transfer_items from slot shop. Select player, storage, Depot or worker with charge_from.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"schematic":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":100,"default":1},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x","y","z","schematic"]}},
 	{"name":"get_depot_status","description":"Read the global Dimensional Depot contents, uploader count, upload time and stack limit.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"withdraw_depot","description":"Withdraw items from the Dimensional Depot to the player inventory. Returns the quantity that fit and the resulting depot and inventory counts. Supply worker to receive the items there.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["item"]}}
 	)json";
@@ -4655,7 +4855,7 @@ FString FMcpTools::GetToolsListJson()
 	,{"name":"construct_test","description":"[CHEAT] Diagnose construction by bypassing placement and cost.","_meta":{"satisfactory-mcp/cheat":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["query","x","y","z"]}},
 	{"name":"hand_mine","description":"Start, check or cancel a timed job mining a nearby resource node or deposit into the pioneer inventory. Coordinates in meters. With worker, measure reach from that body and use its inventory. Use until.count for extracted items or until.inventory for a total instead of cycles.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"worker":{"type":"string","minLength":1,"maxLength":32},"until":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":10000},"inventory":{"type":"integer","minimum":1,"maximum":10000}},"oneOf":[{"required":["count"]},{"required":["inventory"]}]}}}},
 	{"name":"hand_craft","description":"Start, check or cancel a timed job crafting an unlocked recipe at a reachable Crafting Bench or Equipment Workshop. With worker, measure reach from that body and use its inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"cycles":{"type":"integer","minimum":1,"maximum":1000,"default":1},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"recipe":{"type":"string"},"worker":{"type":"string","minLength":1,"maxLength":32}}}},
-	{"name":"gather","description":"Collect a nearby pickup, harvest hand-pickable foliage, or open and collect crash-site loot. survey shows nearby target coordinates. Supply worker to use its inventory by default; it cannot select the player wallet. With worker, measure reach from that body and use its inventory. Timed worker pickups also accept status and cancel.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"kind":{"type":"string","enum":["pickup","foliage","crash_site","survey"],"default":"pickup"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
+	{"name":"gather","description":"Collect a nearby pickup, harvest hand-pickable foliage, open and collect crash-site loot (paying item costs from worker/storage/player/depot wallet through the native pod path), or dismantle crash-site wreck debris (crash_debris). survey shows nearby target coordinates including crash sites and debris. Supply worker to use its inventory by default; it cannot select the player wallet. Timed worker pickups also accept status and cancel.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"kind":{"type":"string","enum":["pickup","foliage","crash_site","crash_debris","survey"],"default":"pickup"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"}}}},
 	{"name":"initialize_starting_inventory","description":"[CHEAT] Grant the fixed starter kit in a world crate once per save.","inputSchema":{"type":"object","properties":{}},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"transfer_items","description":"Move actual item stacks between worker inventories, storage, a world crate, the AWESOME Shop's purchased items (from slot shop) and factory slots.","inputSchema":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","crate","worker","output","shop"]},"radius_m":{"type":"number","default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["slot"],"if":{"properties":{"slot":{"const":"worker"}}},"then":{"required":["worker"]},"else":{"required":["x","y","z"]}},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"slot":{"type":"string","enum":["storage","worker","input","fuel"]},"radius_m":{"type":"number","default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["slot"],"if":{"properties":{"slot":{"const":"worker"}}},"then":{"required":["worker"]},"else":{"required":["x","y","z"]}},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":10000,"default":1}},"required":["from","to","item"]}},
 	{"name":"spawn_worker","description":"Spawn a named, empty pioneer stand-in in this save. Capacity starts at five and grows by two per unlocked Project Assembly phase. Supply all three coordinates in meters for explicit placement or omit all to spawn nearby. Icon defaults to person. Valid icons: person, mining, build, logistics, gather, power, scout.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":32},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"icon":{"type":"string","enum":["person","mining","build","logistics","gather","power","scout"]}},"required":["name"]}},
@@ -4667,18 +4867,18 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"open_worker_menu","description":"Open, refresh, or close the in-game J worker teleport overlay menu and return the current destination entries.","inputSchema":{"type":"object","properties":{"open":{"type":"boolean","default":true,"description":"True to open or refresh the menu; false to close it."}},"required":[]}}
 )json";
 	static const TCHAR* ToolsJsonForeman = LR"json(,
-	{"name":"worker_queue","description":"Append or replace save-persistent worker jobs. A failed job pauses with its reason. Append an empty jobs array to retry, or replace it to clear the queue. Repeat is the total number of passes; forever is allowed.","inputSchema":{"type":"object","properties":{"worker":{"type":"string"},"jobs":{"type":"array","maxItems":128,"items":{"oneOf":[{"type":"object","properties":{"type":{"const":"move"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"mode":{"type":"string","enum":["walk","jump"]}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"mine"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"until":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":10000},"inventory":{"type":"integer","minimum":1,"maximum":10000}},"oneOf":[{"required":["count"]},{"required":["inventory"]}]}},"required":["type","x","y","z","until"]},{"type":"object","properties":{"type":{"const":"craft"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":1000}},"required":["type","x","y","z","recipe","count"]},{"type":"object","properties":{"type":{"const":"gather"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site"]}}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"deposit"},"endpoint":{"type":"object","properties":{"slot":{"type":"string","enum":["worker","storage","crate","output","input","fuel"]},"worker":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["slot"]},"item":{"type":"string"},"count":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"all"}]}},"required":["type","endpoint","item","count"]},{"type":"object","properties":{"type":{"const":"withdraw"},"endpoint":{"type":"object","properties":{"slot":{"type":"string","enum":["worker","storage","crate","output","input","fuel"]},"worker":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["slot"]},"item":{"type":"string"},"count":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"all"}]}},"required":["type","endpoint","item","count"]},{"type":"object","properties":{"type":{"const":"refuel"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5000},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"wait"},"seconds":{"type":"number","minimum":0,"maximum":86400}},"required":["type","seconds"]}]}},"mode":{"type":"string","enum":["append","replace"],"default":"append"},"repeat":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"forever"}]}},"required":["worker","jobs"]}},
-	{"name":"gather_area","description":"Run a timed sweep of reachable world targets within the requested radius. Default kinds are pickup and foliage. Worker is optional. Poll or cancel with action and the same worker.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site"]}},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":[]}},
+	{"name":"worker_queue","description":"Append or replace save-persistent worker jobs. A failed job pauses with its reason. Append an empty jobs array to retry, or replace it to clear the queue. Repeat is the total number of passes; forever is allowed.","inputSchema":{"type":"object","properties":{"worker":{"type":"string"},"jobs":{"type":"array","maxItems":128,"items":{"oneOf":[{"type":"object","properties":{"type":{"const":"move"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"mode":{"type":"string","enum":["walk","jump"]}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"mine"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"until":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":10000},"inventory":{"type":"integer","minimum":1,"maximum":10000}},"oneOf":[{"required":["count"]},{"required":["inventory"]}]}},"required":["type","x","y","z","until"]},{"type":"object","properties":{"type":{"const":"craft"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"recipe":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":1000}},"required":["type","x","y","z","recipe","count"]},{"type":"object","properties":{"type":{"const":"gather"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site","crash_debris"]}}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"deposit"},"endpoint":{"type":"object","properties":{"slot":{"type":"string","enum":["worker","storage","crate","output","input","fuel"]},"worker":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["slot"]},"item":{"type":"string"},"count":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"all"}]}},"required":["type","endpoint","item","count"]},{"type":"object","properties":{"type":{"const":"withdraw"},"endpoint":{"type":"object","properties":{"slot":{"type":"string","enum":["worker","storage","crate","output","input","fuel"]},"worker":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["slot"]},"item":{"type":"string"},"count":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"all"}]}},"required":["type","endpoint","item","count"]},{"type":"object","properties":{"type":{"const":"refuel"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5000},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["type","x","y","z"]},{"type":"object","properties":{"type":{"const":"wait"},"seconds":{"type":"number","minimum":0,"maximum":86400}},"required":["type","seconds"]}]}},"mode":{"type":"string","enum":["append","replace"],"default":"append"},"repeat":{"oneOf":[{"type":"integer","minimum":1,"maximum":10000},{"const":"forever"}]}},"required":["worker","jobs"]}},
+	{"name":"gather_area","description":"Run a timed sweep of reachable world targets within the requested radius. Default kinds are pickup and foliage; include crash_site and/or crash_debris for drop pods and wreck debris. Worker is optional. Poll or cancel with action and the same worker.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"kinds":{"type":"array","items":{"type":"string","enum":["pickup","foliage","crash_site","crash_debris"]}},"action":{"type":"string","enum":["start","status","cancel"],"default":"start"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":[]}},
 	{"name":"refuel_generators","description":"Top up compatible generator item inventories from a paid wallet near x,y,z. count is the desired units per generator, default 100. radius_m defaults to 3.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"},"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5000},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["x","y","z"]}},
 	{"name":"build_row","description":"Pay for an evenly spaced row, then set an optional recipe and link adjacent conveyor ports or a local power-pole row. An aggregate check reserves link materials first; only successfully built parts are charged.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":32},"spacing_m":{"type":"number"},"direction_deg":{"type":"number"},"yaw":{"type":"number"},"recipe":{"type":"string"},"belt":{"type":"string"},"power":{"type":"boolean"},"power_offset_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","worker","storage","depot"]},"worker":{"type":"string"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number"}},"required":["query","x","y","z","count","spacing_m"]}},
 	{"name":"factory_overview","description":"Read grouped production, power circuits (with circuit-wide powerStorage: units, storedMWh, capacityMWh, netChargeMW where + is charging and - is discharging, percentFull; omitted when a circuit has no storage), generator fuel, storage totals and progression in one call. Optional near and radius_m filter factory data; progression and per-circuit powerStorage stay circuit-wide/global.","inputSchema":{"type":"object","properties":{"near":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"radius_m":{"type":"number"}},"required":[]}}
 )json";
 	static const TCHAR* ToolsJsonBlueprints = LR"json(,
-	{"name":"blueprint_capture","description":"Read-only capture of existing buildables (machines, splitters, mergers, poles, storages, belts, lifts, pipes, wires, and optional foundations) into a named blueprint saved under Saved/SatisfactoryMCP/Blueprints. Specify anchor+radius_m or ids[]. Records class, recipe, clock, shards, somersloops, smart-splitter rules, relative transform, and piece-to-piece connections; marks uncapturable or external links.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","minimum":1,"maximum":200,"default":30},"ids":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},"include_foundations":{"type":"boolean","default":false},"overwrite":{"type":"boolean","default":true}},"required":["name"]}},
+	{"name":"blueprint_capture","description":"Read-only capture of existing buildables (machines, splitters, mergers, poles, storages, belts, lifts, pipes, wires, and optional foundations) into a named blueprint saved under Saved/SatisfactoryMCP/Blueprints. Specify anchor+radius_m or ids[]. Records class, recipe, clock, shards, somersloops, smart-splitter rules, relative transform, and piece-to-piece connections; marks uncapturable or external links. Errors instead of truncating if selection exceeds 256 pieces or 512 links.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","minimum":1,"maximum":200,"default":30},"ids":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"string"}},"include_foundations":{"type":"boolean","default":false},"overwrite":{"type":"boolean","default":true}},"required":["name"]}},
 	{"name":"blueprint_list","description":"List saved blueprints from Saved/SatisfactoryMCP/Blueprints with piece, belt, pipe, and wire counts.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}}},
 	{"name":"blueprint_get","description":"Read a saved blueprint JSON by name from Saved/SatisfactoryMCP/Blueprints.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"]}},
-	{"name":"blueprint_preview","description":"Dry-run a saved blueprint (by name) or inline blueprint JSON at anchor x,y,z, yaw (multiple of 90 deg), and optional repeat {count, step}. Reports per-piece ground height, floor type, overlap, connection snap feasibility, unlock requirements (including FICSIT Blueprints), and total cost vs chosen wallet. Changes nothing.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":16,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}},
-	{"name":"blueprint_place","description":"Run blueprint_preview first and, only if all pieces and unlocks (including FICSIT Blueprints) pass, place all copies through normal paid build paths (foundations, machines, splitters, poles, recipes, shards/somersloops, clocks, belts, pipes, wires) and verify counts and connections. On mid-way failure, dismantles what this call placed with normal refunds and reports any leftover.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":16,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}}
+	{"name":"blueprint_preview","description":"Dry-run a saved blueprint (by name) or inline blueprint JSON at anchor x,y,z, yaw (multiple of 90 deg), and optional repeat {count, step} (up to 32 copies / 1024 total pieces). Reports per-piece ground height, floor type, full foundation footprint coverage, overlap, connection snap feasibility, unlock requirements (including FICSIT Blueprints), and total cost vs chosen wallet. Changes nothing.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":32,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}},
+	{"name":"blueprint_place","description":"Run blueprint_preview first and, only if all pieces and unlocks (including FICSIT Blueprints) pass, place all copies (up to 32 copies / 1024 total pieces) through normal paid build paths (foundations, machines, splitters, poles, recipes, shards/somersloops, clocks, belts, pipes, wires) and verify counts and connections. On mid-way failure, dismantles what this call placed with normal refunds and reports any leftover.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":32,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}}
 )json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
 		+ FString(ToolsJsonProgression) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + TEXT("]");
@@ -4687,6 +4887,14 @@ FString FMcpTools::GetToolsListJson()
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue)
 {
 	const TSharedPtr<FJsonObject> Args = ParseArgs(ParamsJson);
+
+	// Reject world-touching calls cleanly while load_game / new_game or map teardown is in flight.
+	const bool bAllowedDuringTransition = (ToolName == TEXT("get_game_info")
+		|| ToolName == TEXT("blueprint_list") || ToolName == TEXT("blueprint_get"));
+	if (!bAllowedDuringTransition && CheckWorldTransitionInProgress())
+	{
+		return {true, TEXT("{\"error\":\"world_transition_in_progress\",\"message\":\"a world load or new_game transition is in progress; poll get_game_info until worldTransitionInProgress is false and hasPawn is true\"}")};
+	}
 
 	if (Args->HasField(TEXT("worker")))
 	{
@@ -4746,28 +4954,40 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 
 	if (ToolName == TEXT("get_game_info"))
 	{
+		if (GMapLoading.load() || GWorldTearingDown.load())
+		{
+			const FString LoadingReply = FString::Printf(
+				TEXT("{\"mapName\":\"\",\"worldId\":%u,\"worldTimeSeconds\":0.0,\"gameMode\":\"loading\",\"sessionName\":\"\",\"inMainMenu\":false,\"hasPlayerController\":false,\"hasPawn\":false,\"worldTransitionInProgress\":true,\"startingInventoryUsed\":false,\"advancedGameSettingsEnabled\":false,\"modBuildTime\":\"%s\"}"),
+				GLastWorldId.load(), ANSI_TO_TCHAR(__DATE__ " " __TIME__));
+			return {false, LoadingReply};
+		}
 		FString Result;
 		if (!RunOnGameThread([&Result]()
 			{
+				const auto Snap = CaptureTransitionSnapshotOnGameThread();
+				if (GTransitionActive.load() && McpRouteHelpers::IsWorldTransitionComplete(Snap))
+				{
+					GTransitionActive.store(false);
+				}
+				const bool bTransitioning = McpRouteHelpers::ShouldRejectDuringTransition(CaptureTransitionSnapshotOnGameThread());
 				UWorld* World = GetGameWorld();
-				Result = World
-					? [World]()
+				Result = (World && IsValid(World) && !World->bIsTearingDown)
+					? [World, bTransitioning]()
 					{
-						static TWeakObjectPtr<UWorld> LastWorld;
-						static uint32 WorldId = 0;
-						if (LastWorld.Get() != World)
-						{
-							LastWorld = World;
-							++WorldId;
-						}
+						const uint32 WorldId = TrackWorldIdOnGameThread(World);
 						const AGameModeBase* GM = World->GetAuthGameMode();
 						const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
 						const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
 						const bool bPawn = PC && PC->GetPawn();
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
-						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"startingInventoryUsed\":%s,\"modBuildTime\":\"%s\"}"),
-							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)), bMenu ? TEXT("true") : TEXT("false"),
-							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"), StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"),
+						const bool bAgs = !bMenu && McpInternal::IsAdvancedGameSettingsEnabled(World);
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"worldTransitionInProgress\":%s,\"startingInventoryUsed\":%s,\"advancedGameSettingsEnabled\":%s,\"modBuildTime\":\"%s\"}"),
+							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)),
+							bMenu ? TEXT("true") : TEXT("false"),
+							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"),
+							bTransitioning ? TEXT("true") : TEXT("false"),
+							StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"),
+							bAgs ? TEXT("true") : TEXT("false"),
 							ANSI_TO_TCHAR(__DATE__ " " __TIME__));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
@@ -4989,6 +5209,22 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolUnlockMamTree(Args);
 	}
+	if (ToolName == TEXT("list_hard_drives"))
+	{
+		return ToolListHardDrives(Args);
+	}
+	if (ToolName == TEXT("claim_hard_drive"))
+	{
+		return ToolClaimHardDrive(Args);
+	}
+	if (ToolName == TEXT("rescan_hard_drive"))
+	{
+		return ToolRescanHardDrive(Args);
+	}
+	if (ToolName == TEXT("creature_hostility"))
+	{
+		return ToolCreatureHostility(Args);
+	}
 
 	FMcpToolResult Unknown;
 	Unknown.bIsError = true;
@@ -4998,6 +5234,102 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 
 namespace McpInternal
 {
+	void InitWorldTransitionHooks()
+	{
+		if (!GPreLoadMapHandle.IsValid())
+		{
+			GPreLoadMapHandle = FCoreUObjectDelegates::PreLoadMap.AddStatic(&OnPreLoadMapCallback);
+		}
+		if (!GPostLoadMapHandle.IsValid())
+		{
+			GPostLoadMapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddStatic(&OnPostLoadMapCallback);
+		}
+		if (!GWorldTearDownHandle.IsValid())
+		{
+			GWorldTearDownHandle = FWorldDelegates::OnWorldBeginTearDown.AddStatic(&OnWorldBeginTearDownCallback);
+		}
+	}
+
+	void ShutdownWorldTransitionHooks()
+	{
+		if (GPreLoadMapHandle.IsValid())
+		{
+			FCoreUObjectDelegates::PreLoadMap.Remove(GPreLoadMapHandle);
+			GPreLoadMapHandle.Reset();
+		}
+		if (GPostLoadMapHandle.IsValid())
+		{
+			FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(GPostLoadMapHandle);
+			GPostLoadMapHandle.Reset();
+		}
+		if (GWorldTearDownHandle.IsValid())
+		{
+			FWorldDelegates::OnWorldBeginTearDown.Remove(GWorldTearDownHandle);
+			GWorldTearDownHandle.Reset();
+		}
+		GTransitionActive.store(false);
+		GMapLoading.store(false);
+		GWorldTearingDown.store(false);
+	}
+
+	void BeginWorldTransition(UWorld* OldWorld, const FString&)
+	{
+		if (OldWorld) TrackWorldIdOnGameThread(OldWorld);
+		GTransitionStartPostLoadCount.store(GPostLoadMapCount.load());
+		GTransitionStartTime.store(FPlatformTime::Seconds());
+		GTransitionActive.store(true);
+	}
+
+	void CancelWorldTransition()
+	{
+		GTransitionActive.store(false);
+	}
+
+	bool IsWorldTransitionInProgress()
+	{
+		return CheckWorldTransitionInProgress();
+	}
+
+	bool WaitForWorldTransition(double TimeoutSec, TSharedRef<FJsonObject>& OutInfo, FString& OutError)
+	{
+		const double Start = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - Start < TimeoutSec)
+		{
+			if (!CheckWorldTransitionInProgress())
+			{
+				bool bReady = false;
+				::RunOnGameThread([&]()
+				{
+					UWorld* World = ::GetGameWorld();
+					if (!World || !IsValid(World) || World->bIsTearingDown) return;
+					const AGameModeBase* GM = World->GetAuthGameMode();
+					const FString GMName = GM ? GM->GetClass()->GetName() : FString(TEXT("none"));
+					const APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+					const bool bPawn = PC && PC->GetPawn();
+					const bool bMenu = GMName.Contains(TEXT("Menu"));
+					if (!bMenu && bPawn)
+					{
+						const uint32 WorldId = TrackWorldIdOnGameThread(World);
+						OutInfo->SetStringField(TEXT("mapName"), World->GetMapName());
+						OutInfo->SetNumberField(TEXT("worldId"), WorldId);
+						OutInfo->SetNumberField(TEXT("worldTimeSeconds"), World->GetTimeSeconds());
+						OutInfo->SetStringField(TEXT("sessionName"), SaveSessionName(GM));
+						OutInfo->SetBoolField(TEXT("inMainMenu"), false);
+						OutInfo->SetBoolField(TEXT("hasPawn"), true);
+						OutInfo->SetBoolField(TEXT("worldTransitionInProgress"), false);
+						OutInfo->SetBoolField(TEXT("advancedGameSettingsEnabled"), IsAdvancedGameSettingsEnabled(World));
+						OutInfo->SetNumberField(TEXT("waitSeconds"), FPlatformTime::Seconds() - Start);
+						bReady = true;
+					}
+				}, 15.f);
+				if (bReady) return true;
+			}
+			FPlatformProcess::Sleep(0.05f);
+		}
+		OutError = FString::Printf(TEXT("world did not finish loading with an active pawn within %.0fs"), TimeoutSec);
+		return false;
+	}
+
 	UWorld* GetGameWorld() { return ::GetGameWorld(); }
 	bool RunOnGameThread(TFunction<void()> Fn, float TimeoutSec) { return ::RunOnGameThread(MoveTemp(Fn), TimeoutSec); }
 	AFGBuildableFactory* FindFactoryNear(UWorld* World, const FVector& At, double RadiusCm) { return ::FindFactoryNear(World, At, RadiusCm); }

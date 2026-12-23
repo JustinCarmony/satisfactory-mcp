@@ -87,6 +87,17 @@ namespace McpInternal
 	float ReflectFloatField(UObject* Obj, const TCHAR* Field, float DefaultVal = 0.f);
 	uint8 ReflectByteField(UObject* Obj, const TCHAR* Field, uint8 DefaultVal = 0);
 	FText ReflectTextField(UObject* Obj, const TCHAR* Field);
+	TArray<FItemAmount> ReflectItemAmountArray(UObject* Obj, const TCHAR* Field);
+
+	void InitWorldTransitionHooks();
+	void ShutdownWorldTransitionHooks();
+	void BeginWorldTransition(UWorld* OldWorld, const FString& Kind);
+	void CancelWorldTransition();
+	bool IsWorldTransitionInProgress();
+	bool WaitForWorldTransition(double TimeoutSec, TSharedRef<FJsonObject>& OutInfo, FString& OutError);
+	bool IsAdvancedGameSettingsEnabled(UWorld* World);
+	bool ApplyCreatureHostilityForNewGame(UWorld* World, const FString& ModeStr, FString& OutError,
+		struct FCreateNewGameParameters& InOutParams, FString& OutManager, FString& OutOptionId);
 
 	FString ItemName(TSubclassOf<UFGItemDescriptor> Cls);
 	TSharedPtr<FJsonObject> StackToJson(const FInventoryStack& S);
@@ -113,6 +124,10 @@ FMcpToolResult ToolGetMamStatus(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolStartMamResearch(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolClaimMamResearch(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolUnlockMamTree(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolListHardDrives(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolClaimHardDrive(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolRescanHardDrive(const TSharedPtr<FJsonObject>& Args);
+FMcpToolResult ToolCreatureHostility(const TSharedPtr<FJsonObject>& Args);
 
 FMcpToolResult ToolTransferMachineItem(const TSharedPtr<FJsonObject>& Args);
 FMcpToolResult ToolConfigureMachine(const TSharedPtr<FJsonObject>& Args);
