@@ -78,7 +78,7 @@ def verify(scenario, evidence, save):
         check(test_worker["name"] == name, test_worker)
         workers = scenario.call("list_workers", {"verbose": True})["workers"]
         worker = next(row for row in workers if row["name"] == name)
-        offset = {"x": -6, "y": -5, "z": 4}
+        offset = {"x": -7, "y": -4, "z": 8}
         followed = scenario.call("follow_camera", {"target": name, "offset": offset, "lerp_s": 1})
         check(followed["mode"] == "follow", followed)
 
@@ -89,7 +89,7 @@ def verify(scenario, evidence, save):
                            timeout=8)
 
         wait_for_follow(worker)
-        jump = {**xyz(worker), "x": worker["x"] + 7}
+        jump = {**xyz(worker), "x": worker["x"] - 6, "y": worker["y"] + 8}
         scenario.call("worker_move", {"worker": name, **jump, "mode": "jump"})
         wait_for_follow(jump)
         screenshot(scenario, evidence, "04-follow-viewport.jpg")

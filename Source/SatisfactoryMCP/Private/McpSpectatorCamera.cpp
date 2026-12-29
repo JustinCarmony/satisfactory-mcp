@@ -378,6 +378,8 @@ namespace
 					return;
 				}
 				State.Camera = Actor;
+				// Frame shots to the actual viewport, including ultrawide displays.
+				Actor->GetCameraComponent()->bConstrainAspectRatio = false;
 				State.ApplyPose();
 				PC->SetViewTargetWithBlend(Actor, 0.f);
 			}
