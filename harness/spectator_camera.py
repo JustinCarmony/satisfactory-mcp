@@ -37,6 +37,7 @@ def idle(scenario):
 
 def verify(scenario, evidence, save):
     initial_world = scenario.bind()
+    idle(scenario)
     pioneer = scenario.call("get_player_state", {"verbose": True})
     inventory = scenario.inventory()
     here = xyz(pioneer["positionMeters"])
@@ -52,7 +53,6 @@ def verify(scenario, evidence, save):
     check("exactly one" in invalid.get("error", ""), invalid)
 
     before = screenshot(scenario, evidence, "01-pioneer-before.jpg")
-    idle(scenario)
     try:
         started = scenario.call("set_spectator_camera", args)
         check(started["active"] and started["mode"] == "fixed" and not started["yielded"], started)
@@ -98,6 +98,8 @@ def verify(scenario, evidence, save):
             check(not scenario.call("release_camera")["active"])
         released = screenshot(scenario, evidence, "05-pioneer-restored.jpg")
         check(distance(released, before) < 0.15, released, before)
+        for field in ("yaw", "pitch", "fov"):
+            check(abs(released[field] - before[field]) < 0.2, released, before)
         after = scenario.call("get_player_state", {"verbose": True})
         check(distance(here, after["positionMeters"]) < 0.12, pioneer, after)
         check(abs(pioneer["yawDegrees"] - after["yawDegrees"]) < 0.1, pioneer, after)
