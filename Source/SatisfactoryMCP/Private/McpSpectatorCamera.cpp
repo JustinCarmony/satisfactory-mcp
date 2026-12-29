@@ -318,12 +318,16 @@ namespace
 	AActor* ResolveTarget(UWorld* World, const FString& Name)
 	{
 		if (auto* Worker = McpInternal::FindWorker(World, Name)) return Worker;
+		if (Name.Contains(TEXT(".")))
+		{
+			AActor* Actor = FindObject<AActor>(nullptr, *Name);
+			return IsValid(Actor) && Actor->GetWorld() == World && Actor != Spectator().Camera.Get() ? Actor : nullptr;
+		}
 		AActor* Match = nullptr;
 		for (TActorIterator<AActor> It(World); It; ++It)
 		{
 			AActor* Actor = *It;
 			if (Actor == Spectator().Camera.Get()) continue;
-			if (Actor->GetPathName() == Name) return Actor;
 			if (Actor->GetName() == Name)
 			{
 				if (Match) return nullptr;
@@ -452,16 +456,6 @@ namespace McpSpectatorCamera
 		if (State.Input && FSlateApplication::IsInitialized())
 			FSlateApplication::Get().UnregisterInputPreProcessor(State.Input);
 		State = FCameraState{};
-	}
-
-	const TCHAR* ToolsJson()
-	{
-		return LR"json(,
-	{"name":"set_spectator_camera","description":"Take the local viewport after the configured idle interval (default 120 seconds). Coordinates are in meters and rotation in degrees. Give a look_at point or explicit rotation. Eases from the current view in 3 seconds by default. Local input instantly restores the pioneer view. Retry explicitly after a refusal or yield.","inputSchema":{"type":"object","$defs":{"point":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"properties":{"pos":{"$ref":"#/$defs/point"},"look_at":{"$ref":"#/$defs/point"},"rotation":{"type":"object","properties":{"pitch":{"type":"number","minimum":-90,"maximum":90},"yaw":{"type":"number","minimum":-360,"maximum":360},"roll":{"type":"number","minimum":-360,"maximum":360,"default":0}},"required":["pitch","yaw"]},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3}},"required":["pos"],"oneOf":[{"required":["look_at"]},{"required":["rotation"]}]}},
-	{"name":"follow_camera","description":"Follow a saved worker name or an exact loaded actor name or path in the local viewport. Offset is world-space meters relative to the actor, default (-8,-6,4). Eases in and smooths pursuit. Same idle and local-input rules as set_spectator_camera. Releases when the target disappears.","inputSchema":{"type":"object","properties":{"target":{"type":"string","minLength":1},"offset":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3}},"required":["target"]}},
-	{"name":"release_camera","description":"Immediately restore the pioneer viewport if the mod owns the camera. Safe to repeat.","inputSchema":{"type":"object","properties":{}}},
-	{"name":"get_camera_state","description":"Report viewport camera activity, pose, input yield, and idle time or availability.","inputSchema":{"type":"object","properties":{}}}
-)json";
 	}
 
 	FMcpToolResult Set(const TSharedPtr<FJsonObject>& Args)
