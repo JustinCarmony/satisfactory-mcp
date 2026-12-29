@@ -906,7 +906,8 @@ namespace
 		if (State().InputProcessor.IsValid()) return true;
 		if (!FSlateApplication::IsInitialized()) return false;
 		State().InputProcessor = MakeShared<FMcpWorkerMenuInputProcessor>();
-		FSlateApplication::Get().RegisterInputPreProcessor(State().InputProcessor, 0);
+		// Let the spectator camera see input before the menu consumes its hotkeys.
+	FSlateApplication::Get().RegisterInputPreProcessor(State().InputProcessor, 1);
 		return true;
 	}
 }

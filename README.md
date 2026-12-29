@@ -15,7 +15,7 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 | Factory operation | `set_recipe`, `configure_machine`, `reset_power_fuse`, `transfer_items`, `transfer_machine_item`, `get_player_inventory`, `give_item` |
 | Progression | `get_progression`, `list_schematics`, `select_milestone`, `submit_milestone`, `get_space_elevator`, `submit_space_elevator`, `get_mam_status`, `start_mam_research`, `claim_mam_research`, `list_hard_drives`, `claim_hard_drive`, `rescan_hard_drive`, `unlock_schematic`, `unlock_mam_tree`, `set_phase` |
 | Commerce | `get_sink_status`, `claim_sink_coupons`, `buy_sink_schematic`, `get_depot_status`, `withdraw_depot` |
-| Session and views | `new_game`, `save_game`, `list_saves`, `load_game`, `quit_game`, `creature_hostility`, `screenshot`, `capture_view` |
+| Session and views | `new_game`, `save_game`, `list_saves`, `load_game`, `quit_game`, `creature_hostility`, `screenshot`, `capture_view`, `set_spectator_camera`, `follow_camera`, `release_camera`, `get_camera_state` |
 | Railroad | `list_trains`, `set_train_timetable`, `set_train_self_driving` |
 
 ### Manual work and onboarding
@@ -29,6 +29,26 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 - Creature hostility & world transitions: `creature_hostility(mode?)` reads or sets `FG.PlayerRules.CreatureHostilityMode` (`"default"`, `"passive"`, or `"retaliate"`) strictly in the user's `GameUserSettings` (persists across restarts and applies to every save; never touches Advanced Game Settings or creative mode), and `new_game` accepts `creature_hostility`. `get_game_info` reports `advancedGameSettingsEnabled` (`null` when unavailable) and `worldTransitionInProgress`. `load_game` and `new_game` drain briefly for in-flight world calls (refusing with `world_calls_in_flight` if any remain), accept `wait: true` (and `wait_timeout_s`) to wait until the new world has an active pawn, reject world-touching tools during a transition with `world_transition_in_progress`, and auto-expire stuck transition/loading/teardown flags after 120 s so recovery tools (`get_game_info`, `list_saves`, `load_game`, `new_game`, `quit_game`) remain usable.
 - AWESOME Shop & recipes: `buy_sink_schematic` accepts `count` (1–100) for repeatable part bundles and refuses purchases before spending coupons if the 30-slot `shopInventory` would overflow (`shop_inventory_full`). `build`, `build_many`, and `hand_craft` rank exact class > exact display name > partial match and prefer unlocked standard recipes within the same tier (naming locked recipes on error). Blueprint capture errors instead of silently truncating past 256 pieces / 512 links (repeat up to 32 copies / 1024 pieces), and `blueprint_preview` validates each piece's full rotated footprint coverage over blueprint foundations.
 - `initialize_starting_inventory()` creates a nearby crate with 100 Iron Ore, 50 Copper Ore, 50 Limestone, 100 Leaves, and 25 Wood. The reply lists the contents and crate coordinates. The grant flag lives in the save and appears as `startingInventoryUsed` in `get_game_info`. The optional kit counts as a cheat. The same tool reports `modBuildTime` from the loaded binary to help confirm which build the game is running.
+
+### Spectator camera
+
+Use `set_spectator_camera(pos, look_at | rotation, fov?, lerp_s?)` for a fixed shot
+or `follow_camera(target, offset?, fov?, lerp_s?)` for a moving subject. Positions,
+look-at points, and offsets use `{x,y,z}` in world-space meters. Explicit rotation
+uses `{pitch,yaw,roll?}` in degrees. A follow target can be a worker's name or the
+exact object name or path of a loaded actor. The default follow offset is
+`{x:-8,y:-6,z:4}`. Shots ease in over three seconds by default. Pass `lerp_s: 0`
+for a cut. Use a vantage near the pioneer, a worker, or other streamed geometry
+for a fully loaded shot.
+
+The tools take the local viewport after 120 seconds of idle time by default.
+Set `IdleSeconds` (1–3600) under `[SatisfactoryMCP.SpectatorCamera]` in the
+game's `Saved/Config/Windows/Game.ini` and restart to adjust the interval.
+Local input restores the normal view immediately and sets `yielded: true` in
+`get_camera_state()`. A new request is required after a yield or idle refusal.
+`release_camera()` returns the viewport to the pioneer. Travel and shutdown
+discard the camera. The pioneer stays in place, and the camera is excluded from
+saves. `screenshot` captures the live view and `capture_view` renders off-screen.
 
 ### Worker bodies
 
