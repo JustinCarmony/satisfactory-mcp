@@ -1,6 +1,7 @@
 #include "Modules/ModuleManager.h"
 
 #include "McpHttpServer.h"
+#include "McpSpectatorCamera.h"
 #include "McpToolsInternal.h"
 #include "McpWorkerMenu.h"
 
@@ -10,12 +11,14 @@ public:
 	virtual void StartupModule() override
 	{
 		McpInternal::InitWorldTransitionHooks();
-		FMcpHttpServer::Start(8898);
+		McpSpectatorCamera::Startup();
 		McpWorkerMenu::Startup();
+		FMcpHttpServer::Start(8898);
 	}
 
 	virtual void ShutdownModule() override
 	{
+		McpSpectatorCamera::Shutdown();
 		McpWorkerMenu::Shutdown();
 		FMcpHttpServer::Stop();
 		McpInternal::ShutdownWorldTransitionHooks();

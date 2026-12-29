@@ -1,5 +1,6 @@
 #include "McpTools.h"
 #include "McpToolsInternal.h"
+#include "McpSpectatorCamera.h"
 #include "McpRouteHelpers.h"
 #include "Hologram/FGConveyorBeltHologram.h"
 #include "McpWorker.h"
@@ -5027,7 +5028,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"blueprint_place","description":"Run blueprint_preview first and, only if all pieces and unlocks (including FICSIT Blueprints) pass, place all copies (up to 32 copies / 1024 total pieces) through normal paid build paths (foundations, machines, splitters, poles, recipes, shards/somersloops, clocks, belts, pipes, wires) and verify counts and connections. On mid-way failure, dismantles what this call placed with normal refunds and reports any leftover.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":32,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}}
 )json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonRoute) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonRoute) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + McpSpectatorCamera::ToolsJson() + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue)
@@ -5338,6 +5339,10 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolSetTrainTimetable(Args);
 	}
+	if (ToolName == TEXT("set_spectator_camera")) return McpSpectatorCamera::Set(Args);
+	if (ToolName == TEXT("follow_camera")) return McpSpectatorCamera::Follow(Args);
+	if (ToolName == TEXT("release_camera")) return McpSpectatorCamera::Release();
+	if (ToolName == TEXT("get_camera_state")) return McpSpectatorCamera::GetState();
 	if (ToolName == TEXT("screenshot"))
 	{
 		return ToolScreenshot(Args);
