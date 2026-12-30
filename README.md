@@ -125,6 +125,10 @@ kinds are `pickup` and `foliage`; include `crash_site` explicitly to attempt
 opening pods and pay their costs. Native reach and collection times apply
 to every target.
 
+Include `chainsaw` for reachable, chainsawable foliage. The named worker
+must carry a crafted Chainsaw and pays one Solid Biofuel per completed cut.
+The sweep reports `treesCut` and collects the fallen foliage's resource drops.
+
 `refuel_generators(x, y, z, radius_m?, item?, count?, charge_from?, worker?)`
 tops up each compatible generator item inventory to the requested count
 (default 100), closest first. Use a player, worker, or storage wallet.
