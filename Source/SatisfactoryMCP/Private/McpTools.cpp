@@ -1844,8 +1844,10 @@ namespace
 		if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Z) || !FMath::IsFinite(Yaw)
 			|| (Args->HasField(TEXT("pitch")) && !Args->TryGetNumberField(TEXT("pitch"), Pitch))
 			|| (Args->HasField(TEXT("roll")) && !Args->TryGetNumberField(TEXT("roll"), Roll))
-			|| !FMath::IsFinite(Pitch) || !FMath::IsFinite(Roll) || (bTilt && !bExact))
-			return McpArchitecture::ArchError(TEXT("finite coordinates and angles required; pitch/roll require exact:true"));
+			|| !FMath::IsFinite(Pitch) || !FMath::IsFinite(Roll) || (bTilt && !bExact)
+			|| FVector(X, Y, Z).GetAbsMax() > 100000.0)
+			return McpArchitecture::ArchError(TEXT("valid world coordinates and angles required; pitch/roll require exact:true"));
+		Yaw = FRotator::NormalizeAxis(Yaw);
 		FVector TraceStart, TraceEnd;
 		const bool bTrace = Args->HasField(TEXT("surface"));
 		const TSharedPtr<FJsonObject>* Surface = nullptr;
@@ -1858,7 +1860,8 @@ namespace
 			return McpArchitecture::ArchError(TEXT("surface requires from and to points 0.01 to 30 m apart"));
 		double FlatZ = 0;
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
-		if (bFlat && !FMath::IsFinite(FlatZ)) return McpArchitecture::ArchError(TEXT("flat_z must be finite"));
+		if (bFlat && (!FMath::IsFinite(FlatZ) || FMath::Abs(FlatZ) > 100000.0))
+			return McpArchitecture::ArchError(TEXT("flat_z must be a valid world height"));
 		bool DryRun = false;
 		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
 		bool bAllowSyntheticNodePlacement = false;
@@ -1867,6 +1870,8 @@ namespace
 		// which is exactly how the game's 8m foundation grid sits around world origin).
 		double Grid = 0;
 		Args->TryGetNumberField(TEXT("grid"), Grid);
+		if (!FMath::IsFinite(Grid) || (Grid > 0.0 && (Grid < 0.001 || Grid > 100000.0)))
+			return McpArchitecture::ArchError(TEXT("grid must be 0.001 to 100000 meters when enabled"));
 		if (Grid > 0.0)
 		{
 			const double G = Grid * 100.0;
@@ -5138,7 +5143,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"list_customizations","description":"Find native swatch, pattern, material and finish descriptors, exact recipe IDs, unlock state and costs.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"},"category":{"type":"string","enum":["swatch","pattern","material","finish"]}}}},
 	{"name":"customize_buildables","description":"Apply native cosmetic recipes to one pivot, targets[], or a box. Use exact descriptor or recipe from list_customizations. Native unlocks and costs apply. apply:false previews. Pattern 'none' removes it. primary/secondary choose custom swatch if one is omitted.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"box":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["min","max"]},"class_filter":{"type":"string"},"targets":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"swatch":{"type":"string"},"primary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"secondary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"pattern":{"type":"string"},"pattern_rotation":{"type":"integer","enum":[0,90,180,270]},"finish":{"type":"string"},"material":{"type":"string"},"apply":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"]},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["x","y","z"]},{"required":["targets"]},{"required":["box"]}]}},
 	{"name":"set_factory_swatch","description":"Read or set a factory-wide swatch definition by native slot ID. Colors use sRGB #RRGGBB. Paint finishes must be unlocked.","inputSchema":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":254},"primary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"secondary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"finish":{"type":"string"}},"required":["slot"]}},
-	{"name":"configure_sign","description":"Read or update a sign at its pivot. Text can be a string or native element-name map. Use native layout index and icon IDs. Omit edits to read current data and valid layout names.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"text":{"oneOf":[{"type":"string","maxLength":256},{"type":"object","additionalProperties":{"type":"string","maxLength":256}}]},"icons":{"type":"object","additionalProperties":{"type":"integer","minimum":-1}},"layout":{"type":"integer","minimum":0},"foreground":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"background":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"auxiliary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"emissive":{"type":"number","minimum":0,"maximum":5},"glossiness":{"type":"number","minimum":0,"maximum":5},"apply":{"type":"boolean"}},"required":["x","y","z"]}},
+	{"name":"configure_sign","description":"Read or update a sign at its pivot. Text can be a string or native element-name map. Use native layout index and icon IDs. Omit edits to read current data and valid layout names.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"text":{"oneOf":[{"type":"string","maxLength":256},{"type":"object","additionalProperties":{"type":"string","maxLength":256}}]},"icons":{"type":"object","additionalProperties":{"type":"integer","minimum":-1}},"icon_search":{"type":"string","description":"Find local icon IDs by display name."},"layout":{"type":"integer","minimum":0},"foreground":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"background":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"auxiliary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"emissive":{"type":"number","minimum":0,"maximum":5},"glossiness":{"type":"number","minimum":0,"maximum":5},"apply":{"type":"boolean"}},"required":["x","y","z"]}},
 	{"name":"configure_light","description":"Read or update a light or a native light control panel (panel:true). night_only switches from always on to night-only. Connect a panel and its light circuit with the paid wire tool using powerPorts from this reply.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"panel":{"type":"boolean"},"color_slot":{"type":"integer","minimum":0},"intensity":{"type":"number","minimum":0,"maximum":1},"enabled":{"type":"boolean"},"night_only":{"type":"boolean"},"apply":{"type":"boolean"}},"required":["x","y","z"]}}
 )json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)

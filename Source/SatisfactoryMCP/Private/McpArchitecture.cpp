@@ -225,7 +225,11 @@ namespace McpArchitecture
 		const FFGDynamicStruct* TypeData = Target.Instance.GetTypeSpecificData();
 		Default->GetLightweightBuildableDismantleRefundReturns(World, InstanceData->BuiltWithRecipe,
 			TypeData ? *TypeData : Empty, Stacks);
-		Stacks.Append(FFactoryCustomizationData::GetCustomizationRefunds(World, InstanceData->CustomizationData));
+		// The native build recipe refund already includes the material variant. Recover
+		// the separate applied customization costs without refunding its material twice.
+		FFactoryCustomizationData Extras = InstanceData->CustomizationData;
+		Extras.MaterialDesc = nullptr;
+		Stacks.Append(FFactoryCustomizationData::GetCustomizationRefunds(World, Extras));
 		if (!RefundFits(Wallet, Stacks))
 		{
 			Reason = TEXT("refund wallet cannot hold all items");
@@ -499,7 +503,10 @@ namespace McpArchitecture
 
 		const auto Applied = FindTarget(World, Plan.Target.At, 2.0, Plan.MaterialClass->GetName());
 		const auto* Data = Applied.IsSet() ? GetPaint(Applied.GetValue()) : nullptr;
-		if (!Applied.IsSet() || (Plan.MaterialClass == Plan.Target.Class && (!Data || Data->MaterialDesc != Delta.MaterialDesc)))
+		const bool bOldStillPresent = Plan.Target.Actor ? IsValid(Plan.Target.Actor) : Plan.Target.Instance.IsValid();
+		const bool bReplaced = Plan.MaterialClass != Plan.Target.Class ? !bOldStillPresent
+			: Data && Data->MaterialDesc == Delta.MaterialDesc;
+		if (!Applied.IsSet() || !bReplaced)
 		{
 			Plan.Error = TEXT("native material application did not produce the requested variant");
 			return false;
@@ -886,7 +893,9 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 	FVector At;
 	double Radius = 0;
 	bool bApply = true;
-	if (!ReadPoint(Args, At) || !ReadRadius(Args, Radius) || !ReadFlag(Args, TEXT("apply"), bApply))
+	FString IconSearch;
+	if (!ReadPoint(Args, At) || !ReadRadius(Args, Radius) || !ReadFlag(Args, TEXT("apply"), bApply)
+		|| (Args->HasField(TEXT("icon_search")) && !Args->TryGetStringField(TEXT("icon_search"), IconSearch)))
 		return ArchError(TEXT("sign x/y/z and radius_m up to 2 required"));
 	FMcpToolResult Result = ArchError(TEXT("no matching sign at the position"));
 	RunOnGameThread([&]()
@@ -1025,6 +1034,26 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 		for (const auto& Row : IconDefaults) Icons->SetNumberField(Row.Key, -1);
 		for (const auto& Row : Data.IconElementData) Icons->SetNumberField(Row.Key, Row.Value);
 		Reply->SetObjectField(TEXT("icons"), Icons);
+		if (!IconSearch.IsEmpty())
+		{
+			TArray<TSharedPtr<FJsonValue>> Matches;
+			if (auto* Database = AFGIconDatabaseSubsystem::Get(World))
+			{
+				TArray<FIconData> Available;
+				Database->GetIconData(Available);
+				for (const auto& Icon : Available)
+				{
+					const FString Name = UFGIconLibrary::GetIconNameFromIconData(Icon).ToString();
+					if (Icon.Hidden || !Name.Contains(IconSearch)) continue;
+					auto Entry = MakeShared<FJsonObject>();
+					Entry->SetStringField(TEXT("name"), Name);
+					Entry->SetNumberField(TEXT("id"), Icon.ID);
+					Matches.Add(MakeShared<FJsonValueObject>(Entry));
+					if (Matches.Num() == 40) break;
+				}
+			}
+			Reply->SetArrayField(TEXT("iconMatches"), Matches);
+		}
 		Reply->SetStringField(TEXT("foreground"), ColorHex(Data.ForegroundColor));
 		Reply->SetStringField(TEXT("background"), ColorHex(Data.BackgroundColor));
 		Reply->SetStringField(TEXT("auxiliary"), ColorHex(Data.AuxiliaryColor));
