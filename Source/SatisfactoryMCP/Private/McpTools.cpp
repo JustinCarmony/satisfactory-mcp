@@ -4,6 +4,7 @@
 #include "McpSpectatorCamera.h"
 #include "McpRouteHelpers.h"
 #include "Hologram/FGConveyorBeltHologram.h"
+#include "Hologram/FGConveyorLiftHologram.h"
 #include "McpWorker.h"
 #include "Algo/AnyOf.h"
 #include "UObject/UObjectGlobals.h"
@@ -2898,11 +2899,26 @@ namespace
 				}
 			}
 
+			AFGConveyorLiftHologram* PairedLift = OutConn && InConn ? Cast<AFGConveyorLiftHologram>(H) : nullptr;
+			if (PairedLift && !ViaPts.IsEmpty())
+			{
+				H->Destroy();
+				Result = TEXT("{\"error\":\"a paired conveyor lift cannot have intermediate waypoints\"}");
+				return;
+			}
+
 			// Simulate the player: aim at the output connector (hologram snaps), click,
 			// then keep aiming at the input connector and clicking until the spline
 			// hologram reports its placement as finished. The game routes the spline
 			// (bends, inclines, support poles) and connects both ends in Construct.
 			H->UpdateHologramPlacement(HitFrom);
+			if (PairedLift)
+			{
+				// Set the base on press, then aim at the actual top before release.
+				// Releasing while still aiming at the base can accept the default height.
+				H->DoMultiStepPlacement(false);
+				H->UpdateHologramPlacement(HitTo);
+			}
 			for (const FVector& VP : ViaPts)
 			{
 				H->UpdateHologramPlacement(MakePointHit(VP, nullptr, FVector(0.f, 0.f, 1.f)));
@@ -2959,8 +2975,51 @@ namespace
 				}
 			}
 
-			Result = CompleteHologram(H, World, TEXT("build_belt"), bDry, Wallet, false, PreviewCost);
+			if (PairedLift)
+			{
+				const double RequestedHeight = FMath::Abs(InConn->GetComponentLocation().Z - P0.Z);
+				const double NativeHeight = PairedLift->GetHeight();
+				if (!FMath::IsNearlyEqual(NativeHeight, RequestedHeight, 25.0))
+				{
+					H->Destroy();
+					Result = FString::Printf(TEXT("{\"error\":\"native conveyor lift did not reach the requested height\",\"requestedHeightM\":%.2f,\"nativeHeightM\":%.2f}"),
+						RequestedHeight / 100.0, NativeHeight / 100.0);
+					return;
+				}
+			}
+
+			const bool bRequireLiftAttachment = PairedLift != nullptr;
+			McpInternal::FBuildOutcome LiftOutcome;
+			Result = CompleteHologram(H, World, TEXT("build_belt"), bDry, Wallet, false, PreviewCost,
+				bRequireLiftAttachment ? &LiftOutcome : nullptr);
 			const bool bBuilt = Result.StartsWith(TEXT("{\"built\""));
+			if (bBuilt && bRequireLiftAttachment)
+			{
+				if (!IsValid(LiftOutcome.BuiltActor))
+				{
+					Result = TEXT("{\"error\":\"constructed lift actor could not be verified\",\"rolledBack\":false}");
+					return;
+				}
+				const auto OtherEnd = [](UFGFactoryConnectionComponent* Port) -> AActor*
+				{
+					if (!Port->IsConnected()) return nullptr;
+					if (UFGFactoryConnectionComponent* Connected = Port->GetConnection()) return Connected->GetOuterBuildable();
+					return nullptr;
+				};
+				if (OtherEnd(OutConn) != LiftOutcome.BuiltActor || OtherEnd(InConn) != LiftOutcome.BuiltActor)
+				{
+					const FString ActorName = LiftOutcome.BuiltActor->GetName();
+					TArray<FInventoryStack> Refunded, Overflow;
+					FString RollbackError;
+					const bool bRefunded = McpInternal::DismantleActorWithRefund(World, LiftOutcome.BuiltActor, Wallet,
+						Refunded, Overflow, RollbackError);
+					if (bRefunded && PreviewCost) PreviewCost->Reset();
+					Result = FString::Printf(TEXT("{\"error\":\"created lift did not connect both requested ports\",\"rolledBack\":%s,\"leftoverActor\":\"%s\",\"rollbackError\":\"%s\"}"),
+						bRefunded ? TEXT("true") : TEXT("false"), bRefunded ? TEXT("") : *McpInternal::McpJsonEscape(ActorName),
+						*McpInternal::McpJsonEscape(RollbackError));
+					return;
+				}
+			}
 			if (bBuilt || Result.StartsWith(TEXT("{\"dryRun\"")))
 			{
 				FString Extra = FString::Printf(TEXT(",\"product\":\"%s\",\"from\":%s,\"to\":%s"), *ProductName,
