@@ -19,10 +19,12 @@
 #include "FGFoliagePickup.h"
 #include "FGFoliageRemovalSubsystem.h"
 #include "FGFoliageResourceUserData.h"
+#include "FGGameState.h"
 #include "FGInventoryComponent.h"
 #include "FGItemPickup_Spawnable.h"
 #include "FGRecipe.h"
 #include "FGRecipeManager.h"
+#include "FGResearchManager.h"
 #include "Resources/FGResourceDescriptor.h"
 #include "FGStartingPod.h"
 #include "FGWorkBench.h"
@@ -74,6 +76,21 @@ namespace
 			return Worker ? Worker->GetUseDistance() : McpInternal::ReflectFloatField(Player, TEXT("mUseDistance"));
 		}
 	};
+
+	void RecordWorkerDiscovery(UWorld* World, TSubclassOf<UFGItemDescriptor> Item)
+	{
+		AFGGameState* GameState = World ? World->GetGameState<AFGGameState>() : nullptr;
+		if (!GameState || !Item || GameState->IsItemEverPickedUp(Item)) return;
+
+		// The worker already acquired this item through the native world action.
+		// Let the game record its normal pickup history and evaluate MAM dependencies.
+		GameState->ItemPickedUp(Item);
+		if (GameState->IsItemEverPickedUp(Item))
+		{
+			if (AFGResearchManager* Research = AFGResearchManager::Get(World))
+				Research->UpdateUnlockedResearchTrees();
+		}
+	}
 
 	bool CanReach(const FManualBody& Body, AActor* Target, const FVector& At)
 	{
@@ -246,6 +263,7 @@ namespace
 			if (Added > 0) Items->Remove(Picked.Item.GetItemClass(), Added);
 			return false;
 		}
+		RecordWorkerDiscovery(Pickup->GetWorld(), Picked.Item.GetItemClass());
 		Pickup->Multicast_PlayPickupEffect();
 		const bool bDestroy = McpInternal::ReflectBoolField(Pickup, TEXT("mDestroyOnPickup"));
 		Pickup->ClearPickup();
@@ -322,6 +340,7 @@ namespace
 					FinishJob(Job, TEXT("stopped"), TEXT("no resources extracted"));
 					return;
 				}
+				if (Body.Worker) RecordWorkerDiscovery(World, Item);
 				Job.Collected += Collected;
 				if (Job.Goal > 0 && (Job.bInventoryGoal ? Items->GetNumItems(Item) : Job.Collected) >= Job.Goal)
 				{
@@ -852,7 +871,10 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 				}
 				if (!Foliage->RemoveFoliageInstance(Component, Id)) return;
 				Worker->RecordFoliageHarvest(Now);
-				Items->AddStacks(Stacks);
+				for (const FInventoryStack& Stack : Stacks)
+				{
+					if (Items->AddStack(Stack) > 0) RecordWorkerDiscovery(World, Stack.Item.GetItemClass());
+				}
 				Reply->SetArrayField(TEXT("gathered"), McpInternal::StacksToJson(Stacks));
 				Result = {false, McpInternal::FinishJson(Reply)};
 				return;
@@ -1050,6 +1072,7 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 				const int32 Moved = Items->AddStack(Stack, true);
 				if (Moved <= 0) continue;
 				Loot->Remove(Stack.Item.GetItemClass(), Moved);
+				if (Worker) RecordWorkerDiscovery(World, Stack.Item.GetItemClass());
 				Stack.NumItems = Moved;
 				Picked.Add(Stack);
 			}
