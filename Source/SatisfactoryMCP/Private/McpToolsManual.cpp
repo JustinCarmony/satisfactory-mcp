@@ -864,8 +864,13 @@ static FMcpToolResult GatherOne(const TSharedPtr<FJsonObject>& Args, bool bFromA
 			TEnumAsByte<EProximityEffectTypes> Type = PET_None;
 			UClass* Identifier = bChainsaw ? UFGFoliageIdentifier_Chainsawable::StaticClass()
 				: UFGFoliageIdentifier_Pickupable::StaticClass();
-			if (!Foliage->GetClosestFoliage(At, 75.0f, Identifier, Component, Id, Location, Type)
-				|| !CanReachFoliage(Body, Component, Id, Location, bChainsaw)) return;
+			bool bFound = Foliage->GetClosestFoliage(At, bChainsaw ? 25.0f : 75.0f, Identifier, Component, Id, Location, Type);
+			if (bChainsaw && !bFound)
+			{
+				bFound = Foliage->GetClosestFoliage(At, 25.0f, UFGFoliageIdentifier_Pickupable::StaticClass(),
+					Component, Id, Location, Type);
+			}
+			if (!bFound || !CanReachFoliage(Body, Component, Id, Location, bChainsaw)) return;
 			if (Worker)
 			{
 				UStaticMesh* Mesh = Component->GetStaticMesh();
@@ -1202,7 +1207,7 @@ namespace McpGatherArea
 		double PickupWaitingSince = -1.0;
 		FVector SawTarget = FVector::ZeroVector;
 		double SawReadyAt = 0.0;
-		int32 TreesCut = 0;
+		int32 FoliageCut = 0;
 	};
 
 	TMap<TWeakObjectPtr<AActor>, FAreaJob> AreaJobs;
@@ -1235,7 +1240,7 @@ namespace McpGatherArea
 			}
 			Reply->SetArrayField(TEXT("gathered"), Rows);
 			Reply->SetStringField(TEXT("reason"), Job->Error);
-			if (Job->Kinds.Contains(TEXT("chainsaw"))) Reply->SetNumberField(TEXT("treesCut"), Job->TreesCut);
+			if (Job->Kinds.Contains(TEXT("chainsaw"))) Reply->SetNumberField(TEXT("foliageCut"), Job->FoliageCut);
 		}
 		return {false, McpInternal::FinishJson(Reply)};
 	}
@@ -1299,14 +1304,15 @@ namespace McpGatherArea
 		return Best;
 	}
 
-	bool FindPlant(const FAreaJob& Job, const FManualBody& Body, FVector& At, bool bChainsaw = false)
+	bool FindPlant(const FAreaJob& Job, const FManualBody& Body, FVector& At,
+		bool bChainsaw = false, bool bCheckShrubs = false)
 	{
 		auto* Foliage = AFGFoliageRemovalSubsystem::Get(Job.World.Get());
 		if (!Foliage) return false;
 		const FVector EyesAt = Body.Eyes();
 		const double Spacing = bChainsaw ? 130.0 : 65.0;
 		const int32 Steps = FMath::Clamp(FMath::CeilToInt(Body.Reach() / Spacing), 1, 9);
-		UClass* Identifier = bChainsaw ? UFGFoliageIdentifier_Chainsawable::StaticClass()
+		UClass* Identifier = bChainsaw && !bCheckShrubs ? UFGFoliageIdentifier_Chainsawable::StaticClass()
 			: UFGFoliageIdentifier_Pickupable::StaticClass();
 		for (int32 Depth = 0; Depth <= (bChainsaw ? 4 : 0); ++Depth)
 		{
@@ -1393,7 +1399,8 @@ namespace McpGatherArea
 		{
 			Kind = TEXT("foliage");
 		}
-		else if (Job.Kinds.Contains(TEXT("chainsaw")) && FindPlant(Job, Body, At, true))
+		else if (Job.Kinds.Contains(TEXT("chainsaw"))
+			&& (FindPlant(Job, Body, At, true) || FindPlant(Job, Body, At, true, true)))
 		{
 			if (Job.SawReadyAt <= 0.0 || !Job.SawTarget.Equals(At, 1.0))
 			{
@@ -1436,7 +1443,7 @@ namespace McpGatherArea
 		}
 		FString PickupState;
 		double CollectionSeconds = 0.0;
-		if (Kind == TEXT("chainsaw")) ++Job.TreesCut;
+		if (Kind == TEXT("chainsaw")) ++Job.FoliageCut;
 		Summary->TryGetNumberField(TEXT("collectionSeconds"), CollectionSeconds);
 		Job.bPickupInProgress = CollectionSeconds > 0.0
 			|| (Summary->TryGetStringField(TEXT("state"), PickupState) && PickupState == TEXT("running"));
