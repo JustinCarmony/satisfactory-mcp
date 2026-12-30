@@ -1040,22 +1040,46 @@ FMcpToolResult ToolConfigureLight(const TSharedPtr<FJsonObject>& Args)
 			Data.ColorSlotIndex = static_cast<int32>(Slot);
 		}
 		if (bIntensity) Data.Intensity = Intensity;
+		TArray<AFGBuildable*> Controlled;
+		if (Panel) Controlled = Panel->GetControlledBuildables(AFGBuildableLightSource::StaticClass());
 		if (bApply)
 		{
 			if (bIntensity || bSlot || Args->HasField(TEXT("night_only")))
 			{
-				if (Panel) Panel->SetLightControlData(Data);
+				if (Panel)
+				{
+					Panel->SetLightControlData(Data);
+					Panel->SetLightDataOnControlledLights(Data);
+				}
 				else Light->SetLightControlData(Data);
 			}
 			if (Args->HasField(TEXT("enabled")))
 			{
-				if (Panel) Panel->SetLightEnabled(bEnabled);
+				if (Panel)
+				{
+					Panel->SetLightEnabled(bEnabled);
+					for (auto* Buildable : Controlled)
+						if (auto* Fixture = Cast<AFGBuildableLightSource>(Buildable); IsValid(Fixture))
+							Fixture->SetLightEnabled(bEnabled);
+				}
 				else Light->SetLightEnabled(bEnabled);
 			}
 		}
 
 		TSharedRef<FJsonObject> Reply = Target->ToJson();
 		Reply->SetBoolField(TEXT("panel"), bPanel);
+		if (Panel)
+		{
+			TArray<TSharedPtr<FJsonValue>> Fixtures;
+			for (auto* Buildable : Controlled)
+			{
+				if (!IsValid(Buildable)) continue;
+				auto Fixture = PointJson(Buildable->GetActorLocation() / 100.0);
+				Fixture->SetStringField(TEXT("class"), Buildable->GetClass()->GetName());
+				Fixtures.Add(MakeShared<FJsonValueObject>(Fixture));
+			}
+			Reply->SetArrayField(TEXT("controlledLights"), Fixtures);
+		}
 		Reply->SetBoolField(TEXT("enabled"), bEnabled);
 		Reply->SetBoolField(TEXT("nightOnly"), Data.IsTimeOfDayAware);
 		Reply->SetNumberField(TEXT("colorSlot"), Data.ColorSlotIndex);
