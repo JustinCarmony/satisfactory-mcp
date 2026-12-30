@@ -1,5 +1,6 @@
 #include "McpTools.h"
 #include "McpToolsInternal.h"
+#include "McpArchitecture.h"
 #include "McpSpectatorCamera.h"
 #include "McpRouteHelpers.h"
 #include "Hologram/FGConveyorBeltHologram.h"
@@ -86,6 +87,7 @@
 
 #include "Engine/SceneCapture2D.h"
 #include "FGTimeSubsystem.h"
+#include "Hologram/FGBeamHologram.h"
 #include "McpCaptureBrightness.h"
 #include "McpLogisticsMath.h"
 #include "McpPowerMath.h"
@@ -1526,7 +1528,7 @@ namespace
 	// Destroys the hologram on every path. Returns a JSON result string.
 	FString CompleteHologram(AFGHologram* H, UWorld* World, const FString& Label, bool bDryRun,
 		const McpInternal::FWallet& Wallet, bool bAllowSnappedNodePlacement = false,
-		TArray<FItemAmount>* PreviewCost = nullptr, McpInternal::FBuildOutcome* Outcome = nullptr)
+		TArray<FItemAmount>* PreviewCost = nullptr, McpInternal::FBuildOutcome* Outcome = nullptr, bool bDetails = false)
 	{
 		if (!H) return FString::Printf(TEXT("{\"error\":\"%s: hologram spawn failed\"}"), *Label);
 
@@ -1654,9 +1656,44 @@ namespace
 				Outcome->Disqualifiers = Dq;
 				Outcome->Cost = Cost;
 			}
+			TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+			Reply->SetBoolField(TEXT("dryRun"), true);
+			Reply->SetBoolField(TEXT("valid"), bValid && bCanPay);
+			Reply->SetStringField(TEXT("reasons"), Dq);
+			Reply->SetObjectField(TEXT("at"), McpArchitecture::PointJson(HL / 100.0));
+			if (bDetails)
+			{
+				Reply->SetObjectField(TEXT("rotation"), McpArchitecture::RotationJson(HR));
+				Reply->SetStringField(TEXT("hologram"), H->GetClass()->GetName());
+				if (const auto Class = AFGBuildable::GetBuildableClassFromRecipe(H->GetRecipe()))
+					Reply->SetStringField(TEXT("class"), Class->GetName());
+				Reply->SetArrayField(TEXT("cost"), McpInternal::AmountsToJson(Cost));
+				Reply->SetBoolField(TEXT("affordable"), bCanPay);
+				if (HB.IsValid)
+				{
+					TSharedRef<FJsonObject> Bounds = MakeShared<FJsonObject>();
+					Bounds->SetObjectField(TEXT("min"), McpArchitecture::PointJson(HB.Min / 100.0));
+					Bounds->SetObjectField(TEXT("max"), McpArchitecture::PointJson(HB.Max / 100.0));
+					Reply->SetObjectField(TEXT("clearanceBounds"), Bounds);
+				}
+				FBox MeshBounds(ForceInit);
+				TArray<UStaticMeshComponent*> Meshes;
+				H->GetComponents(Meshes);
+				for (const UStaticMeshComponent* Mesh : Meshes)
+				{
+					if (Mesh && Mesh->GetStaticMesh() && Mesh->IsVisible())
+						MeshBounds += Mesh->CalcBounds(Mesh->GetComponentTransform().GetRelativeTransform(HoloTransform)).GetBox();
+				}
+				if (MeshBounds.IsValid)
+				{
+					TSharedRef<FJsonObject> Mesh = MakeShared<FJsonObject>();
+					Mesh->SetObjectField(TEXT("min"), McpArchitecture::PointJson(MeshBounds.Min / 100.0));
+					Mesh->SetObjectField(TEXT("max"), McpArchitecture::PointJson(MeshBounds.Max / 100.0));
+					Reply->SetObjectField(TEXT("localMeshBounds"), Mesh);
+				}
+			}
 			H->Destroy();
-			return FString::Printf(TEXT("{\"dryRun\":true,\"valid\":%s,\"reasons\":\"%s\",\"at\":{\"x\":%.2f,\"y\":%.2f,\"z\":%.2f}}"),
-				bValid && bCanPay ? TEXT("true") : TEXT("false"), *McpInternal::McpJsonEscape(Dq), HL.X / 100.0, HL.Y / 100.0, HL.Z / 100.0);
+			return FinishJson(Reply);
 		}
 		if (!H->CanConstruct())
 		{
@@ -1785,7 +1822,8 @@ namespace
 	}
 
 	FMcpToolResult ToolBuild(const TSharedPtr<FJsonObject>& Args, TArray<FItemAmount>* PreviewCost = nullptr,
-		McpInternal::FBuildOutcome* Outcome = nullptr, double MaxNodeSnapCm = 12000.0)
+		McpInternal::FBuildOutcome* Outcome = nullptr, double MaxNodeSnapCm = 12000.0,
+		TMap<FString, TPair<TSubclassOf<UFGRecipe>, FString>>* RecipeCache = nullptr)
 	{
 		FString Query;
 		if (!Args->TryGetStringField(TEXT("query"), Query) || Query.IsEmpty())
@@ -1797,9 +1835,30 @@ namespace
 		{
 			return {true, TEXT("{\"error\":\"arguments x,y,z (meters) required\"}")};
 		}
-		Args->TryGetNumberField(TEXT("yaw"), Yaw);
+		const bool bHasYaw = Args->TryGetNumberField(TEXT("yaw"), Yaw);
+		bool bExact = false, bDetails = false;
+		Args->TryGetBoolField(TEXT("exact"), bExact);
+		Args->TryGetBoolField(TEXT("details"), bDetails);
+		double Pitch = 0.0, Roll = 0.0;
+		const bool bTilt = Args->HasField(TEXT("pitch")) || Args->HasField(TEXT("roll"));
+		if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Z) || !FMath::IsFinite(Yaw)
+			|| (Args->HasField(TEXT("pitch")) && !Args->TryGetNumberField(TEXT("pitch"), Pitch))
+			|| (Args->HasField(TEXT("roll")) && !Args->TryGetNumberField(TEXT("roll"), Roll))
+			|| !FMath::IsFinite(Pitch) || !FMath::IsFinite(Roll) || (bTilt && !bExact))
+			return McpArchitecture::Error(TEXT("finite coordinates and angles required; pitch/roll require exact:true"));
+		FVector TraceStart, TraceEnd;
+		const bool bTrace = Args->HasField(TEXT("surface"));
+		const TSharedPtr<FJsonObject>* Surface = nullptr;
+		const TSharedPtr<FJsonObject>* From = nullptr;
+		const TSharedPtr<FJsonObject>* To = nullptr;
+		if (bTrace && (!Args->TryGetObjectField(TEXT("surface"), Surface)
+			|| !(*Surface)->TryGetObjectField(TEXT("from"), From) || !(*Surface)->TryGetObjectField(TEXT("to"), To)
+			|| !McpArchitecture::ReadPoint(*From, TraceStart) || !McpArchitecture::ReadPoint(*To, TraceEnd)
+			|| FVector::DistSquared(TraceStart, TraceEnd) < 1.0 || FVector::DistSquared(TraceStart, TraceEnd) > FMath::Square(3000.0)))
+			return McpArchitecture::Error(TEXT("surface requires from and to points 0.01 to 30 m apart"));
 		double FlatZ = 0;
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
+		if (bFlat && !FMath::IsFinite(FlatZ)) return McpArchitecture::Error(TEXT("flat_z must be finite"));
 		bool DryRun = false;
 		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
 		bool bAllowSyntheticNodePlacement = false;
@@ -1823,12 +1882,18 @@ namespace
 			return {true, TEXT("{\"error\":\"no active game world\"}")};
 		}
 		FString Result;
-		RunOnGameThread([&World, &Query, X, Y, Z, Yaw, bFlat, FlatZ, bDry, bAllowSyntheticNodePlacement, &Wallet, PreviewCost, Outcome, MaxNodeSnapCm, &Result]()
+		RunOnGameThread([&]()
 		{
 			TSubclassOf<UFGRecipe> Recipe = nullptr;
 			FString ProductName;
 			TArray<FString> Near;
-			if (!ResolveBuildRecipe(Query, Recipe, ProductName, Near))
+			const auto* Cached = RecipeCache ? RecipeCache->Find(Query) : nullptr;
+			if (Cached)
+			{
+				Recipe = Cached->Key;
+				ProductName = Cached->Value;
+			}
+			else if (!ResolveBuildRecipe(Query, Recipe, ProductName, Near))
 			{
 				FString List;
 				for (const FString& N : Near) { List += N + TEXT("; "); }
@@ -1836,6 +1901,7 @@ namespace
 				return;
 			}
 
+			if (RecipeCache && !Cached) RecipeCache->Emplace(Query, TPair<TSubclassOf<UFGRecipe>, FString>(Recipe, ProductName));
 			AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
 			if (!Recipes || !Recipes->IsRecipeAvailable(Recipe))
 			{
@@ -1864,6 +1930,13 @@ namespace
 			if (!H->HasActorBegunPlay())
 			{
 				H->DispatchBeginPlay();
+			}
+
+			if (bTilt && !H->IsA<AFGBeamHologram>())
+			{
+				H->Destroy();
+				Result = McpArchitecture::Error(TEXT("explicit pitch/roll are supported for structural beams and cables")).Text;
+				return;
 			}
 
 			if (H->IsA<AFGWaterPumpHologram>())
@@ -1976,8 +2049,25 @@ namespace
 				}
 				return false;
 			};
-			bRealHit = TraceFloorAt(Target, PlaceHit);
-			if (!bRealHit || PlaceHit.ImpactPoint.Z < Target.Z - 50.0)
+			if (bTrace)
+			{
+				bRealHit = World->LineTraceSingleByChannel(PlaceHit, TraceStart, TraceEnd, ECC_Visibility, Params)
+					|| World->LineTraceSingleByChannel(PlaceHit, TraceStart, TraceEnd, ECC_WorldStatic, Params);
+				if (!bRealHit)
+				{
+					H->Destroy();
+					Result = McpArchitecture::Error(TEXT("surface ray missed actual geometry")).Text;
+					return;
+				}
+				McpArchitecture::ResolveSurfaceHit(PlaceHit);
+			}
+			else if (bExact)
+			{
+				bRealHit = World->LineTraceSingleByChannel(PlaceHit, Target + FVector(0, 0, 25), Target - FVector(0, 0, 300), ECC_Visibility, Params);
+				if (bRealHit) McpArchitecture::ResolveSurfaceHit(PlaceHit);
+			}
+			else bRealHit = TraceFloorAt(Target, PlaceHit);
+			if (!bTrace && !bExact && (!bRealHit || PlaceHit.ImpactPoint.Z < Target.Z - 50.0))
 			{
 				static const FVector2D SeamOffsets[] = { {5.0, 5.0}, {-5.0, -5.0}, {5.0, -5.0}, {-5.0, 5.0} };
 				for (const FVector2D& Off : SeamOffsets)
@@ -2003,10 +2093,21 @@ namespace
 			H->UpdateHologramPlacement(InitialHit);
 
 			// Apply the requested yaw through the build gun's own rotation input.
-			ApplyHologramYaw(H, Yaw, InitialHit, !bFlat);
+			if (bHasYaw || (!bTrace && !bExact)) ApplyHologramYaw(H, Yaw, InitialHit, !bFlat);
 
+			if (bExact)
+			{
+				FRotator Rotation = H->GetActorRotation();
+				if (bTilt)
+				{
+					Rotation.Pitch = FRotator::NormalizeAxis(Pitch);
+					Rotation.Roll = FRotator::NormalizeAxis(Roll);
+					if (bHasYaw) Rotation.Yaw = FRotator::NormalizeAxis(Yaw);
+				}
+				H->SetActorLocationAndRotation(FVector(Target.X, Target.Y, bFlat ? FlatZ * 100.0 : Target.Z), Rotation);
+			}
 			// flat_z: force the hologram onto one absolute plane (level floors regardless of terrain).
-			if (bFlat)
+			else if (bFlat)
 			{
 				const FVector FlatLoc(Target.X, Target.Y, FlatZ * 100.0);
 				H->SetHologramLocationAndRotation(MakePointHit(FlatLoc, nullptr, FVector::UpVector));
@@ -2054,7 +2155,7 @@ namespace
 				}
 			}
 
-			Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost, Outcome);
+			Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost, Outcome, bDetails);
 			if (Result.StartsWith(TEXT("{\"built\"")))
 			{
 				Result = Result.Left(Result.Len() - 1) + FString::Printf(TEXT(",\"product\":\"%s\"}"), *ProductName);
@@ -2342,10 +2443,8 @@ namespace
 	FMcpToolResult ToolBuildMany(const TSharedPtr<FJsonObject>& Args, const TArray<FItemAmount>& ExtraCost = {})
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
-		if (!Args->TryGetArrayField(TEXT("items"), Items) || !Items || Items->IsEmpty())
-		{
-			return {true, TEXT("{\"error\":\"items[] required\"}")};
-		}
+		if (!Args->TryGetArrayField(TEXT("items"), Items) || !Items || Items->IsEmpty() || Items->Num() > 512)
+			return McpArchitecture::Error(TEXT("items must contain 1 to 512 build argument objects"));
 		McpInternal::FWallet Wallet;
 		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid batch payment source\"}")};
 		FMcpToolResult Result{true, TEXT("{\"error\":\"selected payment source unavailable\"}")};
@@ -2354,6 +2453,7 @@ namespace
 			UWorld* World = GetGameWorld();
 			if (!World || !Wallet.Resolve(World)) return;
 			TArray<TSharedPtr<FJsonObject>> Builds;
+			TMap<FString, TPair<TSubclassOf<UFGRecipe>, FString>> RecipeCache;
 			TArray<FItemAmount> Total = ExtraCost;
 			for (const TSharedPtr<FJsonValue>& Value : *Items)
 			{
@@ -2375,7 +2475,7 @@ namespace
 				Build->TryGetBoolField(TEXT("dry_run"), bDry);
 				Build->SetBoolField(TEXT("dry_run"), true);
 				TArray<FItemAmount> Cost;
-				const FMcpToolResult Check = ToolBuild(Build, &Cost);
+				const FMcpToolResult Check = ToolBuild(Build, &Cost, nullptr, 12000.0, &RecipeCache);
 				Build->SetBoolField(TEXT("dry_run"), bDry);
 				if (!Check.Text.Contains(TEXT("\"dryRun\":true")))
 				{
@@ -2393,7 +2493,7 @@ namespace
 			int32 Built = 0;
 			for (const TSharedPtr<FJsonObject>& Build : Builds)
 			{
-				const FMcpToolResult Reply = ToolBuild(Build);
+				const FMcpToolResult Reply = ToolBuild(Build, nullptr, nullptr, 12000.0, &RecipeCache);
 				if (Reply.Text.Contains(TEXT("\"built\"")) || Reply.Text.Contains(TEXT("\"valid\":true"))) ++Built;
 				if (!Replies.IsEmpty()) Replies += TEXT(",");
 				Replies += Reply.Text;
@@ -4933,9 +5033,9 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonA2 = LR"json(
 	{"name":"set_phase","description":"[CHEAT] Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"give_item","description":"[CHEAT] Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]},"_meta":{"satisfactory-mcp/cheat":true}},
-	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
+	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet. exact keeps requested coordinates while preserving native validation. For wall and ceiling mounts, surface is a real ray from the exposed side toward the piece. Explicit pitch/roll are supported for beams and cables in exact mode.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
-	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"}},"required":["query","x","y","z"]}},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
+	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction. Supply worker to use its inventory by default; it cannot select the player wallet. Accepts up to 512 pieces.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"minItems":1,"maxItems":512},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(
 	{"name":"wire","description":"Connect two power sockets. Paid modes use the unlocked Power Line recipe. An existing connection is never charged again. Unpaid wiring is the default. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"z1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"z2":{"type":"number"},"r1":{"type":"number"},"r2":{"type":"number"},"charge_from":{"type":"string","enum":["none","player","storage","depot","worker"],"default":"none","description":"With a worker name, omission charges the worker. Otherwise omission is free."},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["x1","y1","z1","x2","y2","z2"]},"_meta":{"satisfactory-mcp/cheatArguments":{"charge_from":{"equals":"none","default":"none","defaultWhenPresent":{"worker":"worker"}}}}},
@@ -5034,7 +5134,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_camera_state","description":"Report viewport camera activity, pose, input yield, and idle time or availability.","inputSchema":{"type":"object","properties":{}}}
 )json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonRoute) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + FString(ToolsJsonCamera) + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonRoute) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + FString(ToolsJsonCamera) + McpArchitecture::ToolSchemas() + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue)
@@ -5114,7 +5214,7 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 			TEXT("submit_space_elevator"), TEXT("start_mam_research"), TEXT("buy_sink_schematic"),
 			TEXT("transfer_machine_item"), TEXT("claim_sink_coupons"), TEXT("withdraw_depot"),
 			TEXT("worker_queue"), TEXT("gather_area"), TEXT("refuel_generators"), TEXT("build_row"),
-			TEXT("blueprint_preview"), TEXT("blueprint_place")
+			TEXT("blueprint_preview"), TEXT("blueprint_place"), TEXT("customize_buildables"), TEXT("dismantle_box")
 		};
 		if (!Algo::AnyOf(WorkerTools, [&](const TCHAR* Tool) { return ToolName == Tool; }))
 			return {true, TEXT("{\"error\":\"this tool does not accept a worker argument\"}")};
@@ -5193,13 +5293,14 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 						const bool bMenu = GMName.Contains(TEXT("Menu"));
 						const TOptional<bool> AgsOpt = bMenu ? TOptional<bool>() : McpInternal::GetAdvancedGameSettingsEnabled(World);
 						const TCHAR* AgsJson = AgsOpt.IsSet() ? (AgsOpt.GetValue() ? TEXT("true") : TEXT("false")) : TEXT("null");
-						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"worldTransitionInProgress\":%s,\"startingInventoryUsed\":%s,\"advancedGameSettingsEnabled\":%s,\"modBuildTime\":\"%s\"}"),
+						const auto* Time = bMenu ? nullptr : AFGTimeOfDaySubsystem::Get(World);
+						return FString::Printf(TEXT("{\"mapName\":\"%s\",\"worldId\":%u,\"worldTimeSeconds\":%.1f,\"gameMode\":\"%s\",\"sessionName\":\"%s\",\"inMainMenu\":%s,\"hasPlayerController\":%s,\"hasPawn\":%s,\"worldTransitionInProgress\":%s,\"startingInventoryUsed\":%s,\"advancedGameSettingsEnabled\":%s,\"timeOfDayHours\":%.2f,\"isNight\":%s,\"modBuildTime\":\"%s\"}"),
 							*World->GetMapName(), WorldId, World->GetTimeSeconds(), *GMName, *McpJsonEscape(SaveSessionName(GM)),
 							bMenu ? TEXT("true") : TEXT("false"),
 							PC ? TEXT("true") : TEXT("false"), bPawn ? TEXT("true") : TEXT("false"),
 							bTransitioning ? TEXT("true") : TEXT("false"),
 							StartingInventoryGranted(World) ? TEXT("true") : TEXT("false"),
-							AgsJson,
+							AgsJson, Time ? Time->GetTimeOfDayHours() : 0.0, Time && Time->IsNight() ? TEXT("true") : TEXT("false"),
 							ANSI_TO_TCHAR(__DATE__ " " __TIME__));
 					}()
 					: FString(TEXT("{\"error\":\"no active game world\"}"));
@@ -5249,6 +5350,12 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	{
 		return ToolGroundZ(Args);
 	}
+	if (ToolName == TEXT("dismantle_box")) return ToolDismantleBox(Args);
+	if (ToolName == TEXT("list_customizations")) return ToolListCustomizations(Args);
+	if (ToolName == TEXT("customize_buildables")) return ToolCustomizeBuildables(Args);
+	if (ToolName == TEXT("set_factory_swatch")) return ToolSetFactorySwatch(Args);
+	if (ToolName == TEXT("configure_sign")) return ToolConfigureSign(Args);
+	if (ToolName == TEXT("configure_light")) return ToolConfigureLight(Args);
 	if (ToolName == TEXT("build_many"))
 		return ToolBuildMany(Args);
 	if (ToolName == TEXT("build_belt"))
