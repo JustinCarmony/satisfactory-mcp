@@ -189,7 +189,12 @@ namespace McpArchitecture
 		for (FInventoryStack Stack : Stacks)
 		{
 			const int32 Count = Wallet.Credit(Stack);
-			if (Count > 0) Refunded.Emplace(Count, Stack.Item);
+			if (Count > 0)
+			{
+				FInventoryStack Added = Stack;
+				Added.NumItems = Count;
+				Refunded.Add(Added);
+			}
 			Stack.NumItems -= Count;
 			if (Stack.NumItems > 0) Overflow.Add(Stack);
 		}
