@@ -4,12 +4,11 @@
 
 namespace McpArchitecture
 {
-	FMcpToolResult Error(const FString& Message);
+	FMcpToolResult ArchError(const FString& Message);
 	bool ReadPoint(const TSharedPtr<FJsonObject>& Object, FVector& Centimeters);
 	TSharedRef<FJsonObject> PointJson(const FVector& Point);
 	TSharedRef<FJsonObject> RotationJson(const FRotator& Rotation);
 	void ResolveSurfaceHit(FHitResult& Hit);
-	FString ToolSchemas();
 }
 
 FMcpToolResult ToolDismantleBox(const TSharedPtr<FJsonObject>& Args);

@@ -24,7 +24,7 @@ namespace McpArchitecture
 
 	constexpr int32 MaxTargets = 512;
 
-	FMcpToolResult Error(const FString& Message)
+	FMcpToolResult ArchError(const FString& Message)
 	{
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
 		Reply->SetStringField(TEXT("error"), Message);
@@ -264,8 +264,8 @@ FMcpToolResult ToolDismantleBox(const TSharedPtr<FJsonObject>& Args)
 	if (!Args->TryGetObjectField(TEXT("box"), Selection) || !ReadBox(*Selection, Box)
 		|| !Args->TryGetStringField(TEXT("class_filter"), Filter) || Filter.TrimStartAndEnd().IsEmpty()
 		|| !ReadFlag(Args, TEXT("apply"), bApply) || !Wallet.Read(Args, TEXT("refund_to")))
-		return Error(TEXT("ordered box.min and box.max, a class_filter and a valid refund wallet are required"));
-	FMcpToolResult Result = Error(TEXT("no active game world"));
+		return ArchError(TEXT("ordered box.min and box.max, a class_filter and a valid refund wallet are required"));
+	FMcpToolResult Result = ArchError(TEXT("no active game world"));
 	RunOnGameThread([&]()
 	{
 		UWorld* World = GetGameWorld();
@@ -273,12 +273,12 @@ FMcpToolResult ToolDismantleBox(const TSharedPtr<FJsonObject>& Args)
 		TArray<FTarget> Targets = FindTargets(World, Box, Filter);
 		if (Targets.Num() > MaxTargets)
 		{
-			Result = Error(TEXT("more than 512 matching buildables; use a smaller box or narrower class filter"));
+			Result = ArchError(TEXT("more than 512 matching buildables; use a smaller box or narrower class filter"));
 			return;
 		}
 		if (bApply && !Wallet.Resolve(World))
 		{
-			Result = Error(TEXT("refund wallet unavailable"));
+			Result = ArchError(TEXT("refund wallet unavailable"));
 			return;
 		}
 		TArray<TSharedPtr<FJsonValue>> Pieces;
@@ -449,7 +449,7 @@ namespace McpArchitecture
 
 		const auto AddCost = [&](const FCustomization* Entry)
 		{
-			if (Entry) Plan.Cost.Append(UFGRecipe::GetIngredients(Entry->Recipe));
+			if (Entry) Plan.Cost.Append(UFGRecipe::GetIngredients(World, Entry->Recipe));
 		};
 		if (Descriptors.Swatch)
 		{
@@ -515,7 +515,7 @@ FMcpToolResult ToolListCustomizations(const TSharedPtr<FJsonObject>& Args)
 	FString Filter, Category;
 	Args->TryGetStringField(TEXT("filter"), Filter);
 	Args->TryGetStringField(TEXT("category"), Category);
-	FMcpToolResult Result = Error(TEXT("no active recipe manager"));
+	FMcpToolResult Result = ArchError(TEXT("no active recipe manager"));
 	RunOnGameThread([&]()
 	{
 		UWorld* World = GetGameWorld();
@@ -537,7 +537,7 @@ FMcpToolResult ToolListCustomizations(const TSharedPtr<FJsonObject>& Args)
 			Row->SetStringField(TEXT("category"), Entry.Category());
 			Row->SetBoolField(TEXT("unlocked"), Manager->IsCustomizationRecipeAvailable(Entry.Recipe));
 			Row->SetNumberField(TEXT("id"), Entry.Descriptor->GetDefaultObject<UFGFactoryCustomizationDescriptor>()->ID);
-			Row->SetArrayField(TEXT("cost"), AmountsToJson(UFGRecipe::GetIngredients(Entry.Recipe)));
+			Row->SetArrayField(TEXT("cost"), AmountsToJson(UFGRecipe::GetIngredients(World, Entry.Recipe)));
 			Entries.Add(MakeShared<FJsonValueObject>(Row));
 		}
 		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
@@ -561,35 +561,35 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 	TArray<FVector> Points;
 	if (!Paint.Read(Args) || !Wallet.Read(Args) || !ReadFlag(Args, TEXT("apply"), bApply)
 		|| !ReadRadius(Args, Radius) || (Args->HasField(TEXT("class_filter")) && !Args->TryGetStringField(TEXT("class_filter"), Filter)))
-		return Error(TEXT("supply valid paint options and paid wallet; colors use #RRGGBB and rotation is a multiple of 90 degrees"));
+		return ArchError(TEXT("supply valid paint options and paid wallet; colors use #RRGGBB and rotation is a multiple of 90 degrees"));
 	const bool bBox = Args->TryGetObjectField(TEXT("box"), BoxArgs);
 	if (Args->HasField(TEXT("box")) && (!bBox || !ReadBox(*BoxArgs, Box) || Args->HasField(TEXT("targets"))
 		|| Args->HasField(TEXT("x")) || Args->HasField(TEXT("y")) || Args->HasField(TEXT("z"))))
-		return Error(TEXT("use one of ordered box.min/max, targets[], or x/y/z"));
+		return ArchError(TEXT("use one of ordered box.min/max, targets[], or x/y/z"));
 	if (!bBox)
 	{
 		if (Args->HasField(TEXT("targets")))
 		{
 			if (!Args->TryGetArrayField(TEXT("targets"), Array) || Array->IsEmpty() || Array->Num() > MaxTargets
 				|| Args->HasField(TEXT("x")) || Args->HasField(TEXT("y")) || Args->HasField(TEXT("z")))
-				return Error(TEXT("supply up to 512 targets or one x/y/z"));
+				return ArchError(TEXT("supply up to 512 targets or one x/y/z"));
 			for (const auto& Value : *Array)
 			{
 				const TSharedPtr<FJsonObject>* Point = nullptr;
 				FVector At;
-				if (!Value->TryGetObject(Point) || !ReadPoint(*Point, At)) return Error(TEXT("each target needs x/y/z"));
+				if (!Value->TryGetObject(Point) || !ReadPoint(*Point, At)) return ArchError(TEXT("each target needs x/y/z"));
 				Points.Add(At);
 			}
 		}
 		else
 		{
 			FVector At;
-			if (!ReadPoint(Args, At)) return Error(TEXT("supply x/y/z, targets[] or box"));
+			if (!ReadPoint(Args, At)) return ArchError(TEXT("supply x/y/z, targets[] or box"));
 			Points.Add(At);
 		}
 	}
 
-	FMcpToolResult Result = Error(TEXT("customizer unavailable"));
+	FMcpToolResult Result = ArchError(TEXT("customizer unavailable"));
 	RunOnGameThread([&]()
 	{
 		UWorld* World = GetGameWorld();
@@ -603,7 +603,7 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 			if (Query.IsEmpty() || (Type == TEXT("pattern") && Query == TEXT("none"))) return true;
 			Entry = FindCustomization(Catalog, Query, Type);
 			if (Entry && Manager->IsCustomizationRecipeAvailable(Entry->Recipe)) return true;
-			Result = Error(FString::Printf(TEXT("unknown, ambiguous or locked %s: %s"), *Type, *Query));
+			Result = ArchError(FString::Printf(TEXT("unknown, ambiguous or locked %s: %s"), *Type, *Query));
 			return false;
 		};
 		if (Paint.bHasColors && Paint.Swatch.IsEmpty())
@@ -620,7 +620,7 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 			}
 			if (!Descriptors.Swatch)
 			{
-				Result = Error(TEXT("native custom color swatch was not found; use the exact swatch descriptor"));
+				Result = ArchError(TEXT("native custom color swatch was not found; use the exact swatch descriptor"));
 				return;
 			}
 		}
@@ -628,7 +628,7 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 			|| !Load(Paint.Finish, TEXT("finish"), Descriptors.Finish) || !Load(Paint.Material, TEXT("material"), Descriptors.Material)) return;
 		if (Paint.bHasColors && Descriptors.Swatch->Descriptor->GetDefaultObject<UFGFactoryCustomizationDescriptor>()->ID != INDEX_CUSTOM_COLOR_SLOT)
 		{
-			Result = Error(TEXT("per-piece colors require the native custom color swatch; use set_factory_swatch for slot definitions"));
+			Result = ArchError(TEXT("per-piece colors require the native custom color swatch; use set_factory_swatch for slot definitions"));
 			return;
 		}
 		TArray<FTarget> Targets;
@@ -640,7 +640,7 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 				auto Target = FindTarget(World, At, Radius, Filter);
 				if (!Target.IsSet())
 				{
-					Result = Error(FString::Printf(TEXT("no unique buildable near %s"), *(At / 100.0).ToCompactString()));
+					Result = ArchError(FString::Printf(TEXT("no unique buildable near %s"), *(At / 100.0).ToCompactString()));
 					return;
 				}
 				if (!Targets.ContainsByPredicate([&](const FTarget& Existing)
@@ -650,12 +650,12 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 		}
 		if (Targets.IsEmpty() || Targets.Num() > MaxTargets)
 		{
-			Result = Error(TEXT("select 1 to 512 matching buildables"));
+			Result = ArchError(TEXT("select 1 to 512 matching buildables"));
 			return;
 		}
 		if (!Wallet.Resolve(World))
 		{
-			Result = Error(TEXT("selected wallet unavailable"));
+			Result = ArchError(TEXT("selected wallet unavailable"));
 			return;
 		}
 		TArray<FPaintPlan> Plans;
@@ -728,9 +728,9 @@ FMcpToolResult ToolSetFactorySwatch(const TSharedPtr<FJsonObject>& Args)
 	using namespace McpArchitecture;
 	double Index = 0;
 	if (!Args->TryGetNumberField(TEXT("slot"), Index) || !FMath::IsFinite(Index)
-		|| Index < 0 || Index >= INDEX_CUSTOM_COLOR_SLOT || FMath::TruncToDouble(Index) != Index)
-		return Error(TEXT("slot must be a native factory swatch ID"));
-	FMcpToolResult Result = Error(TEXT("customizer unavailable"));
+		|| Index < 0 || Index >= INDEX_CUSTOM_COLOR_SLOT || FMath::FloorToDouble(Index) != Index)
+		return ArchError(TEXT("slot must be a native factory swatch ID"));
+	FMcpToolResult Result = ArchError(TEXT("customizer unavailable"));
 	RunOnGameThread([&]()
 	{
 		UWorld* World = GetGameWorld();
@@ -741,13 +741,13 @@ FMcpToolResult ToolSetFactorySwatch(const TSharedPtr<FJsonObject>& Args)
 		const int32 Slot = static_cast<int32>(Index);
 		if (!Array || Slot >= FScriptArrayHelper(Array, Array->ContainerPtrToValuePtr<void>(State)).Num())
 		{
-			Result = Error(TEXT("factory slot is out of range"));
+			Result = ArchError(TEXT("factory slot is out of range"));
 			return;
 		}
 		FFactoryCustomizationColorSlot Data = State->GetBuildingColorDataForSlot(Slot);
 		if (!ReadColor(Args, TEXT("primary"), Data.PrimaryColor) || !ReadColor(Args, TEXT("secondary"), Data.SecondaryColor))
 		{
-			Result = Error(TEXT("colors must use #RRGGBB"));
+			Result = ArchError(TEXT("colors must use #RRGGBB"));
 			return;
 		}
 		if (Args->HasField(TEXT("finish")))
@@ -758,7 +758,7 @@ FMcpToolResult ToolSetFactorySwatch(const TSharedPtr<FJsonObject>& Args)
 				? FindCustomization(Catalog, Finish, TEXT("finish")) : nullptr;
 			if (!Entry || !Manager->IsCustomizationRecipeAvailable(Entry->Recipe))
 			{
-				Result = Error(TEXT("unknown or locked paint finish"));
+				Result = ArchError(TEXT("unknown or locked paint finish"));
 				return;
 			}
 			Data.PaintFinish = Entry->Descriptor.Get();
@@ -782,8 +782,8 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 	double Radius = 0;
 	bool bApply = true;
 	if (!ReadPoint(Args, At) || !ReadRadius(Args, Radius) || !ReadFlag(Args, TEXT("apply"), bApply))
-		return Error(TEXT("sign x/y/z and radius_m up to 2 required"));
-	FMcpToolResult Result = Error(TEXT("no matching sign at the position"));
+		return ArchError(TEXT("sign x/y/z and radius_m up to 2 required"));
+	FMcpToolResult Result = ArchError(TEXT("no matching sign at the position"));
 	RunOnGameThread([&]()
 	{
 		UWorld* World = GetGameWorld();
@@ -796,7 +796,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 		const auto* Descriptor = Data.SignTypeDesc ? Data.SignTypeDesc->GetDefaultObject<UFGSignTypeDescriptor>() : nullptr;
 		if (!Descriptor)
 		{
-			Result = Error(TEXT("sign has no native layout descriptor"));
+			Result = ArchError(TEXT("sign has no native layout descriptor"));
 			return;
 		}
 		const auto AllowedLayouts = Descriptor->GetPrefabArray();
@@ -805,9 +805,9 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 		{
 			double Layout = 0.0;
 			if (!Args->TryGetNumberField(TEXT("layout"), Layout) || !FMath::IsFinite(Layout)
-				|| Layout < 0 || Layout >= AllowedLayouts.Num() || FMath::TruncToDouble(Layout) != Layout)
+				|| Layout < 0 || Layout >= AllowedLayouts.Num() || FMath::FloorToDouble(Layout) != Layout)
 			{
-				Result = Error(TEXT("layout must be an index from this sign's layouts"));
+				Result = ArchError(TEXT("layout must be an index from this sign's layouts"));
 				return;
 			}
 			Data.PrefabLayout = AllowedLayouts[static_cast<int32>(Layout)];
@@ -827,7 +827,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 				const FString Value = Text->AsString();
 				if (Keys.IsEmpty() || Value.Len() > 256)
 				{
-					Result = Error(TEXT("selected sign needs a text element and text up to 256 characters"));
+					Result = ArchError(TEXT("selected sign needs a text element and text up to 256 characters"));
 					return;
 				}
 				const FString& Key = Keys.Contains(TEXT("Name")) ? FString(TEXT("Name")) : Keys[0];
@@ -838,7 +838,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 				const TSharedPtr<FJsonObject>* Values = nullptr;
 				if (!Text->TryGetObject(Values))
 				{
-					Result = Error(TEXT("text must be a string or an object of native text element names"));
+					Result = ArchError(TEXT("text must be a string or an object of native text element names"));
 					return;
 				}
 				for (const auto& Row : (*Values)->Values)
@@ -847,7 +847,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 					if ((!TextDefaults.Contains(Row.Key) && !Data.TextElementData.Contains(Row.Key))
 						|| !Row.Value->TryGetString(Value) || Value.Len() > 256)
 					{
-						Result = Error(TEXT("unknown sign text element or invalid text"));
+						Result = ArchError(TEXT("unknown sign text element or invalid text"));
 						return;
 					}
 					Data.TextElementData.Add(Row.Key, Value);
@@ -861,7 +861,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 			auto* Database = AFGIconDatabaseSubsystem::Get(World);
 			if (!Database || !Args->TryGetObjectField(TEXT("icons"), Icons))
 			{
-				Result = Error(TEXT("icons must map native icon element names to local icon IDs"));
+				Result = ArchError(TEXT("icons must map native icon element names to local icon IDs"));
 				return;
 			}
 			for (const auto& Row : (*Icons)->Values)
@@ -870,10 +870,10 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 				FIconData Icon;
 				if ((!IconDefaults.Contains(Row.Key) && !Data.IconElementData.Contains(Row.Key))
 					|| !Row.Value->TryGetNumber(IconID) || !FMath::IsFinite(IconID)
-					|| IconID < -1 || IconID > MAX_int32 || FMath::TruncToDouble(IconID) != IconID
+					|| IconID < -1 || IconID > MAX_int32 || FMath::FloorToDouble(IconID) != IconID
 					|| (IconID >= 0 && !Database->GetIconDataForIconID(static_cast<int32>(IconID), Icon)))
 				{
-					Result = Error(TEXT("unknown sign icon element or local icon ID"));
+					Result = ArchError(TEXT("unknown sign icon element or local icon ID"));
 					return;
 				}
 				Data.IconElementData.Add(Row.Key, static_cast<int32>(IconID));
@@ -883,7 +883,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 		if (!ReadColor(Args, TEXT("foreground"), Data.ForegroundColor) || !ReadColor(Args, TEXT("background"), Data.BackgroundColor)
 			|| !ReadColor(Args, TEXT("auxiliary"), Data.AuxiliaryColor))
 		{
-			Result = Error(TEXT("sign colors must use #RRGGBB"));
+			Result = ArchError(TEXT("sign colors must use #RRGGBB"));
 			return;
 		}
 		bChanged |= Args->HasField(TEXT("foreground")) || Args->HasField(TEXT("background")) || Args->HasField(TEXT("auxiliary"));
@@ -894,7 +894,7 @@ FMcpToolResult ToolConfigureSign(const TSharedPtr<FJsonObject>& Args)
 			double Value = 0.0;
 			if (!Args->TryGetNumberField(Field.Key, Value) || !FMath::IsFinite(Value) || Value < 0.0 || Value > 5.0)
 			{
-				Result = Error(TEXT("emissive and glossiness must be from 0 to 5"));
+				Result = ArchError(TEXT("emissive and glossiness must be from 0 to 5"));
 				return;
 			}
 			*Field.Value = Value;
@@ -942,9 +942,9 @@ FMcpToolResult ToolConfigureLight(const TSharedPtr<FJsonObject>& Args)
 		|| !ReadFlag(Args, TEXT("panel"), bPanel)
 		|| (bIntensity && (!Args->TryGetNumberField(TEXT("intensity"), Intensity) || !FMath::IsFinite(Intensity) || Intensity < 0 || Intensity > 1))
 		|| (bSlot && (!Args->TryGetNumberField(TEXT("color_slot"), Slot) || !FMath::IsFinite(Slot)
-			|| Slot < 0 || Slot > 255 || Slot != FMath::TruncToDouble(Slot))))
-		return Error(TEXT("light x/y/z required; intensity 0..1 and a native color slot"));
-	FMcpToolResult Result = Error(TEXT("no matching light or control panel at the position"));
+			|| Slot < 0 || Slot > 255 || Slot != FMath::FloorToDouble(Slot))))
+		return ArchError(TEXT("light x/y/z required; intensity 0..1 and a native color slot"));
+	FMcpToolResult Result = ArchError(TEXT("no matching light or control panel at the position"));
 	RunOnGameThread([&]()
 	{
 		UWorld* World = GetGameWorld();
@@ -960,7 +960,7 @@ FMcpToolResult ToolConfigureLight(const TSharedPtr<FJsonObject>& Args)
 		bool bEnabled = Panel ? Panel->IsLightEnabled() : Light->IsLightEnabled();
 		if (!ReadFlag(Args, TEXT("enabled"), bEnabled) || !ReadFlag(Args, TEXT("night_only"), Data.IsTimeOfDayAware))
 		{
-			Result = Error(TEXT("enabled and night_only must be booleans"));
+			Result = ArchError(TEXT("enabled and night_only must be booleans"));
 			return;
 		}
 		if (bSlot)
@@ -969,7 +969,7 @@ FMcpToolResult ToolConfigureLight(const TSharedPtr<FJsonObject>& Args)
 			const auto* Array = State ? FindFProperty<FArrayProperty>(State->GetClass(), TEXT("mBuildableLightColorSlots")) : nullptr;
 			if (!Array || Slot >= FScriptArrayHelper(Array, Array->ContainerPtrToValuePtr<void>(State)).Num())
 			{
-				Result = Error(TEXT("native light color slot does not exist"));
+				Result = ArchError(TEXT("native light color slot does not exist"));
 				return;
 			}
 			Data.ColorSlotIndex = static_cast<int32>(Slot);
@@ -1013,16 +1013,4 @@ FMcpToolResult ToolConfigureLight(const TSharedPtr<FJsonObject>& Args)
 		Result = {false, FinishJson(Reply)};
 	});
 	return Result;
-}
-
-FString McpArchitecture::ToolSchemas()
-{
-	return LR"json(,
-	{"name":"dismantle_box","description":"Preview or dismantle up to 512 real and lightweight buildables by pivot inside an inclusive box. class_filter is a case-insensitive class substring. apply defaults to false. The native refund goes to refund_to, with per-piece results.","inputSchema":{"type":"object","properties":{"box":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["min","max"]},"class_filter":{"type":"string"},"apply":{"type":"boolean","default":false},"refund_to":{"type":"string","enum":["player","storage","depot","worker"]},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["box","class_filter"]}},
-	{"name":"list_customizations","description":"Find native swatch, pattern, material and finish descriptors, exact recipe IDs, unlock state and costs.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"},"category":{"type":"string","enum":["swatch","pattern","material","finish"]}}}},
-	{"name":"customize_buildables","description":"Apply native cosmetic recipes to one pivot, targets[], or a box. Use exact descriptor or recipe from list_customizations. Native unlocks and costs apply. apply:false previews. Pattern 'none' removes it. primary/secondary choose custom swatch if one is omitted.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"box":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["min","max"]},"class_filter":{"type":"string"},"targets":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"swatch":{"type":"string"},"primary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"secondary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"pattern":{"type":"string"},"pattern_rotation":{"type":"integer","enum":[0,90,180,270]},"finish":{"type":"string"},"material":{"type":"string"},"apply":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"]},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["x","y","z"]},{"required":["targets"]},{"required":["box"]}]}},
-	{"name":"set_factory_swatch","description":"Read or set a factory-wide swatch definition by native slot ID. Colors use sRGB #RRGGBB. Paint finishes must be unlocked.","inputSchema":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":254},"primary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"secondary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"finish":{"type":"string"}},"required":["slot"]}},
-	{"name":"configure_sign","description":"Read or update a sign at its pivot. Text can be a string or native element-name map. Use native layout index and icon IDs. Omit edits to read current data and valid layout names.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"text":{"oneOf":[{"type":"string","maxLength":256},{"type":"object","additionalProperties":{"type":"string","maxLength":256}}]},"icons":{"type":"object","additionalProperties":{"type":"integer","minimum":-1}},"layout":{"type":"integer","minimum":0},"foreground":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"background":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"auxiliary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"emissive":{"type":"number","minimum":0,"maximum":5},"glossiness":{"type":"number","minimum":0,"maximum":5},"apply":{"type":"boolean"}},"required":["x","y","z"]}},
-	{"name":"configure_light","description":"Read or update a light or a native light control panel (panel:true). night_only switches from always on to night-only. Connect a panel and its light circuit with the paid wire tool using powerPorts from this reply.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"panel":{"type":"boolean"},"color_slot":{"type":"integer","minimum":0},"intensity":{"type":"number","minimum":0,"maximum":1},"enabled":{"type":"boolean"},"night_only":{"type":"boolean"},"apply":{"type":"boolean"}},"required":["x","y","z"]}}
-)json";
 }

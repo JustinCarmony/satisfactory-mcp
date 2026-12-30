@@ -1845,7 +1845,7 @@ namespace
 			|| (Args->HasField(TEXT("pitch")) && !Args->TryGetNumberField(TEXT("pitch"), Pitch))
 			|| (Args->HasField(TEXT("roll")) && !Args->TryGetNumberField(TEXT("roll"), Roll))
 			|| !FMath::IsFinite(Pitch) || !FMath::IsFinite(Roll) || (bTilt && !bExact))
-			return McpArchitecture::Error(TEXT("finite coordinates and angles required; pitch/roll require exact:true"));
+			return McpArchitecture::ArchError(TEXT("finite coordinates and angles required; pitch/roll require exact:true"));
 		FVector TraceStart, TraceEnd;
 		const bool bTrace = Args->HasField(TEXT("surface"));
 		const TSharedPtr<FJsonObject>* Surface = nullptr;
@@ -1855,10 +1855,10 @@ namespace
 			|| !(*Surface)->TryGetObjectField(TEXT("from"), From) || !(*Surface)->TryGetObjectField(TEXT("to"), To)
 			|| !McpArchitecture::ReadPoint(*From, TraceStart) || !McpArchitecture::ReadPoint(*To, TraceEnd)
 			|| FVector::DistSquared(TraceStart, TraceEnd) < 1.0 || FVector::DistSquared(TraceStart, TraceEnd) > FMath::Square(3000.0)))
-			return McpArchitecture::Error(TEXT("surface requires from and to points 0.01 to 30 m apart"));
+			return McpArchitecture::ArchError(TEXT("surface requires from and to points 0.01 to 30 m apart"));
 		double FlatZ = 0;
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
-		if (bFlat && !FMath::IsFinite(FlatZ)) return McpArchitecture::Error(TEXT("flat_z must be finite"));
+		if (bFlat && !FMath::IsFinite(FlatZ)) return McpArchitecture::ArchError(TEXT("flat_z must be finite"));
 		bool DryRun = false;
 		const bool bDry = Args->TryGetBoolField(TEXT("dry_run"), DryRun) && DryRun;
 		bool bAllowSyntheticNodePlacement = false;
@@ -1935,7 +1935,7 @@ namespace
 			if (bTilt && !H->IsA<AFGBeamHologram>())
 			{
 				H->Destroy();
-				Result = McpArchitecture::Error(TEXT("explicit pitch/roll are supported for structural beams and cables")).Text;
+				Result = McpArchitecture::ArchError(TEXT("explicit pitch/roll are supported for structural beams and cables")).Text;
 				return;
 			}
 
@@ -2056,7 +2056,7 @@ namespace
 				if (!bRealHit)
 				{
 					H->Destroy();
-					Result = McpArchitecture::Error(TEXT("surface ray missed actual geometry")).Text;
+					Result = McpArchitecture::ArchError(TEXT("surface ray missed actual geometry")).Text;
 					return;
 				}
 				McpArchitecture::ResolveSurfaceHit(PlaceHit);
@@ -2444,7 +2444,7 @@ namespace
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
 		if (!Args->TryGetArrayField(TEXT("items"), Items) || !Items || Items->IsEmpty() || Items->Num() > 512)
-			return McpArchitecture::Error(TEXT("items must contain 1 to 512 build argument objects"));
+			return McpArchitecture::ArchError(TEXT("items must contain 1 to 512 build argument objects"));
 		McpInternal::FWallet Wallet;
 		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid batch payment source\"}")};
 		FMcpToolResult Result{true, TEXT("{\"error\":\"selected payment source unavailable\"}")};
@@ -5133,8 +5133,16 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"release_camera","description":"Immediately restore the pioneer viewport if the mod owns the camera. Safe to repeat.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"get_camera_state","description":"Report viewport camera activity, pose, input yield, and idle time or availability.","inputSchema":{"type":"object","properties":{}}}
 )json";
+	static const TCHAR* ToolsJsonArchitecture = LR"json(,
+	{"name":"dismantle_box","description":"Preview or dismantle up to 512 real and lightweight buildables by pivot inside an inclusive box. class_filter is a case-insensitive class substring. apply defaults to false. The native refund goes to refund_to, with per-piece results.","inputSchema":{"type":"object","properties":{"box":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["min","max"]},"class_filter":{"type":"string"},"apply":{"type":"boolean","default":false},"refund_to":{"type":"string","enum":["player","storage","depot","worker"]},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["box","class_filter"]}},
+	{"name":"list_customizations","description":"Find native swatch, pattern, material and finish descriptors, exact recipe IDs, unlock state and costs.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"},"category":{"type":"string","enum":["swatch","pattern","material","finish"]}}}},
+	{"name":"customize_buildables","description":"Apply native cosmetic recipes to one pivot, targets[], or a box. Use exact descriptor or recipe from list_customizations. Native unlocks and costs apply. apply:false previews. Pattern 'none' removes it. primary/secondary choose custom swatch if one is omitted.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"box":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["min","max"]},"class_filter":{"type":"string"},"targets":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"swatch":{"type":"string"},"primary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"secondary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"pattern":{"type":"string"},"pattern_rotation":{"type":"integer","enum":[0,90,180,270]},"finish":{"type":"string"},"material":{"type":"string"},"apply":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"]},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["x","y","z"]},{"required":["targets"]},{"required":["box"]}]}},
+	{"name":"set_factory_swatch","description":"Read or set a factory-wide swatch definition by native slot ID. Colors use sRGB #RRGGBB. Paint finishes must be unlocked.","inputSchema":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":254},"primary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"secondary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"finish":{"type":"string"}},"required":["slot"]}},
+	{"name":"configure_sign","description":"Read or update a sign at its pivot. Text can be a string or native element-name map. Use native layout index and icon IDs. Omit edits to read current data and valid layout names.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"text":{"oneOf":[{"type":"string","maxLength":256},{"type":"object","additionalProperties":{"type":"string","maxLength":256}}]},"icons":{"type":"object","additionalProperties":{"type":"integer","minimum":-1}},"layout":{"type":"integer","minimum":0},"foreground":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"background":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"auxiliary":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"emissive":{"type":"number","minimum":0,"maximum":5},"glossiness":{"type":"number","minimum":0,"maximum":5},"apply":{"type":"boolean"}},"required":["x","y","z"]}},
+	{"name":"configure_light","description":"Read or update a light or a native light control panel (panel:true). night_only switches from always on to night-only. Connect a panel and its light circuit with the paid wire tool using powerPorts from this reply.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number","exclusiveMinimum":0,"maximum":2,"default":0.35},"panel":{"type":"boolean"},"color_slot":{"type":"integer","minimum":0},"intensity":{"type":"number","minimum":0,"maximum":1},"enabled":{"type":"boolean"},"night_only":{"type":"boolean"},"apply":{"type":"boolean"}},"required":["x","y","z"]}}
+)json";
 	return FString(ToolsJsonA) + FString(ToolsJsonA2) + BStr + FString(ToolsJsonRailroad)
-		+ FString(ToolsJsonProgression) + FString(ToolsJsonRoute) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + FString(ToolsJsonCamera) + McpArchitecture::ToolSchemas() + TEXT("]");
+		+ FString(ToolsJsonProgression) + FString(ToolsJsonRoute) + FString(ToolsJsonFactory) + FString(ToolsJsonPipes) + FString(ToolsJsonCommerce) + FString(ToolsJsonManual) + FString(ToolsJsonForeman) + FString(ToolsJsonBlueprints) + FString(ToolsJsonCamera) + FString(ToolsJsonArchitecture) + TEXT("]");
 }
 
 FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJson, bool bFromWorkerQueue)

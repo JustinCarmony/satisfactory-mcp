@@ -14,7 +14,7 @@ class ToolDiscoveryTests(unittest.TestCase):
         source = TOOLS_CPP.read_text()
         catalog, dispatch = source.split("FMcpToolResult FMcpTools::Call", 1)
         chunks = dict(re.findall(r'(ToolsJson\w+) = LR"json\((.*?)\)json"', catalog, re.S))
-        names = ["Railroad", "Progression", "Route", "Factory", "Pipes", "Commerce", "Manual", "Foreman", "Blueprints", "Camera"]
+        names = ["Railroad", "Progression", "Route", "Factory", "Pipes", "Commerce", "Manual", "Foreman", "Blueprints", "Camera", "Architecture"]
         text = (
             chunks["ToolsJsonA"] + chunks["ToolsJsonA2"] + chunks["ToolsJsonB"].rstrip()[:-1]
             + "".join(chunks[f"ToolsJson{name}"] for name in names) + "]"
@@ -53,6 +53,24 @@ class ToolDiscoveryTests(unittest.TestCase):
                 schema = tool["inputSchema"]["properties"][field]
                 if "default" in schema:
                     self.assertEqual(schema["default"], default)
+
+    def test_architecture_wallets_and_selection_are_discoverable(self):
+        wallets = ["player", "storage", "depot", "worker"]
+        customize = self.tools["customize_buildables"]["inputSchema"]
+        self.assertEqual(customize["properties"]["charge_from"]["enum"], wallets)
+        self.assertEqual([option["required"] for option in customize["oneOf"]], [
+            ["x", "y", "z"], ["targets"], ["box"],
+        ])
+        self.assertEqual(customize["properties"]["pattern_rotation"]["enum"], [0, 90, 180, 270])
+        dismantle = self.tools["dismantle_box"]["inputSchema"]
+        self.assertEqual(dismantle["properties"]["refund_to"]["enum"], wallets)
+        self.assertIs(dismantle["properties"]["apply"]["default"], False)
+        self.assertIn("class_filter", dismantle["required"])
+        build = self.tools["build"]["inputSchema"]["properties"]
+        batch = self.tools["build_many"]["inputSchema"]["properties"]["items"]
+        self.assertEqual(batch["maxItems"], 512)
+        for field in ("exact", "pitch", "roll", "surface", "details"):
+            self.assertEqual(build[field], batch["items"]["properties"][field])
 
     def test_capture_brightness_modes_are_discoverable(self):
         for tool, modes in (("screenshot", ["auto", "off"]), ("capture_view", ["auto", "off", "day"])):
