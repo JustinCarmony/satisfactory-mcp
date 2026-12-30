@@ -6,9 +6,6 @@
 #include "Buildables/FGBuildableWidgetSign.h"
 #include "EngineUtils.h"
 #include "FGCentralStorageSubsystem.h"
-#include "FGCharacterPlayer.h"
-#include "Equipment/FGBuildGun.h"
-#include "Equipment/FGBuildGunPaint.h"
 #include "FGColorInterface.h"
 #include "FGCustomizationRecipe.h"
 #include "FGGameState.h"
@@ -437,84 +434,6 @@ namespace McpArchitecture
 			? Field->ContainerPtrToValuePtr<FFactoryCustomizationData>(Target.Actor) : nullptr;
 	}
 
-	bool ApplyMaterial(UWorld* World, const FWallet& Wallet, FPaintPlan& Plan, TSharedRef<FJsonObject> Piece)
-	{
-		AFGCharacterPlayer* Player = LocalCharacter(World);
-		auto* Gun = Player ? Cast<AFGBuildGun>(ReflectObjectField(Player, TEXT("mBuildGun"))) : nullptr;
-		auto* Target = Plan.Target.Actor ? Plan.Target.Actor : Plan.Target.Instance.SpawnTemporaryBuildable();
-		const auto* PlayerInventory = Player ? FindFProperty<FObjectPropertyBase>(Player->GetClass(), TEXT("mInventory")) : nullptr;
-		if (!Gun || !IsValid(Target) || !PlayerInventory)
-		{
-			Plan.Error = TEXT("native material customization context is unavailable");
-			return false;
-		}
-
-		// A private paint state uses the native single-target server path without changing the
-		// equipped tool or active customization of the local pioneer.
-		auto* PaintState = NewObject<UFGBuildGunStatePaint>(Gun, NAME_None, RF_Transient);
-		const auto SetObject = [&](const TCHAR* Key, UObject* Value)
-		{
-			const auto* Property = FindFProperty<FObjectPropertyBase>(PaintState->GetClass(), Key);
-			if (!Property) return false;
-			Property->SetObjectPropertyValue_InContainer(PaintState, Value);
-			return true;
-		};
-		if (!SetObject(TEXT("mActiveRecipe"), Plan.MaterialRecipe.Get())
-			|| !SetObject(TEXT("mActiveMaterialDesc"), Plan.After.MaterialDesc.Get())
-			|| !SetObject(TEXT("mCurrentCustomizationTarget"), Target)
-			|| !SetObject(TEXT("mCurrentlyAimedAtActor"), Target))
-		{
-			Plan.Error = TEXT("native material paint state has changed");
-			return false;
-		}
-
-		// The native action takes its payment and returns any old material through its
-		// pawn's inventory. Stage exactly the selected wallet's cost in an isolated component.
-		auto* Buffer = NewObject<UFGInventoryComponent>(Player);
-		constexpr int32 SlotCount = 32;
-		Buffer->Resize(SlotCount);
-		for (const auto& Line : Plan.Cost)
-		{
-			if (Buffer->AddStack(FInventoryStack(Line.Amount, Line.ItemClass), true) == Line.Amount) continue;
-			Plan.Error = TEXT("could not stage customization materials");
-			return false;
-		}
-		if (!Wallet.Debit(Plan.Cost))
-		{
-			Plan.Error = TEXT("could not debit customization cost");
-			return false;
-		}
-		UObject* PreviousInventory = PlayerInventory->GetObjectPropertyValue_InContainer(Player);
-		PlayerInventory->SetObjectPropertyValue_InContainer(Player, Buffer);
-		FFactoryCustomizationData Delta;
-		Delta.MaterialDesc = Plan.After.MaterialDesc;
-		PaintState->Server_ExecutePaint(static_cast<uint8>(EPaintMode::EPM_Single), Delta, Target);
-		PlayerInventory->SetObjectPropertyValue_InContainer(Player, PreviousInventory);
-
-		TArray<FInventoryStack> Returned, Refunded, Overflow;
-		for (int32 Index = 0; Index < SlotCount; ++Index)
-		{
-			FInventoryStack Stack;
-			if (Buffer->GetStackFromIndex(Index, Stack) && Stack.NumItems > 0) Returned.Add(Stack);
-		}
-		CreditRefund(World, Wallet, Plan.Target.At, Returned, Refunded, Overflow);
-		Piece->SetArrayField(TEXT("returnedFromNativePayment"), StacksToJson(Refunded));
-		if (!Overflow.IsEmpty()) Piece->SetArrayField(TEXT("overflow"), StacksToJson(Overflow));
-
-		const auto Applied = FindTarget(World, Plan.Target.At, 2.0, Plan.MaterialClass->GetName());
-		const auto* Data = Applied.IsSet() ? GetPaint(Applied.GetValue()) : nullptr;
-		const bool bOldStillPresent = Plan.Target.Actor ? IsValid(Plan.Target.Actor) : Plan.Target.Instance.IsValid();
-		const bool bReplaced = Plan.MaterialClass != Plan.Target.Class ? !bOldStillPresent
-			: Data && Data->MaterialDesc == Delta.MaterialDesc;
-		if (!Applied.IsSet() || !bReplaced)
-		{
-			Plan.Error = TEXT("native material application did not produce the requested variant");
-			return false;
-		}
-		Piece->SetStringField(TEXT("resultClass"), Plan.MaterialClass->GetName());
-		return true;
-	}
-
 	FPaintPlan PlanPaint(UWorld* World, const FTarget& Target, const FPaintRequest& Paint, const FPaintDescriptors& Descriptors)
 	{
 		FPaintPlan Plan;
@@ -541,7 +460,9 @@ namespace McpArchitecture
 		}
 		for (const FCustomization* Entry : {Descriptors.Swatch, Descriptors.Finish, Descriptors.Pattern, Descriptors.Material})
 		{
-			if (Entry && !Entry->Supports(Target.Class))
+			// Swatches use the buildable's color capability. Pattern and finish
+			// descriptors may impose additional per-class restrictions.
+			if (Entry && Entry != Descriptors.Swatch && !Entry->Supports(Target.Class))
 			{
 				Plan.Error = Entry->Name() + TEXT(" is incompatible with this buildable class");
 				return Plan;
@@ -740,6 +661,11 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 			Result = ArchError(TEXT("per-piece colors require the native custom color swatch; use set_factory_swatch for slot definitions"));
 			return;
 		}
+		if (bApply && Descriptors.Material)
+		{
+			Result = ArchError(TEXT("material replacement is unavailable; build the unlocked material-specific recipe instead"));
+			return;
+		}
 		TArray<FTarget> Targets;
 		if (bBox) Targets = FindTargets(World, Box, Filter);
 		else
@@ -783,9 +709,7 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 		{
 			auto Piece = Plan.Target.ToJson();
 			bool bChanged = false;
-			if (bApply && bAffordable && Plan.Error.IsEmpty() && Plan.MaterialRecipe)
-				bChanged = ApplyMaterial(World, Wallet, Plan, Piece);
-			else if (bApply && bAffordable && Plan.Error.IsEmpty() && Plan.Before != Plan.After)
+			if (bApply && bAffordable && Plan.Error.IsEmpty() && Plan.Before != Plan.After)
 			{
 				if (!Wallet.Debit(Plan.Cost)) Plan.Error = TEXT("could not debit customization cost");
 				else
@@ -819,6 +743,13 @@ FMcpToolResult ToolCustomizeBuildables(const TSharedPtr<FJsonObject>& Args)
 			const auto& Data = bChanged || !bApply ? Plan.After : Plan.Before;
 			if (Data.MaterialDesc) Piece->SetStringField(TEXT("material"), Data.MaterialDesc->GetName());
 			if (Data.SwatchDesc) Piece->SetStringField(TEXT("swatch"), Data.SwatchDesc->GetName());
+			if (Data.OverrideColorData.PaintFinish) Piece->SetStringField(TEXT("finish"), Data.OverrideColorData.PaintFinish->GetName());
+			if (Paint.bHasColors && Plan.Error.IsEmpty())
+			{
+				Piece->SetStringField(TEXT("primary"), ColorHex(Data.OverrideColorData.PrimaryColor));
+				Piece->SetStringField(TEXT("secondary"), ColorHex(Data.OverrideColorData.SecondaryColor));
+			}
+			if (Plan.MaterialClass) Piece->SetStringField(TEXT("variantClass"), Plan.MaterialClass->GetName());
 			if (Data.PatternDesc) Piece->SetStringField(TEXT("pattern"), Data.PatternDesc->GetName());
 			Piece->SetNumberField(TEXT("patternRotation"), 90 * Data.PatternRotation);
 			Pieces.Add(MakeShared<FJsonValueObject>(Piece));
