@@ -11,6 +11,7 @@ namespace McpSpectatorCamera
 
 	FMcpToolResult Set(const TSharedPtr<FJsonObject>& Args);
 	FMcpToolResult Follow(const TSharedPtr<FJsonObject>& Args);
+	FMcpToolResult Orbit(const TSharedPtr<FJsonObject>& Args);
 	FMcpToolResult Release();
 	FMcpToolResult GetState();
 }
