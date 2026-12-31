@@ -15,7 +15,7 @@ An in-game MCP server for Satisfactory (SML mod). Control building and productio
 | Factory operation | `set_recipe`, `configure_machine`, `reset_power_fuse`, `transfer_items`, `transfer_machine_item`, `get_player_inventory`, `give_item` |
 | Progression | `get_progression`, `list_schematics`, `select_milestone`, `submit_milestone`, `get_space_elevator`, `submit_space_elevator`, `get_mam_status`, `start_mam_research`, `claim_mam_research`, `list_hard_drives`, `claim_hard_drive`, `rescan_hard_drive`, `unlock_schematic`, `unlock_mam_tree`, `set_phase` |
 | Commerce | `get_sink_status`, `claim_sink_coupons`, `buy_sink_schematic`, `get_depot_status`, `withdraw_depot` |
-| Session and views | `new_game`, `save_game`, `list_saves`, `load_game`, `quit_game`, `creature_hostility`, `screenshot`, `capture_view`, `set_spectator_camera`, `follow_camera`, `release_camera`, `get_camera_state` |
+| Session and views | `new_game`, `save_game`, `list_saves`, `load_game`, `quit_game`, `creature_hostility`, `screenshot`, `capture_view`, `set_spectator_camera`, `follow_camera`, `orbit_camera`, `release_camera`, `get_camera_state` |
 | Railroad | `list_trains`, `set_train_timetable`, `set_train_self_driving` |
 
 ### Manual work and onboarding
@@ -38,8 +38,22 @@ look-at points, and offsets use `{x,y,z}` in world-space meters. Explicit rotati
 uses `{pitch,yaw,roll?}` in degrees. A follow target can be a worker's name or the
 exact object name or path of a loaded actor. The default follow offset is
 `{x:-8,y:-6,z:4}`. Shots ease in over three seconds by default. Pass `lerp_s: 0`
-for a cut. Use a vantage near the pioneer, a worker, or other streamed geometry
-for a fully loaded shot.
+for a cut. The camera loads terrain around itself, so a shot far from the
+pioneer still renders fully after a moment.
+
+`orbit_camera(center, radius_m, height_m?, deg_per_s?, start_deg?, fov?, lerp_s?)`
+circles a point until released, always looking at it. `height_m` is the camera
+height above the center and defaults to half the radius. `deg_per_s` defaults
+to 4 and may be negative. Without `start_deg` the orbit continues from the
+camera's current bearing, so a repeated call changes the subject or speed
+without a jump.
+
+Every shot tool also accepts `hide_hud`, `protect_player`, and `owner`.
+`hide_hud: true` hides the game HUD and `protect_player: true` makes the
+pioneer undamageable (listed as a cheat argument in `tools/list`). Both end the moment the shot ends, whether by release,
+local input, or travel. `owner` is a label of up to 32 characters that
+`get_camera_state()` returns with `hudHidden` and `playerProtected`, so a
+caller can tell who holds the viewport.
 
 The tools take the local viewport after 120 seconds of idle time by default.
 Set `IdleSeconds` (1–3600) under `[SatisfactoryMCP.SpectatorCamera]` in the

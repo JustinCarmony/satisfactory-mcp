@@ -8,10 +8,12 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/WorldPartitionStreamingSourceComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "FGCharacterPlayer.h"
+#include "FGHUD.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/GameModeBase.h"
@@ -30,6 +32,10 @@ namespace
 	constexpr double MaxLerpSeconds = 60.0;
 	constexpr double MinFov = 20.0;
 	constexpr double MaxFov = 120.0;
+	constexpr double MinOrbitRadiusMeters = 2.0;
+	constexpr double MaxOrbitRadiusMeters = 2000.0;
+	constexpr double MaxOrbitDegPerSecond = 45.0;
+	constexpr int32 MaxOwnerLength = 32;
 
 	struct FCameraPose
 	{
@@ -54,8 +60,20 @@ namespace
 		FString TargetName;
 		FVector Offset = FVector(-800.0, -600.0, 400.0);
 		double Duration = DefaultLerpSeconds;
+		// Orbit shots circle Center forever; the angle advances from StartDeg.
+		bool bOrbit = false;
+		FVector Center = FVector::ZeroVector;
+		double Radius = 0.0;
+		double Height = 0.0;
+		double DegPerSecond = DefaultOrbitDegPerSecond;
+		TOptional<double> StartDeg;
+		// Stream presentation, held only while this shot owns the viewport.
+		bool bHideHud = false;
+		bool bProtectPlayer = false;
+		FString Owner;
 
 		bool IsFollow() const { return !TargetName.IsEmpty(); }
+		const TCHAR* Mode() const { return bOrbit ? TEXT("orbit") : IsFollow() ? TEXT("follow") : TEXT("fixed"); }
 	};
 
 	struct FCameraState
@@ -76,13 +94,33 @@ namespace
 		double LastFrame = 0.0;
 		bool bActive = false;
 		bool bYielded = false;
+		bool bHudHidden = false;
+		bool bPlayerProtected = false;
 		const TCHAR* StopReason = TEXT("idle");
 		FCameraShot Shot;
 		FCameraPose StartPose;
 		FCameraPose CurrentPose;
 
+		// The HUD and damage overrides never outlive the shot that asked for them.
+		void Present(bool bHideHud, bool bProtectPlayer)
+		{
+			APlayerController* PC = Player.Get();
+			if (bHideHud != bHudHidden)
+			{
+				if (AFGHUD* Hud = IsValid(PC) ? Cast<AFGHUD>(PC->GetHUD()) : nullptr)
+					Hud->SetPartialPumpiMode(bHideHud);
+				bHudHidden = bHideHud;
+			}
+			if (bProtectPlayer != bPlayerProtected)
+			{
+				if (APawn* Pioneer = Pawn.Get()) Pioneer->SetCanBeDamaged(!bProtectPlayer);
+				bPlayerProtected = bProtectPlayer;
+			}
+		}
+
 		void Stop(const TCHAR* Reason)
 		{
+			Present(false, false);
 			ACameraActor* Actor = Camera.Get();
 			APlayerController* PC = Player.Get();
 			// Possession or a game cinematic may have replaced our view already.
@@ -189,7 +227,15 @@ namespace
 			}
 
 			const double Elapsed = Now - Started;
-			if (Followed && LastFrame >= Started + Shot.Duration)
+			if (Shot.bOrbit)
+			{
+				const FOrbitOffset Orbit = OrbitOffset(Shot.Radius, Shot.Height, *Shot.StartDeg + Shot.DegPerSecond * Elapsed);
+				Destination.Location = Shot.Center + FVector(Orbit.X, Orbit.Y, Orbit.Z);
+				Destination.Rotation = (Shot.Center - Destination.Location).ToOrientationQuat();
+			}
+			if (Shot.bOrbit && Elapsed >= Shot.Duration)
+				CurrentPose = Destination;
+			else if (Followed && LastFrame >= Started + Shot.Duration)
 				CurrentPose = FCameraPose::Blend(CurrentPose, Destination, FollowAlpha(Now - LastFrame, Shot.Duration));
 			else
 				CurrentPose = FCameraPose::Blend(StartPose, Destination, ShotAlpha(Elapsed, Shot.Duration));
@@ -282,6 +328,23 @@ namespace
 		return !Args.HasField(TEXT("lerp_s")) || ReadNumber(Args, TEXT("lerp_s"), 0.0, MaxLerpSeconds, Shot.Duration);
 	}
 
+	// hide_hud, protect_player and owner are shared by every shot tool.
+	bool ReadPresentation(const FJsonObject& Args, FCameraShot& Shot)
+	{
+		if (Args.HasField(TEXT("hide_hud")) && !Args.TryGetBoolField(TEXT("hide_hud"), Shot.bHideHud)) return false;
+		if (Args.HasField(TEXT("protect_player")) && !Args.TryGetBoolField(TEXT("protect_player"), Shot.bProtectPlayer)) return false;
+		if (Args.HasField(TEXT("owner")))
+		{
+			if (!Args.TryGetStringField(TEXT("owner"), Shot.Owner)) return false;
+			Shot.Owner.TrimStartAndEndInline();
+			if (Shot.Owner.Len() > MaxOwnerLength) return false;
+		}
+		return true;
+	}
+
+	const TCHAR* const ShotOptionsError =
+		TEXT("fov must be 20-120 degrees, lerp_s 0-60 seconds, hide_hud and protect_player booleans, and owner at most 32 characters");
+
 	FMcpToolResult CameraReply(const TCHAR* Error = nullptr)
 	{
 		const auto& State = Spectator();
@@ -298,7 +361,10 @@ namespace
 		if (Error) Reply->SetStringField(TEXT("error"), Error);
 		if (State.bActive)
 		{
-			Reply->SetStringField(TEXT("mode"), State.Shot.IsFollow() ? TEXT("follow") : TEXT("fixed"));
+			Reply->SetStringField(TEXT("mode"), State.Shot.Mode());
+			Reply->SetBoolField(TEXT("hudHidden"), State.bHudHidden);
+			Reply->SetBoolField(TEXT("playerProtected"), State.bPlayerProtected);
+			if (!State.Shot.Owner.IsEmpty()) Reply->SetStringField(TEXT("owner"), State.Shot.Owner);
 			if (State.Shot.IsFollow()) Reply->SetStringField(TEXT("target"), State.Shot.TargetName);
 			const auto& Pose = State.CurrentPose;
 			const FRotator Rot = Pose.Rotation.Rotator();
@@ -380,11 +446,24 @@ namespace
 				State.Camera = Actor;
 				// Frame shots to the actual viewport, including ultrawide displays.
 				Actor->GetCameraComponent()->bConstrainAspectRatio = false;
+				// The pioneer may be far away: load terrain and foliage around the camera too.
+				if (auto* Streaming = NewObject<UWorldPartitionStreamingSourceComponent>(Actor, TEXT("McpCameraStreaming"), RF_Transient))
+				{
+					Streaming->RegisterComponent();
+					Streaming->EnableStreamingSource();
+				}
 				State.ApplyPose();
 				PC->SetViewTargetWithBlend(Actor, 0.f);
 			}
 
 			Shot.Destination.Fov = Shot.Fov.Get(State.CurrentPose.Fov);
+			if (Shot.bOrbit && !Shot.StartDeg.IsSet())
+			{
+				// Continue from wherever the camera already is, so repeated orbit calls never jump.
+				const FVector FromCenter = State.CurrentPose.Location - Shot.Center;
+				Shot.StartDeg = FromCenter.SizeSquared2D() < 1.0 ? 0.0 : FMath::RadiansToDegrees(FMath::Atan2(FromCenter.Y, FromCenter.X));
+			}
+			State.Present(Shot.bHideHud, Shot.bProtectPlayer);
 			State.Shot = MoveTemp(Shot);
 			State.Target = Target;
 			State.StartPose = State.CurrentPose;
@@ -467,8 +546,8 @@ namespace McpSpectatorCamera
 			return ArgumentError(TEXT("pos requires x, y and z in meters within +/-100000"));
 		if (Args->HasField(TEXT("look_at")) == Args->HasField(TEXT("rotation")))
 			return ArgumentError(TEXT("provide exactly one of look_at and rotation"));
-		if (!ReadShotOptions(*Args, Shot))
-			return ArgumentError(TEXT("fov must be 20-120 degrees and lerp_s must be 0-60 seconds"));
+		if (!ReadShotOptions(*Args, Shot) || !ReadPresentation(*Args, Shot))
+			return ArgumentError(ShotOptionsError);
 		if (Args->HasField(TEXT("look_at")))
 		{
 			FVector Focus;
@@ -499,8 +578,35 @@ namespace McpSpectatorCamera
 			return ArgumentError(TEXT("target must be a worker name or exact actor name or path"));
 		if (Args->HasField(TEXT("offset")) && (!ReadVector(*Args, TEXT("offset"), Shot.Offset) || Shot.Offset.SizeSquared() < 2500.0))
 			return ArgumentError(TEXT("offset must be x, y and z in meters, at least 0.5 m from the target"));
-		if (!ReadShotOptions(*Args, Shot))
-			return ArgumentError(TEXT("fov must be 20-120 degrees and lerp_s must be 0-60 seconds"));
+		if (!ReadShotOptions(*Args, Shot) || !ReadPresentation(*Args, Shot))
+			return ArgumentError(ShotOptionsError);
+		return StartShot(MoveTemp(Shot));
+	}
+
+	FMcpToolResult Orbit(const TSharedPtr<FJsonObject>& Args)
+	{
+		FCameraShot Shot;
+		Shot.bOrbit = true;
+		if (!ReadVector(*Args, TEXT("center"), Shot.Center))
+			return ArgumentError(TEXT("center requires x, y and z in meters within +/-100000"));
+		if (!ReadNumber(*Args, TEXT("radius_m"), MinOrbitRadiusMeters, MaxOrbitRadiusMeters, Shot.Radius))
+			return ArgumentError(TEXT("radius_m must be 2-2000 meters"));
+		Shot.Height = Shot.Radius * 0.5;
+		if (Args->HasField(TEXT("height_m")) && !ReadNumber(*Args, TEXT("height_m"), -MaxOrbitRadiusMeters, MaxOrbitRadiusMeters, Shot.Height))
+			return ArgumentError(TEXT("height_m must be within +/-2000 meters of the center"));
+		if (Args->HasField(TEXT("deg_per_s")) && !ReadNumber(*Args, TEXT("deg_per_s"), -MaxOrbitDegPerSecond, MaxOrbitDegPerSecond, Shot.DegPerSecond))
+			return ArgumentError(TEXT("deg_per_s must be within +/-45"));
+		if (Args->HasField(TEXT("start_deg")))
+		{
+			double Start = 0.0;
+			if (!ReadNumber(*Args, TEXT("start_deg"), -360.0, 360.0, Start))
+				return ArgumentError(TEXT("start_deg must be within +/-360"));
+			Shot.StartDeg = Start;
+		}
+		if (!ReadShotOptions(*Args, Shot) || !ReadPresentation(*Args, Shot))
+			return ArgumentError(ShotOptionsError);
+		Shot.Radius *= 100.0;
+		Shot.Height *= 100.0;
 		return StartShot(MoveTemp(Shot));
 	}
 

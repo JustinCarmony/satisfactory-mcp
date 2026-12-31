@@ -3920,6 +3920,14 @@ namespace
 		{
 			return {true, TEXT("{\"error\":\"arguments x,y,z (meters) required\"}")};
 		}
+		const bool bYaw = Args->HasField(TEXT("yaw"));
+		const bool bPitch = Args->HasField(TEXT("pitch"));
+		double Yaw = 0, Pitch = 0;
+		if ((bYaw && (!Args->TryGetNumberField(TEXT("yaw"), Yaw) || !FMath::IsFinite(Yaw) || FMath::Abs(Yaw) > 360.0)) ||
+			(bPitch && (!Args->TryGetNumberField(TEXT("pitch"), Pitch) || !FMath::IsFinite(Pitch) || FMath::Abs(Pitch) > 89.0)))
+		{
+			return {true, TEXT("{\"error\":\"yaw must be within +/-360 and pitch within +/-89 degrees\"}")};
+		}
 
 		UWorld* World = GetGameWorld();
 		if (!World)
@@ -3928,7 +3936,7 @@ namespace
 		}
 
 		FString Result;
-		RunOnGameThread([&World, X, Y, Z, &Result]()
+		RunOnGameThread([&World, X, Y, Z, bYaw, bPitch, Yaw, Pitch, &Result]()
 		{
 			APlayerController* PC = World->GetFirstPlayerController();
 			APawn* Pawn = PC ? PC->GetPawn() : nullptr;
@@ -3940,6 +3948,15 @@ namespace
 			const FVector Target(X * 100.0, Y * 100.0, Z * 100.0);
 			FHitResult Hit;
 			const bool bOk = Pawn->K2_SetActorLocation(Target, false, Hit, true);
+			if (bOk && (bYaw || bPitch))
+			{
+				// A missing angle keeps its current value.
+				FRotator View = PC->GetControlRotation();
+				if (bYaw) View.Yaw = Yaw;
+				if (bPitch) View.Pitch = Pitch;
+				View.Roll = 0.0;
+				PC->SetControlRotation(View);
+			}
 			Result = bOk ? TEXT("{\"ok\":true}") : TEXT("{\"error\":\"move blocked\"}");
 		});
 		return Result.IsEmpty() ? FMcpToolResult{true, TEXT("{\"error\":\"game thread timeout\"}")} : FMcpToolResult{false, Result};
@@ -5118,7 +5135,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"get_ground_z","description":"Terrain/building surface Z (meters) via downward trace. Give x,y for one point, points [{x,y}] or grid {x0,y0,x1,y1,step_m} (corners inclusive) for up to 100 points; batch replies are [x,y,z|null] rows.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"points":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},"grid":{"type":"object","properties":{"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"step_m":{"type":"number","exclusiveMinimum":0}},"required":["x0","y0","x1","y1","step_m"]}},"oneOf":[{"required":["x","y"]},{"required":["points"]},{"required":["grid"]}]}},
 	{"name":"get_resource_nodes","description":"Resource nodes: resource name, purity (Impure/Normal/Pure), location in meters. Args: limit (default 60).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},
 	{"name":"list_recipes","description":"Game crafting/build recipes (products + ingredients with display names; buildable recipes marked with hologram class). Args: item (substring filter on product names, e.g. 'conveyor'), limit (default 40). Non-buildable recipes report seconds per batch, producers and their base power, alternate status, and unlock state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"limit":{"type":"integer"}}}},
-	{"name":"teleport_player","description":"Teleport the player to x,y,z in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},
+	{"name":"teleport_player","description":"Teleport the player to x,y,z in meters. Optional yaw and pitch in degrees set where the pioneer looks on arrival.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","minimum":-360,"maximum":360},"pitch":{"type":"number","minimum":-89,"maximum":89}},"required":["x","y","z"]}},
 	{"name":"lightweight_convert","description":"Convert lightweight instanced buildables (foundations!) into real actors within radius of a point.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}},
 	{"name":"lightweight_list","description":"List lightweight instanced buildables (foundations/walls) near x,y within radius_m: class, index, position.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y"]}},
 	{"name":"lightweight_remove","description":"[CHEAT] Remove lightweight instanced buildables near x,y within radius_m (cleanup).","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y"]},"_meta":{"satisfactory-mcp/cheat":true}},
@@ -5223,8 +5240,9 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"blueprint_place","description":"Run blueprint_preview first and, only if all pieces and unlocks (including FICSIT Blueprints) pass, place all copies (up to 32 copies / 1024 total pieces) through normal paid build paths (foundations, machines, splitters, poles, recipes, shards/somersloops, clocks, belts, pipes, wires) and verify counts and connections. On mid-way failure, dismantles what this call placed with normal refunds and reports any leftover.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"blueprint":{"type":"object"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number","default":0},"repeat":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":32,"default":1},"step":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y"]},"step_x":{"type":"number"},"step_y":{"type":"number"},"step_z":{"type":"number"}}},"flat_z":{"type":"boolean","default":false},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"oneOf":[{"required":["name"]},{"required":["blueprint"]}]}}
 )json";
 	static const TCHAR* ToolsJsonCamera = LR"json(,
-	{"name":"set_spectator_camera","description":"Take the local viewport after the configured idle interval (default 120 seconds). Coordinates are in meters and rotation in degrees. Give a look_at point or explicit rotation. Eases from the current view in 3 seconds by default. Local input instantly restores the pioneer view. Retry explicitly after a refusal or yield.","inputSchema":{"type":"object","$defs":{"point":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"properties":{"pos":{"$ref":"#/$defs/point"},"look_at":{"$ref":"#/$defs/point"},"rotation":{"type":"object","properties":{"pitch":{"type":"number","minimum":-90,"maximum":90},"yaw":{"type":"number","minimum":-360,"maximum":360},"roll":{"type":"number","minimum":-360,"maximum":360,"default":0}},"required":["pitch","yaw"]},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3}},"required":["pos"],"oneOf":[{"required":["look_at"]},{"required":["rotation"]}]}},
-	{"name":"follow_camera","description":"Follow a saved worker name or an exact loaded actor name or path in the local viewport. Offset is world-space meters relative to the actor, default (-8,-6,4). Eases in and smooths pursuit. Same idle and local-input rules as set_spectator_camera. Releases when the target disappears.","inputSchema":{"type":"object","properties":{"target":{"type":"string","minLength":1},"offset":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3}},"required":["target"]}},
+	{"name":"set_spectator_camera","description":"Take the local viewport after the configured idle interval (default 120 seconds). Coordinates are in meters and rotation in degrees. Give a look_at point or explicit rotation. Eases from the current view in 3 seconds by default. Local input instantly restores the pioneer view. Retry explicitly after a refusal or yield. Optional hide_hud hides the game HUD and protect_player makes the pioneer undamageable; both last only while this shot holds the viewport. owner is a free label returned by get_camera_state.","inputSchema":{"type":"object","$defs":{"point":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"properties":{"pos":{"$ref":"#/$defs/point"},"look_at":{"$ref":"#/$defs/point"},"rotation":{"type":"object","properties":{"pitch":{"type":"number","minimum":-90,"maximum":90},"yaw":{"type":"number","minimum":-360,"maximum":360},"roll":{"type":"number","minimum":-360,"maximum":360,"default":0}},"required":["pitch","yaw"]},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3},"hide_hud":{"type":"boolean","default":false},"protect_player":{"type":"boolean","default":false},"owner":{"type":"string","maxLength":32}},"required":["pos"],"oneOf":[{"required":["look_at"]},{"required":["rotation"]}]},"_meta":{"satisfactory-mcp/cheatArguments":{"protect_player":{"equals":true,"default":false}}}},
+	{"name":"follow_camera","description":"Follow a saved worker name or an exact loaded actor name or path in the local viewport. Offset is world-space meters relative to the actor, default (-8,-6,4). Eases in and smooths pursuit. Same idle and local-input rules as set_spectator_camera. Releases when the target disappears.","inputSchema":{"type":"object","properties":{"target":{"type":"string","minLength":1},"offset":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3},"hide_hud":{"type":"boolean","default":false},"protect_player":{"type":"boolean","default":false},"owner":{"type":"string","maxLength":32}},"required":["target"]},"_meta":{"satisfactory-mcp/cheatArguments":{"protect_player":{"equals":true,"default":false}}}},
+	{"name":"orbit_camera","description":"Circle a point in the local viewport until released, always looking at it. center is in meters; height_m is the camera height above the center (default half the radius). deg_per_s defaults to 4 and may be negative. Without start_deg the orbit continues from the camera's current bearing, so repeated calls never jump. Same idle, local-input, hide_hud, protect_player and owner rules as set_spectator_camera.","inputSchema":{"type":"object","properties":{"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"radius_m":{"type":"number","minimum":2,"maximum":2000},"height_m":{"type":"number","minimum":-2000,"maximum":2000},"deg_per_s":{"type":"number","minimum":-45,"maximum":45,"default":4},"start_deg":{"type":"number","minimum":-360,"maximum":360},"fov":{"type":"number","minimum":20,"maximum":120},"lerp_s":{"type":"number","minimum":0,"maximum":60,"default":3},"hide_hud":{"type":"boolean","default":false},"protect_player":{"type":"boolean","default":false},"owner":{"type":"string","maxLength":32}},"required":["center","radius_m"]},"_meta":{"satisfactory-mcp/cheatArguments":{"protect_player":{"equals":true,"default":false}}}},
 	{"name":"release_camera","description":"Immediately restore the pioneer viewport if the mod owns the camera. Safe to repeat.","inputSchema":{"type":"object","properties":{}}},
 	{"name":"get_camera_state","description":"Report viewport camera activity, pose, input yield, and idle time or availability.","inputSchema":{"type":"object","properties":{}}}
 )json";
@@ -5557,6 +5575,7 @@ FMcpToolResult FMcpTools::Call(const FString& ToolName, const FString& ParamsJso
 	}
 	if (ToolName == TEXT("set_spectator_camera")) return McpSpectatorCamera::Set(Args);
 	if (ToolName == TEXT("follow_camera")) return McpSpectatorCamera::Follow(Args);
+	if (ToolName == TEXT("orbit_camera")) return McpSpectatorCamera::Orbit(Args);
 	if (ToolName == TEXT("release_camera")) return McpSpectatorCamera::Release();
 	if (ToolName == TEXT("get_camera_state")) return McpSpectatorCamera::GetState();
 	if (ToolName == TEXT("screenshot"))

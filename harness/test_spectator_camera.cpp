@@ -32,4 +32,20 @@ int main()
 	const double Whole = FollowAlpha(1.0, DefaultLerpSeconds);
 	assert(Half > 0.0 && Half < Whole && Whole < 1.0);
 	assert(std::abs(Whole - (Half + (1.0 - Half) * Half)) < 1e-12);
+
+	struct FOrbitCase { double Radius; double Height; double Degrees; double X; double Y; double Z; };
+	const FOrbitCase Orbits[] = {
+		{10.0, 5.0, 0.0, 10.0, 0.0, 5.0},
+		{10.0, 5.0, 90.0, 0.0, 10.0, 5.0},
+		{10.0, -2.0, 180.0, -10.0, 0.0, -2.0},
+		{10.0, 0.0, -90.0, 0.0, -10.0, 0.0},
+		{20.0, 8.0, 450.0, 0.0, 20.0, 8.0},
+	};
+	for (const auto& Test : Orbits)
+	{
+		const FOrbitOffset Offset = OrbitOffset(Test.Radius, Test.Height, Test.Degrees);
+		assert(std::abs(Offset.X - Test.X) < 1e-9);
+		assert(std::abs(Offset.Y - Test.Y) < 1e-9);
+		assert(Offset.Z == Test.Z);
+	}
 }
