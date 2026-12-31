@@ -156,6 +156,28 @@ and coordinates are rounded to 0.1 m. Pass `verbose: true` to any tool
 for all fields and full precision. List fields used as collection results
 keep their empty arrays.
 
+### Hypertubes
+
+Call `build_pipe` with `kind: "hypertube"` and coordinates in meters near
+two existing sockets. The search radius defaults to 3 m. Use `from_actor`
+and `to_actor` with actor names to narrow endpoint selection when needed.
+
+```json
+{"kind":"hypertube","from_x":-636,"from_y":2356,"from_z":-32,"to_x":-643,"to_y":2352,"to_z":-23,"radius_m":4,"charge_from":"player","dry_run":true}
+```
+
+The game routes and validates the spline, including its length limit. The
+preview reports the selected actors and native cost. A paid build also
+returns `id`, `from` and `to`. A support holds the tube at its snap point.
+`fromTravelConnected` and `toTravelConnected` report direct links to other
+Hypertube parts. When the next segment starts at the same support, it
+uses the free tube end at that support.
+
+To snap an entrance to a tube end or support, call `build` with
+`query: "Build_PipeHyperStart_C"`, `snap_hypertube: true` and coordinates
+near the socket. The build reply includes the entrance's `powerConnector`
+coordinates for a subsequent paid `wire` call.
+
 ### Payment, refunds, and transfers
 
 `build`, `build_many`, `build_belt`, `build_pipe`, `wire`, `submit_milestone`,
