@@ -1,15 +1,21 @@
 #include "McpToolsInternal.h"
+#include "McpHypertubePorts.h"
 #include "FGRecipeManager.h"
 
 #include "Buildables/FGBuildable.h"
+#include "Buildables/FGBuildablePipeHyper.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/SplineComponent.h"
 #include "EngineUtils.h"
 #include "FGCharacterPlayer.h"
 #include "FGFluidIntegrantInterface.h"
 #include "FGPipeConnectionComponent.h"
+#include "FGPipeConnectionComponentHyper.h"
 #include "FGRecipe.h"
 #include "FGWaterVolume.h"
 #include "GameFramework/PlayerController.h"
 #include "Hologram/FGPipelineHologram.h"
+#include "Hologram/FGPipePartHologram.h"
 #include "UObject/UnrealType.h"
 
 namespace McpPipes
@@ -20,6 +26,77 @@ namespace McpPipes
 			&& Args->TryGetNumberField(FString(Prefix) + TEXT("y"), Point.Y)
 			&& Args->TryGetNumberField(FString(Prefix) + TEXT("z"), Point.Z)
 			&& !Point.ContainsNaN();
+	}
+
+	using McpHypertubePorts::EPortKind;
+
+	EPortKind HyperPortKind(const UFGPipeConnectionComponentBase* Port)
+	{
+		const FString Class = Port->GetOwner()->GetClass()->GetName();
+		const bool bHyperSupport = Class.StartsWith(TEXT("Build_PipeHyperSupport"))
+			|| Class.StartsWith(TEXT("Build_HyperTubeWallSupport"));
+		return McpHypertubePorts::PortKind(Port->IsA<UFGPipeConnectionComponentHyper>(), bHyperSupport,
+			Port->GetPipeConnectionType() == EPipeConnectionType::PCT_SNAP_ONLY);
+	}
+
+	UFGPipeConnectionComponentBase* FindHyperPort(UWorld* World, const FVector& At, double RadiusCm,
+		const FString& ActorName = FString())
+	{
+		TArray<UFGPipeConnectionComponentBase*> NearbyPorts;
+		UFGPipeConnectionComponentBase* Best = nullptr;
+		double BestDist = FMath::Square(RadiusCm);
+		for (TActorIterator<AFGBuildable> It(World); It; ++It)
+		{
+			if (!IsValid(*It)) continue;
+			TInlineComponentArray<UFGPipeConnectionComponentBase*> Ports(*It);
+			for (UFGPipeConnectionComponentBase* Port : Ports)
+			{
+				if (!IsValid(Port) || Port->IsSnappingToDisallowed() || HyperPortKind(Port) == EPortKind::Other) continue;
+				const double Dist = FVector::DistSquared(At, Port->GetConnectorLocation());
+				if (Dist > FMath::Square(RadiusCm + 5.0)) continue;
+				NearbyPorts.Add(Port);
+				if (!ActorName.IsEmpty() && It->GetName() != ActorName) continue;
+				if (Dist > BestDist) continue;
+				if (Best && Dist == BestDist && Port->GetPathName().Compare(Best->GetPathName()) >= 0) continue;
+				Best = Port;
+				BestDist = Dist;
+			}
+		}
+		if (!Best || HyperPortKind(Best) != EPortKind::Support) return Best;
+
+		// A support is snap-only. When a tube already ends here, continue from its
+		// travel connector, even when the caller identified the support by name.
+		UFGPipeConnectionComponentBase* TubeEnd = nullptr;
+		double TubeDist = 0.0;
+		for (UFGPipeConnectionComponentBase* Port : NearbyPorts)
+		{
+			if (!Port->GetOwner()->IsA<AFGBuildablePipeHyper>() || HyperPortKind(Port) != EPortKind::Travel) continue;
+			const double Dist = FVector::DistSquared(Best->GetConnectorLocation(), Port->GetConnectorLocation());
+			if (!McpHypertubePorts::IsSameSocket(Dist)) continue;
+			if (TubeEnd && (Dist > TubeDist || (Dist == TubeDist && Port->GetPathName().Compare(TubeEnd->GetPathName()) >= 0))) continue;
+			TubeEnd = Port;
+			TubeDist = Dist;
+		}
+		return TubeEnd ? TubeEnd : Best;
+	}
+
+	FHitResult HyperPortHit(UFGPipeConnectionComponentBase* Port)
+	{
+		FHitResult Hit = McpInternal::MakePointHit(Port->GetConnectorLocation(), Port->GetOwner(), Port->GetConnectorNormal());
+		// Carry real geometry when available. The snap still uses the socket's location and normal.
+		Hit.Component = Port->GetOwner()->FindComponentByClass<UPrimitiveComponent>();
+		return Hit;
+	}
+
+	bool MatchesEndpoint(UFGPipeConnectionComponentBase* Selected, UFGPipeConnectionComponentBase* Built)
+	{
+		if (!IsValid(Built)) return false;
+		if (HyperPortKind(Selected) == EPortKind::Support)
+		{
+			return McpHypertubePorts::IsSameSocket(FVector::DistSquared(
+				Selected->GetConnectorLocation(), Built->GetConnectorLocation()));
+		}
+		return Selected->GetConnection() == Built && Built->GetConnection() == Selected;
 	}
 
 	EPipeConnectionType PipeType(UFGPipeConnectionComponent* Port)
@@ -339,7 +416,184 @@ FMcpToolResult McpInternal::BuildPipeInternal(const TSharedPtr<FJsonObject>& Arg
 	return Result;
 }
 
+bool McpInternal::SnapHypertubeEntrance(AFGHologram* Hologram, UWorld* World, const FVector& At)
+{
+	AFGPipePartHologram* Entrance = Cast<AFGPipePartHologram>(Hologram);
+	UFGPipeConnectionComponentBase* Port = McpPipes::FindHyperPort(World, At, 300.0);
+	if (!Entrance || !Port || Port->GetConnection()) return false;
+
+	if (!Entrance->HasActorBegunPlay()) Entrance->DispatchBeginPlay();
+	const FHitResult Hit = McpPipes::HyperPortHit(Port);
+	Entrance->UpdateHologramPlacement(Hit);
+	return McpInternal::ReflectObjectField(Entrance, TEXT("mSnappedConnectionComponent")) == Port;
+}
+
+namespace McpPipes
+{
+	FMcpToolResult BuildHypertube(const TSharedPtr<FJsonObject>& Args)
+	{
+		FVector From, To;
+		if (!ReadPoint(Args, TEXT("from_"), From) || !ReadPoint(Args, TEXT("to_"), To))
+			return {true, TEXT("{\"error\":\"from_x/y/z and to_x/y/z required\"}")};
+		if (From.GetAbsMax() > 100000.0 || To.GetAbsMax() > 100000.0)
+			return {true, TEXT("{\"error\":\"valid world coordinates required\"}")};
+
+		double Radius = 3.0;
+		if ((Args->HasField(TEXT("radius_m")) && !Args->TryGetNumberField(TEXT("radius_m"), Radius))
+			|| !FMath::IsFinite(Radius) || Radius <= 0.0)
+			return {true, TEXT("{\"error\":\"radius_m must be positive\"}")};
+
+		FString FromActor, ToActor;
+		if ((Args->HasField(TEXT("from_actor")) && (!Args->TryGetStringField(TEXT("from_actor"), FromActor) || FromActor.IsEmpty()))
+			|| (Args->HasField(TEXT("to_actor")) && (!Args->TryGetStringField(TEXT("to_actor"), ToActor) || ToActor.IsEmpty())))
+			return {true, TEXT("{\"error\":\"from_actor and to_actor must be nonempty actor names when supplied\"}")};
+
+		McpInternal::FWallet Wallet;
+		if (!Wallet.Read(Args)) return {true, TEXT("{\"error\":\"invalid charge_from or storage coordinates\"}")};
+		bool bDryRun = false;
+		if (Args->HasField(TEXT("dry_run")) && !Args->TryGetBoolField(TEXT("dry_run"), bDryRun))
+			return {true, TEXT("{\"error\":\"dry_run must be a boolean\"}")};
+
+		FMcpToolResult Result{true, TEXT("{\"error\":\"no active game world\"}")};
+		McpInternal::RunOnGameThread([&]()
+		{
+			UWorld* World = McpInternal::GetGameWorld();
+			if (!World) return;
+			auto Place = [&]() -> FMcpToolResult
+			{
+				auto* Start = FindHyperPort(World, From * 100.0, Radius * 100.0, FromActor);
+				auto* End = FindHyperPort(World, To * 100.0, Radius * 100.0, ToActor);
+				if (!Start || !End || Start == End)
+					return {true, TEXT("{\"error\":\"two distinct Hypertube ports required within radius_m\"}")};
+
+				const auto* StartConnection = Start->GetConnection();
+				const auto* EndConnection = End->GetConnection();
+				AFGBuildablePipeHyper* Existing = Cast<AFGBuildablePipeHyper>(Start->GetOwner());
+				const bool bSameExistingTube = Existing && Start->GetOwner() == End->GetOwner();
+				if (!bSameExistingTube && StartConnection && EndConnection && StartConnection != EndConnection
+					&& StartConnection->GetOwner() == EndConnection->GetOwner())
+				{
+					Existing = Cast<AFGBuildablePipeHyper>(StartConnection->GetOwner());
+				}
+				else if (!bSameExistingTube)
+				{
+					Existing = nullptr;
+				}
+				if (Existing)
+				{
+					TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+					Reply->SetBoolField(TEXT("alreadyConnected"), true);
+					Reply->SetStringField(TEXT("id"), Existing->GetName());
+					Reply->SetBoolField(TEXT("from"), true);
+					Reply->SetBoolField(TEXT("to"), true);
+					return {false, McpInternal::FinishJson(Reply)};
+				}
+
+				if (Start->GetOwner() == End->GetOwner())
+					return {true, TEXT("{\"error\":\"Hypertube endpoints must be on different buildables\"}")};
+				if (StartConnection || EndConnection)
+					return {true, TEXT("{\"error\":\"selected Hypertube port is occupied\"}")};
+
+				TSubclassOf<UFGRecipe> Recipe;
+				FString Product;
+				TArray<FString> Near;
+				if (!McpInternal::ResolveBuildRecipe(TEXT("Recipe_PipeHyper_C"), Recipe, Product, Near))
+					return {true, TEXT("{\"error\":\"Hypertube recipe not found\"}")};
+				AFGRecipeManager* Recipes = AFGRecipeManager::Get(World);
+				if (!Recipes || !Recipes->IsRecipeAvailable(Recipe))
+					return {true, TEXT("{\"error\":\"Hypertube recipe is locked\"}")};
+				if (!Wallet.Resolve(World))
+					return {true, TEXT("{\"error\":\"payment source unavailable\"}")};
+				AFGCharacterPlayer* Character = McpInternal::LocalCharacter(World);
+				if (!Character) return {true, TEXT("{\"error\":\"no active player character\"}")};
+
+				AFGHologram* Spawned = AFGHologram::SpawnHologramFromRecipe(Recipe, Character, Start->GetConnectorLocation(), Character);
+				AFGPipelineHologram* Tube = Cast<AFGPipelineHologram>(Spawned);
+				if (!Tube)
+				{
+					if (Spawned) Spawned->Destroy();
+					return {true, TEXT("{\"error\":\"Hypertube recipe did not spawn a pipeline hologram\"}")};
+				}
+
+				const double MaxLength = McpInternal::ReflectFloatField(Tube, TEXT("mMaxSplineLength"));
+				const double Distance = FVector::Dist(Start->GetConnectorLocation(), End->GetConnectorLocation());
+				auto TooLong = [&](double Length)
+				{
+					Tube->Destroy();
+					return FMcpToolResult{true, FString::Printf(TEXT("{\"error\":\"Hypertube segment exceeds maximum length\",\"length_m\":%.2f,\"max_length_m\":%.2f}"),
+						Length / 100.0, MaxLength / 100.0)};
+				};
+				if (MaxLength > 0.0 && Distance > MaxLength) return TooLong(Distance);
+
+				if (!Tube->HasActorBegunPlay()) Tube->DispatchBeginPlay();
+				Tube->UpdateHologramPlacement(HyperPortHit(Start));
+				Tube->DoMultiStepPlacement(true);
+				const FHitResult EndHit = HyperPortHit(End);
+				bool bFinished = false;
+				for (int32 Step = 0; Step < 20 && !bFinished; ++Step)
+				{
+					Tube->UpdateHologramPlacement(EndHit);
+					Tube->Tick(0.05f);
+					bFinished = Tube->DoMultiStepPlacement(true);
+				}
+
+				const USplineComponent* Spline = Cast<USplineComponent>(McpInternal::ReflectObjectField(Tube, TEXT("mSplineComponent")));
+				const double Length = Spline ? Spline->GetSplineLength() : 0.0;
+				if (MaxLength > 0.0 && Length > MaxLength) return TooLong(Length);
+
+				const FObjectPropertyBase* Snapped = FindFProperty<FObjectPropertyBase>(Tube->GetClass(), TEXT("mSnappedConnectionComponents"));
+				const bool bMatched = Snapped && Snapped->ArrayDim == 2
+					&& Snapped->GetObjectPropertyValue_InContainer(Tube, 0) == Start
+					&& Snapped->GetObjectPropertyValue_InContainer(Tube, 1) == End;
+				if (!bFinished || !bMatched || Length <= 0.0)
+				{
+					TSharedRef<FJsonObject> Error = MakeShared<FJsonObject>();
+					Error->SetStringField(TEXT("error"), TEXT("Hypertube could not snap and route between both selected ports"));
+					Error->SetBoolField(TEXT("finished"), bFinished);
+					Error->SetBoolField(TEXT("matchedPorts"), bMatched);
+					Error->SetStringField(TEXT("reasons"), McpInternal::HoloDisqualifierText(Tube));
+					Tube->Destroy();
+					return {true, McpInternal::FinishJson(Error)};
+				}
+
+				McpInternal::FBuildOutcome Outcome;
+				const FString Reply = McpInternal::FinishHoloBuild(Tube, World, TEXT("build_pipe"), bDryRun, Wallet, nullptr, &Outcome);
+				if (Reply.StartsWith(TEXT("{\"error\""))) return {true, Reply};
+				TSharedPtr<FJsonObject> Details = McpInternal::ParseArgs(Reply);
+				Details->SetNumberField(TEXT("length_m"), Length / 100.0);
+				Details->SetStringField(TEXT("fromActor"), Start->GetOwner()->GetName());
+				Details->SetStringField(TEXT("toActor"), End->GetOwner()->GetName());
+				Details->SetArrayField(TEXT("cost"), McpInternal::AmountsToJson(Outcome.Cost));
+				if (bDryRun) return {false, McpInternal::FinishJson(Details.ToSharedRef())};
+
+				AFGBuildablePipeHyper* Built = Cast<AFGBuildablePipeHyper>(Outcome.BuiltActor);
+				auto* BuiltStart = Built ? Built->GetConnection0() : nullptr;
+				auto* BuiltEnd = Built ? Built->GetConnection1() : nullptr;
+				// A snap-only saddle normally uses the matching port's position, not a travel link.
+				if (MatchesEndpoint(Start, BuiltEnd) && MatchesEndpoint(End, BuiltStart)) Swap(BuiltStart, BuiltEnd);
+				const bool bFrom = MatchesEndpoint(Start, BuiltStart);
+				const bool bTo = MatchesEndpoint(End, BuiltEnd);
+				if (Built) Details->SetStringField(TEXT("id"), Built->GetName());
+				Details->SetBoolField(TEXT("from"), bFrom);
+				Details->SetBoolField(TEXT("to"), bTo);
+				Details->SetBoolField(TEXT("fromTravelConnected"), bFrom && HyperPortKind(Start) == EPortKind::Travel);
+				Details->SetBoolField(TEXT("toTravelConnected"), bTo && HyperPortKind(End) == EPortKind::Travel);
+				if (!bFrom || !bTo)
+					Details->SetStringField(TEXT("error"), TEXT("Hypertube was built and paid for but did not attach at both ends"));
+				return {!bFrom || !bTo, McpInternal::FinishJson(Details.ToSharedRef())};
+			};
+			Result = Place();
+		});
+		return Result;
+	}
+}
+
 FMcpToolResult ToolBuildPipe(const TSharedPtr<FJsonObject>& Args)
 {
-	return McpInternal::BuildPipeInternal(Args, nullptr);
+	FString Kind = TEXT("fluid");
+	if (Args->HasField(TEXT("kind")) && !Args->TryGetStringField(TEXT("kind"), Kind))
+		return {true, TEXT("{\"error\":\"kind must be fluid or hypertube\"}")};
+	if (Kind == TEXT("hypertube")) return McpPipes::BuildHypertube(Args);
+	if (Kind == TEXT("fluid")) return McpInternal::BuildPipeInternal(Args, nullptr);
+	return {true, TEXT("{\"error\":\"kind must be fluid or hypertube\"}")};
 }

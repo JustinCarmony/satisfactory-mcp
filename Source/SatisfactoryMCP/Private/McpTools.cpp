@@ -1837,6 +1837,11 @@ namespace
 			return {true, TEXT("{\"error\":\"arguments x,y,z (meters) required\"}")};
 		}
 		const bool bHasYaw = Args->TryGetNumberField(TEXT("yaw"), Yaw);
+		bool bSnapHypertube = false;
+		if (Args->HasField(TEXT("snap_hypertube")) && !Args->TryGetBoolField(TEXT("snap_hypertube"), bSnapHypertube))
+			return McpArchitecture::ArchError(TEXT("snap_hypertube must be a boolean"));
+		if (Query.Equals(TEXT("Build_PipeHyperStart_C"), ESearchCase::IgnoreCase))
+			Query = TEXT("Recipe_PipeHyperStart_C");
 		bool bExact = false, bDetails = false;
 		Args->TryGetBoolField(TEXT("exact"), bExact);
 		Args->TryGetBoolField(TEXT("details"), bDetails);
@@ -1861,6 +1866,8 @@ namespace
 			return McpArchitecture::ArchError(TEXT("surface requires from and to points 0.01 to 30 m apart"));
 		double FlatZ = 0;
 		const bool bFlat = Args->TryGetNumberField(TEXT("flat_z"), FlatZ);
+		if (bSnapHypertube && (bExact || bTrace || bFlat || bHasYaw))
+			return McpArchitecture::ArchError(TEXT("snap_hypertube uses the socket transform and cannot be combined with exact, surface, flat_z or yaw"));
 		if (bFlat && (!FMath::IsFinite(FlatZ) || FMath::Abs(FlatZ) > 100000.0))
 			return McpArchitecture::ArchError(TEXT("flat_z must be a valid world height"));
 		bool DryRun = false;
@@ -1936,6 +1943,30 @@ namespace
 			if (!H->HasActorBegunPlay())
 			{
 				H->DispatchBeginPlay();
+			}
+
+			if (bSnapHypertube)
+			{
+				if (H->GetClass()->GetFName() != FName(TEXT("Holo_PipeHyperStart_C"))
+					|| !McpInternal::SnapHypertubeEntrance(H, World, Target))
+				{
+					H->Destroy();
+					Result = McpArchitecture::ArchError(TEXT("Hypertube Entrance could not snap to a free Hypertube socket within 3 m")).Text;
+					return;
+				}
+				McpInternal::FBuildOutcome LocalOutcome;
+				McpInternal::FBuildOutcome* Receipt = Outcome ? Outcome : &LocalOutcome;
+				Result = CompleteHologram(H, World, TEXT("build"), bDry, Wallet, false, PreviewCost, Receipt, bDetails);
+				if (Receipt->bBuilt && IsValid(Receipt->BuiltActor))
+				{
+					auto Reply = ParseArgs(Result);
+					Reply->SetStringField(TEXT("product"), ProductName);
+					Reply->SetStringField(TEXT("id"), Receipt->BuiltActor->GetName());
+					if (const auto* Power = Receipt->BuiltActor->FindComponentByClass<UFGPowerConnectionComponent>())
+						Reply->SetObjectField(TEXT("powerConnector"), McpArchitecture::PointJson(Power->GetComponentLocation() / 100.0));
+					Result = FinishJson(Reply.ToSharedRef());
+				}
+				return;
 			}
 
 			if (bTilt && !H->IsA<AFGBeamHologram>())
@@ -5097,7 +5128,7 @@ FString FMcpTools::GetToolsListJson()
 	static const TCHAR* ToolsJsonA2 = LR"json(
 	{"name":"set_phase","description":"[CHEAT] Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"give_item","description":"[CHEAT] Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]},"_meta":{"satisfactory-mcp/cheat":true}},
-	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet. exact keeps requested coordinates while preserving native validation. For wall and ceiling mounts, surface is a real ray from the exposed side toward the piece. Explicit pitch/roll are supported for beams and cables in exact mode.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
+	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet. exact keeps requested coordinates while preserving native validation. For wall and ceiling mounts, surface is a real ray from the exposed side toward the piece. Set snap_hypertube for a Hypertube Entrance to snap to a nearby free tube end or support. Explicit pitch/roll are supported for beams and cables in exact mode.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"snap_hypertube":{"type":"boolean"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 	{"name":"build_belt","description":"Lay a conveyor like a player: belt hologram snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), via ([{x,y,z}] meters: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction. Supply worker to use its inventory by default; it cannot select the player wallet. Accepts up to 512 pieces.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"minItems":1,"maxItems":512},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 )json";
@@ -5151,7 +5182,7 @@ FString FMcpTools::GetToolsListJson()
 	)json";
 	static const TCHAR* ToolsJsonPipes = LR"json(
 	,{"name":"get_pipe_status","description":"Read pipe connectors, fluid contents, flow per minute and head lift for nearby buildables. Coordinates and radius are in meters.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"radius_m":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
-	{"name":"build_pipe","description":"Snap a pipeline between two nearby fluid ports. The source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. query defaults to Pipeline Mk.1. Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"build_pipe","description":"Build a paid fluid pipeline (default) or Hypertube between existing sockets. For a Hypertube, set kind to hypertube and optionally pass from_actor and to_actor to identify the endpoint buildables by actor name. For fluid pipelines, the source must be an output or bidirectional port, and the destination an input or bidirectional port. Coordinates and search radius are in meters. For fluid pipelines, query defaults to Pipeline Mk.1. Select player, storage or Depot with charge_from. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["fluid","hypertube"],"default":"fluid"},"from_actor":{"type":"string","minLength":1},"to_actor":{"type":"string","minLength":1},"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"dry_run":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"get_water_sites","description":"Find sample surface coordinates within nearby extractable water volumes. A Water Extractor still needs enough depth at its placement point.","inputSchema":{"type":"object","properties":{"near_x":{"type":"number"},"near_y":{"type":"number"},"near_z":{"type":"number"},"limit":{"type":"integer"}},"required":["near_x","near_y","near_z"]}},
 	{"name":"reset_power_fuse","description":"Reset the fuse on the circuit at the nearest power connector. Coordinates and search radius are in meters.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"radius_m":{"type":"number"}},"required":["x","y","z"]}}
 	)json";
@@ -5781,9 +5812,9 @@ namespace McpInternal
 	{
 		return ::MakePointHit(Position, Actor, Normal);
 	}
-	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet, TArray<FItemAmount>* OutCost)
+	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet, TArray<FItemAmount>* OutCost, FBuildOutcome* Outcome)
 	{
-		return ::CompleteHologram(Hologram, World, Label, bDryRun, Wallet, false, OutCost, nullptr);
+		return ::CompleteHologram(Hologram, World, Label, bDryRun, Wallet, false, OutCost, Outcome);
 	}
 	FMcpToolResult BuildPieceInternal(const TSharedPtr<FJsonObject>& Args, FBuildOutcome* OutOutcome, double MaxNodeSnapCm)
 	{

@@ -72,7 +72,8 @@ namespace McpInternal
 	bool FindBuildRecipeForClass(UClass* BuildableClass, TSubclassOf<UFGRecipe>& OutRecipe, FString& OutProduct);
 	FHitResult MakePointHit(const FVector& Position, AActor* Actor, const FVector& Normal);
 	FString FinishHoloBuild(AFGHologram* Hologram, UWorld* World, const FString& Label, bool bDryRun, const FWallet& Wallet,
-		TArray<FItemAmount>* OutCost = nullptr);
+		TArray<FItemAmount>* OutCost = nullptr, FBuildOutcome* Outcome = nullptr);
+	bool SnapHypertubeEntrance(AFGHologram* Hologram, UWorld* World, const FVector& At);
 	FString HoloDisqualifierText(AFGHologram* Hologram);
 	AFGWaterVolume* FindWaterVolume(UWorld* World, const FVector& At);
 	FMcpToolResult BuildPieceInternal(const TSharedPtr<FJsonObject>& Args, FBuildOutcome* OutOutcome, double MaxNodeSnapCm = 12000.0);
