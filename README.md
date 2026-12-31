@@ -163,7 +163,7 @@ two existing sockets. The search radius defaults to 3 m. Use `from_actor`
 and `to_actor` with actor names to narrow endpoint selection when needed.
 
 ```json
-{"kind":"hypertube","from_x":-636,"from_y":2356,"from_z":-32,"to_x":-643,"to_y":2352,"to_z":-26,"charge_from":"player","dry_run":true}
+{"kind":"hypertube","from_x":-636,"from_y":2356,"from_z":-32,"to_x":-643,"to_y":2352,"to_z":-23,"radius_m":4,"charge_from":"player","dry_run":true}
 ```
 
 The game routes and validates the spline, including its length limit. The
