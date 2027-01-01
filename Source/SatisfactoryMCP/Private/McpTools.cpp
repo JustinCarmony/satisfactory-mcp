@@ -116,6 +116,41 @@
 class FMcpConveyorLiftPlacement
 {
 public:
+	static bool StageInlineInlet(AFGConveyorLiftHologram& Lift, UFGFactoryConnectionComponent& Source)
+	{
+		UFGFactoryConnectionComponent* Inlet = Lift.mConnectionComponents[0].Get();
+		UFGFactoryConnectionComponent* Outlet = Lift.mConnectionComponents[1].Get();
+		if (!Inlet || !Outlet || Source.IsConnected() || Source.GetConnection()
+			|| Source.GetDirection() != EFactoryConnectionDirection::FCD_OUTPUT)
+		{
+			return false;
+		}
+
+		// The endpoint of the parent lift is already on its axis. Align the
+		// next inlet there, with its connector facing back toward the parent.
+		const FQuat InverseRotation = Lift.GetActorQuat().Inverse();
+		const double LocalInletYaw = InverseRotation.RotateVector(Inlet->GetConnectorNormal()).Rotation().Yaw;
+		const double Yaw = Source.GetComponentRotation().Yaw + 180.0 - LocalInletYaw;
+		const FRotator InletRotation(0.0, FRotator::NormalizeAxis(Yaw), 0.0);
+		const FVector LocalInlet = Lift.GetActorTransform().InverseTransformPosition(Inlet->GetComponentLocation());
+
+		Lift.mSnappedConnectionComponents[0] = &Source;
+		Lift.mIsReversed = false;
+		Lift.mArrowDirection = EFactoryConnectionDirection::FCD_OUTPUT;
+		Lift.mFirstStepYaw = static_cast<float>(InletRotation.Yaw);
+		Inlet->SetDirection(EFactoryConnectionDirection::FCD_INPUT);
+		Outlet->SetDirection(EFactoryConnectionDirection::FCD_OUTPUT);
+		Lift.SetActorLocationAndRotation(Source.GetComponentLocation() - InletRotation.RotateVector(LocalInlet), InletRotation);
+		Lift.SetDisabled(false);
+
+		// StageOutlet sets the signed Z and refreshes the native lift geometry.
+		FVector End = Lift.mTopTransform.GetTranslation();
+		End.X = 0.0;
+		End.Y = 0.0;
+		Lift.mTopTransform.SetTranslation(End);
+		return true;
+	}
+
 	static double StageOutlet(AFGConveyorLiftHologram& Lift, double RequestedHeight, bool bVerticalPort, bool bLooseOutlet)
 	{
 		const double MinHeight = bVerticalPort ? Lift.mMinimumHeightWithVerticalConnection : Lift.mMinimumHeight;
@@ -149,6 +184,14 @@ public:
 			&& Lift.mSnappedConnectionComponents[1].Get() == Target
 			&& Inlet && Inlet->GetDirection() == EFactoryConnectionDirection::FCD_INPUT
 			&& Outlet && Outlet->GetDirection() == EFactoryConnectionDirection::FCD_OUTPUT;
+	}
+
+	static bool HasInlineAxis(const AFGConveyorLiftHologram& Lift, const FVector& SourceAt)
+	{
+		const FVector EndAt = Lift.GetActorTransform().TransformPosition(Lift.mTopTransform.GetTranslation());
+		const double ToleranceSquared = FMath::Square(McpConveyorLiftMath::HeightToleranceCm);
+		return FVector::DistSquared2D(SourceAt, Lift.GetActorLocation()) <= ToleranceSquared
+			&& FVector::DistSquared2D(SourceAt, EndAt) <= ToleranceSquared;
 	}
 
 	static TSharedRef<FJsonObject> Preview(const AFGConveyorLiftHologram& Lift)
@@ -3055,12 +3098,24 @@ namespace
 				H->UpdateHologramPlacement(Hit);
 				return true;
 			};
-			if (!AimAtPort(HitFrom))
+			const auto* SourceLift = Lift ? Cast<AFGBuildableConveyorLift>(OutConn->GetOuterBuildable()) : nullptr;
+			const bool bInlineLift = SourceLift != nullptr;
+			if (SourceLift)
 			{
-				H->Destroy();
-				Result = TEXT("{\"error\":\"native conveyor lift could not snap to the source lift's output\"}");
-				return;
+				if (SourceLift->IsFlowUpwards() != (RequestedHeight > 0.0))
+				{
+					H->Destroy();
+					Result = TEXT("{\"error\":\"an inline continuation must extend in the source lift's flow direction\"}");
+					return;
+				}
+				if (!FMcpConveyorLiftPlacement::StageInlineInlet(*Lift, *OutConn))
+				{
+					H->Destroy();
+					Result = TEXT("{\"error\":\"could not align a conveyor lift to the source lift's free output\"}");
+					return;
+				}
 			}
+			else AimAtPort(HitFrom);
 
 			const auto LiftError = [&](const TCHAR* Message)
 			{
@@ -3077,7 +3132,7 @@ namespace
 			{
 				// Lock the first snap before setting the outlet. The native hover
 				// path can leave a connector-snapped lift at its initial height.
-				if (Lift->GetUpgradedActor() || Lift->DoMultiStepPlacement(false))
+				if (Lift->GetUpgradedActor() || (!bInlineLift && Lift->DoMultiStepPlacement(false)))
 				{
 					Result = FinishJson(LiftError(TEXT("native conveyor lift did not enter outlet placement")));
 					return;
@@ -3161,6 +3216,11 @@ namespace
 					Result = FinishJson(LiftError(TEXT("native conveyor lift did not reach the requested signed height")));
 					return;
 				}
+				if (bInlineLift && !FMcpConveyorLiftPlacement::HasInlineAxis(*Lift, P0))
+				{
+					Result = FinishJson(LiftError(TEXT("native conveyor lift did not stay in line with the source lift")));
+					return;
+				}
 				if (!bDone || Lift->GetUpgradedActor() || !FMcpConveyorLiftPlacement::MatchesPorts(*Lift, OutConn, InConn))
 				{
 					Result = FinishJson(LiftError(TEXT("native conveyor lift could not finish with the requested inlet and outlet")));
@@ -3187,11 +3247,25 @@ namespace
 
 				const double BuiltHeight = Inlet && BuiltOutlet
 					? BuiltOutlet->GetComponentLocation().Z - Inlet->GetComponentLocation().Z : 0.0;
-				if (!Inlet || Inlet->GetDirection() != EFactoryConnectionDirection::FCD_INPUT
-					|| !BuiltOutlet || BuiltOutlet->GetDirection() != EFactoryConnectionDirection::FCD_OUTPUT
-					|| Inlet->GetConnection() != OutConn || BuiltOutlet->GetConnection() != InConn
-					|| !McpConveyorLiftMath::MatchesHeight(NativeHeight, BuiltHeight)
-					|| !McpConveyorLiftMath::MatchesHeight(RequestedHeight, BuiltHeight))
+				const FVector SourceAt = OutConn->GetComponentLocation();
+				constexpr double AlignmentToleranceCm = McpConveyorLiftMath::HeightToleranceCm;
+				const bool bInlineGeometry = !bInlineLift || (Inlet && BuiltOutlet
+					&& FVector::DistSquared(SourceAt, Inlet->GetComponentLocation()) <= FMath::Square(AlignmentToleranceCm)
+					&& FVector::DistSquared2D(SourceAt, BuiltOutlet->GetComponentLocation()) <= FMath::Square(AlignmentToleranceCm));
+				const bool bMatchesPreview = bInlineGeometry
+					&& Inlet && Inlet->GetDirection() == EFactoryConnectionDirection::FCD_INPUT
+					&& BuiltOutlet && BuiltOutlet->GetDirection() == EFactoryConnectionDirection::FCD_OUTPUT
+					&& BuiltOutlet->GetConnection() == InConn
+					&& McpConveyorLiftMath::MatchesHeight(NativeHeight, BuiltHeight)
+					&& McpConveyorLiftMath::MatchesHeight(RequestedHeight, BuiltHeight);
+				if (bMatchesPreview && bInlineLift && !Inlet->IsConnected() && !OutConn->IsConnected()
+					&& !Inlet->GetConnection() && !OutConn->GetConnection()
+					&& (Inlet->CanConnectTo(OutConn) || OutConn->CanConnectTo(Inlet)))
+				{
+					// Finalize a compatible shared-endpoint joint if Construct left it open.
+					OutConn->SetConnection(Inlet);
+				}
+				if (!bMatchesPreview || Inlet->GetConnection() != OutConn || OutConn->GetConnection() != Inlet)
 				{
 					const FString ActorName = BeltOutcome.BuiltActor->GetName();
 					TArray<FInventoryStack> Refunded, Overflow;
@@ -3199,7 +3273,7 @@ namespace
 					const bool bRefunded = McpInternal::DismantleActorWithRefund(World, BeltOutcome.BuiltActor, Wallet,
 						Refunded, Overflow, RollbackError);
 					if (bRefunded && PreviewCost) PreviewCost->Reset();
-					Result = FString::Printf(TEXT("{\"error\":\"created lift did not match the previewed height, direction or connections\",\"rolledBack\":%s,\"leftoverActor\":\"%s\",\"rollbackError\":\"%s\"}"),
+					Result = FString::Printf(TEXT("{\"error\":\"created lift did not match the previewed alignment, height, direction or connections\",\"rolledBack\":%s,\"leftoverActor\":\"%s\",\"rollbackError\":\"%s\"}"),
 						bRefunded ? TEXT("true") : TEXT("false"), bRefunded ? TEXT("") : *McpInternal::McpJsonEscape(ActorName),
 						*McpInternal::McpJsonEscape(RollbackError));
 					return;
