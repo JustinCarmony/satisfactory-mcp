@@ -187,8 +187,10 @@ This call previews a 12 m drop from a free output at `(-2279, -765, 197)`.
 {"query":"Conveyor Lift Mk.6","from_x":-2279,"from_y":-765,"from_z":197,"to_x":-2279,"to_y":-768,"to_z":185,"from_radius_m":0.5,"to_radius_m":0.5,"lift_height_m":-12,"allow_loose_end":true,"dry_run":true}
 ```
 
-The preview reports signed `liftHeightM` and `liftDirection`. A height the
-hologram cannot reach returns the requested and native signed heights.
+The preview reports signed `liftHeightM` and `liftDirection`. The
+`liftPreview` object gives the base and outlet transforms, native height
+limits, and step size. A request outside the native height grid reports the
+requested height and the nearest grid height.
 If the wallet is short, the preview reports `valid: false` and lists the
 missing items and quantities in `missingMaterials`. Set `allow_loose_end: true`
 to leave the lift outlet free when the search finds no compatible input.
