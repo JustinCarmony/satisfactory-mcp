@@ -24,6 +24,7 @@
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
 #include "CollisionQueryParams.h"
+#include "Components/PrimitiveComponent.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -2942,9 +2943,17 @@ namespace
 			FHitResult HitTo = InConn
 				? MakePointHit(InConn->GetComponentLocation(), InConn->GetOuterBuildable(), InConn->GetForwardVector())
 				: bIsLift ? MakePointHit(B, nullptr, FVector::UpVector) : SurfaceHit(B);
-			if (OutConn && (Lift || Cast<AFGBuildableConveyorLift>(OutConn->GetOuterBuildable())))
-				HitFrom.Component = OutConn;
-			if (Lift && InConn) HitTo.Component = InConn;
+			// A port supplies the snap location and normal, but a hit component
+			// must be a primitive on the hit actor.
+			if (AActor* SourceActor = HitFrom.GetActor();
+				OutConn && SourceActor && (Lift || SourceActor->IsA<AFGBuildableConveyorLift>()))
+			{
+				HitFrom.Component = SourceActor->FindComponentByClass<UPrimitiveComponent>();
+			}
+			if (AActor* TargetActor = HitTo.GetActor(); Lift && InConn && TargetActor)
+			{
+				HitTo.Component = TargetActor->FindComponentByClass<UPrimitiveComponent>();
+			}
 
 			// Native build modes: read mBuildModeStraight / mBuildModeCurve off the
 			// hologram (blueprint classes, names not hardcoded) and override.
