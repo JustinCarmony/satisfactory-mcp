@@ -111,6 +111,66 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 
+// SML grants access in Config/AccessTransformers.ini. Use the same state that
+// the native lift serializes and consumes when constructing the buildable.
+class FMcpConveyorLiftPlacement
+{
+public:
+	static double StageOutlet(AFGConveyorLiftHologram& Lift, double RequestedHeight, bool bVerticalPort, bool bLooseOutlet)
+	{
+		const double MinHeight = bVerticalPort ? Lift.mMinimumHeightWithVerticalConnection : Lift.mMinimumHeight;
+		const double Height = McpConveyorLiftMath::ResolveHeight(RequestedHeight, MinHeight, Lift.mMaximumHeight, Lift.mStepHeight);
+		if (Height == 0.0 || (bLooseOutlet && !McpConveyorLiftMath::MatchesHeight(RequestedHeight, Height)))
+		{
+			return Height;
+		}
+
+		// Placement point 0 is the snapped transport inlet. A negative local Z
+		// places point 1 below it without reversing which port transports items in.
+		Lift.mActivePointIdx = 1;
+		FVector End = Lift.mTopTransform.GetTranslation();
+		End.Z = Height;
+		Lift.mTopTransform.SetTranslation(End);
+		Lift.OnRep_TopTransform();
+		return Height;
+	}
+
+	static double SignedHeight(const AFGConveyorLiftHologram& Lift)
+	{
+		return Lift.GetActorTransform().TransformVector(Lift.mTopTransform.GetTranslation()).Z;
+	}
+
+	static bool MatchesPorts(const AFGConveyorLiftHologram& Lift, const UFGFactoryConnectionComponent* Source,
+		const UFGFactoryConnectionComponent* Target)
+	{
+		const UFGFactoryConnectionComponent* Inlet = Lift.mConnectionComponents[0].Get();
+		const UFGFactoryConnectionComponent* Outlet = Lift.mConnectionComponents[1].Get();
+		return Lift.mSnappedConnectionComponents[0].Get() == Source
+			&& Lift.mSnappedConnectionComponents[1].Get() == Target
+			&& Inlet && Inlet->GetDirection() == EFactoryConnectionDirection::FCD_INPUT
+			&& Outlet && Outlet->GetDirection() == EFactoryConnectionDirection::FCD_OUTPUT;
+	}
+
+	static TSharedRef<FJsonObject> Preview(const AFGConveyorLiftHologram& Lift)
+	{
+		const FTransform& LocalEnd = Lift.mTopTransform;
+		const FTransform WorldEnd = LocalEnd * Lift.GetActorTransform();
+		TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+		Reply->SetObjectField(TEXT("baseAt"), McpArchitecture::PointJson(Lift.GetActorLocation() / 100.0));
+		Reply->SetObjectField(TEXT("topAt"), McpArchitecture::PointJson(WorldEnd.GetLocation() / 100.0));
+		Reply->SetObjectField(TEXT("topLocal"), McpArchitecture::PointJson(LocalEnd.GetLocation() / 100.0));
+		Reply->SetObjectField(TEXT("topRotation"), McpArchitecture::RotationJson(WorldEnd.Rotator()));
+		Reply->SetNumberField(TEXT("nativeHeightM"), SignedHeight(Lift) / 100.0);
+		Reply->SetNumberField(TEXT("minHeightM"), Lift.mMinimumHeight / 100.0);
+		Reply->SetNumberField(TEXT("verticalPortMinHeightM"), Lift.mMinimumHeightWithVerticalConnection / 100.0);
+		Reply->SetNumberField(TEXT("maxHeightM"), Lift.mMaximumHeight / 100.0);
+		Reply->SetNumberField(TEXT("stepHeightM"), Lift.mStepHeight / 100.0);
+		Reply->SetNumberField(TEXT("placementStep"), Lift.mActivePointIdx);
+		Reply->SetBoolField(TEXT("reversed"), Lift.mIsReversed);
+		return Reply;
+	}
+};
+
 namespace
 {
 	UWorld* GetGameWorld()
@@ -2995,18 +3055,6 @@ namespace
 				H->UpdateHologramPlacement(Hit);
 				return true;
 			};
-			const auto AimAtEnd = [&]()
-			{
-				if (Lift && !InConn)
-				{
-					// Aim at the exact elevation in open air. A floor trace could select
-					// a different elevation, and an actorless hit can fail the hit filter.
-					Lift->PreHologramPlacement(HitTo, true);
-					Lift->SetHologramLocationAndRotation(HitTo);
-					Lift->PostHologramPlacement(HitTo, true);
-				}
-				else AimAtPort(HitTo);
-			};
 			if (!AimAtPort(HitFrom))
 			{
 				H->Destroy();
@@ -3014,24 +3062,45 @@ namespace
 				return;
 			}
 
+			const auto LiftError = [&](const TCHAR* Message)
+			{
+				TSharedRef<FJsonObject> Error = MakeShared<FJsonObject>();
+				Error->SetStringField(TEXT("error"), Message);
+				Error->SetNumberField(TEXT("requestedHeightM"), RequestedHeight / 100.0);
+				Error->SetNumberField(TEXT("nativeHeightM"), FMcpConveyorLiftPlacement::SignedHeight(*Lift) / 100.0);
+				Error->SetStringField(TEXT("reasons"), HoloDisqualifierText(Lift));
+				Error->SetObjectField(TEXT("liftPreview"), FMcpConveyorLiftPlacement::Preview(*Lift));
+				H->Destroy();
+				return Error;
+			};
 			if (Lift)
 			{
-				// Lock the inlet on press and set the outlet before the release can
-				// accept the initial height. This is also needed for loose outlets.
+				// Lock the first snap before setting the outlet. The native hover
+				// path can leave a connector-snapped lift at its initial height.
 				if (Lift->GetUpgradedActor() || Lift->DoMultiStepPlacement(false))
 				{
-					H->Destroy();
-					Result = TEXT("{\"error\":\"native conveyor lift did not enter outlet placement\"}");
+					Result = FinishJson(LiftError(TEXT("native conveyor lift did not enter outlet placement")));
 					return;
 				}
-				AimAtEnd();
+				const bool bVerticalPort = OutConn->IsConnectionVertical() || (InConn && InConn->IsConnectionVertical());
+				const double GridHeight = FMcpConveyorLiftPlacement::StageOutlet(*Lift, RequestedHeight, bVerticalPort, !InConn);
+				if (GridHeight == 0.0 || (!InConn && !McpConveyorLiftMath::MatchesHeight(RequestedHeight, GridHeight)))
+				{
+					TSharedRef<FJsonObject> Error = LiftError(TEXT("requested signed height does not fit the native conveyor lift grid"));
+					Error->SetNumberField(TEXT("nearestGridHeightM"), GridHeight / 100.0);
+					Result = FinishJson(Error);
+					return;
+				}
+				if (InConn) AimAtPort(HitTo);
 			}
 			for (const FVector& VP : ViaPts)
 			{
 				H->UpdateHologramPlacement(MakePointHit(VP, nullptr, FVector(0.f, 0.f, 1.f)));
 				H->DoMultiStepPlacement(true);
 			}
-			bool bDone = false;
+			// A loose outlet already has complete geometry at placement point 1.
+			// Paired lifts still need the native second click to accept the target.
+			bool bDone = Lift && !InConn;
 			for (int32 i = 0; i < MaxSteps && !bDone; ++i)
 			{
 				if (H->DoMultiStepPlacement(true))
@@ -3039,7 +3108,7 @@ namespace
 					bDone = true;
 					break;
 				}
-				AimAtEnd();
+				AimAtPort(HitTo);
 				// Same trick as FinishHoloBuild: the game keeps FGCDInitializing on
 				// the list until the hologram ticks a few times; pump its Tick() so
 				// multi-step placement can actually finish within one synchronous call.
@@ -3055,7 +3124,7 @@ namespace
 						bDone = true;
 						break;
 					}
-					AimAtEnd();
+					AimAtPort(HitTo);
 				}
 			}
 			if (!bDone && !Lift)
@@ -3083,45 +3152,21 @@ namespace
 			}
 
 			double NativeHeight = 0.0;
+			TSharedPtr<FJsonObject> LiftPreview;
 			if (Lift)
 			{
-				// The SDK's GetHeight() is absolute. Read the native placement's
-				// signed second-end transform and confirm the exact ports it snapped to.
-				const FStructProperty* Top = FindFProperty<FStructProperty>(Lift->GetClass(), TEXT("mTopTransform"));
-				const FObjectPropertyBase* Snaps = FindFProperty<FObjectPropertyBase>(Lift->GetClass(), TEXT("mSnappedConnectionComponents"));
-				const FObjectPropertyBase* Ports = FindFProperty<FObjectPropertyBase>(Lift->GetClass(), TEXT("mConnectionComponents"));
-				if (!Top || Top->Struct != TBaseStructure<FTransform>::Get() || !Snaps || Snaps->ArrayDim != 2
-					|| !Ports || Ports->ArrayDim != 2)
-				{
-					H->Destroy();
-					Result = TEXT("{\"error\":\"native conveyor lift placement state is unavailable\"}");
-					return;
-				}
-				const FTransform& End = *Top->ContainerPtrToValuePtr<FTransform>(Lift);
-				const FVector EndAt = Lift->GetActorTransform().TransformPosition(End.GetLocation());
-				NativeHeight = EndAt.Z - Lift->GetActorLocation().Z;
+				NativeHeight = FMcpConveyorLiftPlacement::SignedHeight(*Lift);
 				if (!McpConveyorLiftMath::MatchesHeight(RequestedHeight, NativeHeight))
 				{
-					H->Destroy();
-					Result = FString::Printf(TEXT("{\"error\":\"native conveyor lift did not reach the requested signed height\",\"requestedHeightM\":%.3f,\"nativeHeightM\":%.3f}"),
-						RequestedHeight / 100.0, NativeHeight / 100.0);
+					Result = FinishJson(LiftError(TEXT("native conveyor lift did not reach the requested signed height")));
 					return;
 				}
-
-				const auto* Inlet = Cast<UFGFactoryConnectionComponent>(Ports->GetObjectPropertyValue_InContainer(Lift, 0));
-				const auto* Outlet = Cast<UFGFactoryConnectionComponent>(Ports->GetObjectPropertyValue_InContainer(Lift, 1));
-				if (!bDone || Lift->GetUpgradedActor()
-					|| !Inlet || Inlet->GetDirection() != EFactoryConnectionDirection::FCD_INPUT
-					|| !Outlet || Outlet->GetDirection() != EFactoryConnectionDirection::FCD_OUTPUT
-					|| Snaps->GetObjectPropertyValue_InContainer(Lift, 0) != OutConn
-					|| Snaps->GetObjectPropertyValue_InContainer(Lift, 1) != InConn)
+				if (!bDone || Lift->GetUpgradedActor() || !FMcpConveyorLiftPlacement::MatchesPorts(*Lift, OutConn, InConn))
 				{
-					const FString Reasons = HoloDisqualifierText(H);
-					H->Destroy();
-					Result = FString::Printf(TEXT("{\"error\":\"native conveyor lift could not finish with the requested inlet and outlet\",\"reasons\":\"%s\"}"),
-						*McpInternal::McpJsonEscape(Reasons));
+					Result = FinishJson(LiftError(TEXT("native conveyor lift could not finish with the requested inlet and outlet")));
 					return;
 				}
+				if (bDry) LiftPreview = FMcpConveyorLiftPlacement::Preview(*Lift);
 			}
 
 			McpInternal::FBuildOutcome BeltOutcome;
@@ -3174,6 +3219,7 @@ namespace
 				{
 					Reply->SetNumberField(TEXT("liftHeightM"), NativeHeight / 100.0);
 					Reply->SetStringField(TEXT("liftDirection"), NativeHeight < 0.0 ? TEXT("down") : TEXT("up"));
+					if (LiftPreview) Reply->SetObjectField(TEXT("liftPreview"), LiftPreview);
 				}
 				if (bDry && !BeltOutcome.bCanPay)
 				{
@@ -5280,7 +5326,7 @@ FString FMcpTools::GetToolsListJson()
 	{"name":"set_phase","description":"[CHEAT] Set the game phase (legit advanced game rule, unlocks research trees up to that phase). Args: index (0-based phase number).","inputSchema":{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"give_item","description":"[CHEAT] Give items to the player inventory (or nearest storage at storage_x/y/z). Args: item (display name like 'Steel Ingot' or class), count (default 1, max 10000), optional storage_x/storage_y/storage_z.","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"}},"required":["item"]},"_meta":{"satisfactory-mcp/cheat":true}},
 	{"name":"build","description":"Place an unlocked build recipe through its native hologram at world coordinates in meters. Pay its full hologram cost from the selected wallet. dry_run previews placement and affordability. Supply worker to use its inventory by default; it cannot select the player wallet. exact keeps requested coordinates while preserving native validation. For wall and ceiling mounts, surface is a real ray from the exposed side toward the piece. Set snap_hypertube for a Hypertube Entrance to snap to a nearby free tube end or support. Explicit pitch/roll are supported for beams and cables in exact mode.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"snap_hypertube":{"type":"boolean"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"allow_synthetic_node_placement":{"type":"boolean"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"_meta":{"satisfactory-mcp/cheatArguments":{"allow_synthetic_node_placement":{"equals":true,"default":false}}}},
-	{"name":"build_belt","description":"Lay a belt or lift through the native hologram. A belt snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. For a lift recipe, lift_height_m sets the signed outlet elevation relative to the selected source port (negative drops); otherwise the resolved input port or loose to_z supplies the elevation. With lift_height_m, the target search uses that computed elevation in place of to_z. The game must support the requested height. Lifts report liftHeightM and liftDirection, and a built loose lift returns its actual outlet for the next build_belt call. A conveyor lift floor hole is a passthrough, not a free factory port. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), lift_height_m (optional, lifts only), via ([{x,y,z}] meters, belts only: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Dry runs list missingMaterials when the wallet cannot afford the native cost. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"lift_height_m":{"type":"number","description":"Signed lift outlet minus inlet elevation in meters. Negative builds downward."},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
+	{"name":"build_belt","description":"Lay a belt or lift through the native hologram. A belt snaps to a free OUTPUT connector near from_* and a free INPUT connector near to_*, game routes the spline (bends, inclines, support poles) and connects both ends itself. For a lift recipe, lift_height_m sets the signed outlet elevation relative to the selected source port (negative drops); otherwise the resolved input port or loose to_z supplies the elevation. With lift_height_m, the target search uses that computed elevation in place of to_z. The game must support the requested height. Lifts report liftHeightM and liftDirection, dry runs include the native transform and limits in liftPreview, and a built loose lift returns its actual outlet for the next build_belt call. A conveyor lift floor hole is a passthrough, not a free factory port. Both ends are resolved before anything is placed or charged: a missing or occupied connector is an error, unless allow_loose_end leaves a free end at to_*. Replies (dry runs too) name the resolved actor, port and coordinates for from and to; a built belt also reports snapped. Args: from_x,from_y,from_z,to_x,to_y,to_z (meters), radius_m (default 6; from_radius_m/to_radius_m override one end), allow_loose_end (bool), query (belt product name, default 'Conveyor Belt Mk1'), mode ('straight' = game orthogonal build mode, only 90-degree corners; 'curve' = free spline mode; both native in-game modes), lift_height_m (optional, lifts only), via ([{x,y,z}] meters, belts only: intermediate anchors clicked before finishing, use with curve for multi-bend runs), max_steps (default 10), dry_run (bool)). Select player, storage or Depot with charge_from. Dry runs list missingMaterials when the wallet cannot afford the native cost. Supply worker to use its inventory by default; it cannot select the player wallet.","inputSchema":{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"from_z":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"to_z":{"type":"number"},"radius_m":{"type":"number"},"query":{"type":"string"},"lift_height_m":{"type":"number","description":"Signed lift outlet minus inlet elevation in meters. Negative builds downward."},"mode":{"type":"string","enum":["straight","curve"]},"via":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"max_steps":{"type":"integer"},"dry_run":{"type":"boolean"},"allow_loose_end":{"type":"boolean","default":false},"from_radius_m":{"type":"number"},"to_radius_m":{"type":"number"},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["from_x","from_y","from_z","to_x","to_y","to_z"]}},
 	{"name":"build_many","description":"Build items[] in order via native holograms. An aggregate cost check uses the top-level charge_from and storage coordinates before any construction. Supply worker to use its inventory by default; it cannot select the player wallet. Accepts up to 512 pieces.","inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"yaw":{"type":"number"},"grid":{"type":"number"},"flat_z":{"type":"number"},"dry_run":{"type":"boolean"},"exact":{"type":"boolean","description":"Keep requested coordinates after native placement and validation."},"pitch":{"type":"number"},"roll":{"type":"number"},"surface":{"type":"object","properties":{"from":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]},"to":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},"required":["x","y","z"]}},"required":["from","to"]},"details":{"type":"boolean","description":"Include native cost, rotation and bounds in dry runs."}},"required":["query","x","y","z"]},"minItems":1,"maxItems":512},"charge_from":{"type":"string","enum":["player","storage","depot","worker"],"default":"player"},"storage_x":{"type":"number"},"storage_y":{"type":"number"},"storage_z":{"type":"number"},"storage_radius_m":{"type":"number","exclusiveMinimum":0,"default":3},"worker":{"type":"string","minLength":1,"maxLength":32}},"required":["items"]},"_meta":{"satisfactory-mcp/cheatArguments":{"items[].allow_synthetic_node_placement":{"equals":true,"default":false}}}},
 )json";
 	static const TCHAR* ToolsJsonB = LR"json(

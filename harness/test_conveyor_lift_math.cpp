@@ -29,4 +29,29 @@ int main()
 	{
 		assert(McpConveyorLiftMath::MatchesHeight(Case.RequestedCm, Case.NativeCm) == Case.bMatches);
 	}
+
+	const struct
+	{
+		double RequestedCm;
+		double MinCm;
+		double MaxCm;
+		double StepCm;
+		double ExpectedCm;
+	} GridCases[] = {
+		{-1200, 400, 4800, 100, -1200},
+		{800, 400, 4800, 100, 800},
+		{-400, 400, 4800, 100, -400},
+		{-1205, 400, 4800, 100, -1200},
+		{1250, 400, 4800, 100, 1300},
+		{-4900, 400, 4800, 100, -4800},
+		{-200, 400, 4800, 100, -400},
+		{-200, 200, 4800, 100, -200},
+		{1200, 400, 4800, 0, 0},
+		{1200, 4800, 400, 100, 0},
+		{0, 400, 4800, 100, 0},
+	};
+	for (const auto& Case : GridCases)
+	{
+		assert(McpConveyorLiftMath::ResolveHeight(Case.RequestedCm, Case.MinCm, Case.MaxCm, Case.StepCm) == Case.ExpectedCm);
+	}
 }
