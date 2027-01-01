@@ -196,8 +196,10 @@ missing items and quantities in `missingMaterials`. Set `allow_loose_end: true`
 to leave the lift outlet free when the search finds no compatible input.
 
 Omit `dry_run` to build. Use the returned `outlet.at` as the next call's
-`from_*` to attach a belt or another lift at the lower end. The native
-inlet snap can offset the lift axis horizontally from the source port.
+`from_*` to attach a belt or continue the lift at the same X and Y in
+the same flow direction.
+A lift attached to a factory output can have a horizontal offset from
+that factory port.
 Floor holes are passthroughs and cannot be targeted by `from_*` or `to_*`
 as conveyor ports. A joint that needs a floor-hole snap must be placed
 in-game. For a route built entirely with `build_belt`, chain loose outlets
