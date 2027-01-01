@@ -170,6 +170,37 @@ and coordinates are rounded to 0.1 m. Pass `verbose: true` to any tool
 for all fields and full precision. List fields used as collection results
 keep their empty arrays.
 
+### Conveyor lifts
+
+Call `build_belt` with a conveyor lift recipe and coordinates near a free
+output port. Set `lift_height_m` to the outlet elevation minus the inlet
+elevation in meters. Negative heights place the output below the input.
+The target search uses the resolved source port's elevation plus
+`lift_height_m` in place of `to_z`. Omit `lift_height_m` to derive the height
+from the destination port or, for a loose outlet, from `to_z`. All six
+coordinates are still required. Native height, clearance, and snap rules
+apply.
+
+This call previews a 12 m drop from a free output at `(-2279, -765, 197)`.
+
+```json
+{"query":"Conveyor Lift Mk.6","from_x":-2279,"from_y":-765,"from_z":197,"to_x":-2279,"to_y":-768,"to_z":185,"from_radius_m":0.5,"to_radius_m":0.5,"lift_height_m":-12,"allow_loose_end":true,"dry_run":true}
+```
+
+The preview reports signed `liftHeightM` and `liftDirection`. A height the
+hologram cannot reach returns the requested and native signed heights.
+If the wallet is short, the preview reports `valid: false` and lists the
+missing items and quantities in `missingMaterials`. Set `allow_loose_end: true`
+to leave the lift outlet free when the search finds no compatible input.
+
+Omit `dry_run` to build. Use the returned `outlet.at` as the next call's
+`from_*` to attach a belt or another lift at the lower end. The native
+inlet snap can offset the lift axis horizontally from the source port.
+Floor holes are passthroughs and cannot be targeted by `from_*` or `to_*`
+as conveyor ports. A joint that needs a floor-hole snap must be placed
+in-game. For a route built entirely with `build_belt`, chain loose outlets
+where the game allows the snap or use a belt to reach another lift.
+
 ### Hypertubes
 
 Call `build_pipe` with `kind: "hypertube"` and coordinates in meters near

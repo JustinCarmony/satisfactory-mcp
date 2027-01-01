@@ -147,7 +147,10 @@ class ToolDiscoveryTests(unittest.TestCase):
         status = self.tools["get_belt_status"]["inputSchema"]
         self.assertEqual(status["properties"]["points"]["maxItems"], 8)
         self.assertNotIn("build_belt_route", self.tools)
-        self.assertIs(self.tools["build_belt"]["inputSchema"]["properties"]["allow_loose_end"]["default"], False)
+        belt = self.tools["build_belt"]["inputSchema"]
+        self.assertIs(belt["properties"]["allow_loose_end"]["default"], False)
+        self.assertEqual(belt["properties"]["lift_height_m"]["type"], "number")
+        self.assertNotIn("lift_height_m", belt["required"])
         ground = self.tools["get_ground_z"]["inputSchema"]
         self.assertEqual(ground["properties"]["points"]["maxItems"], 100)
         self.assertEqual({tuple(case["required"]) for case in ground["oneOf"]}, {("x", "y"), ("points",), ("grid",)})
